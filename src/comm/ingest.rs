@@ -931,6 +931,20 @@ async fn handle_request(
             )
             .await?;
         }
+        RawEventKind::Arp => {
+            handle_data(
+                send,
+                recv,
+                RawEventKind::Arp,
+                Some(NetworkKey::new(&sensor, RequestStreamRecord::Arp)),
+                sensor,
+                db.arp_store()?,
+                stream_direct_channels,
+                &token,
+                ack_trans_cnt,
+            )
+            .await?;
+        }
         RawEventKind::Radius => {
             handle_data(
                 send,

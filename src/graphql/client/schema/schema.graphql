@@ -1,4 +1,56 @@
 """
+An ARP frame.
+"""
+type ArpRawEvent {
+	"""
+	Storage-key timestamp used for ranges, cursors and merge ordering.
+	"""
+	time: DateTime!
+	"""
+	Frame receipt time supplied by the producer, unchanged on collision.
+	"""
+	startTime: DateTime!
+	op: Int!
+	senderMac: String!
+	senderIp: String!
+	targetMac: String!
+	targetIp: String!
+	vlan: Int
+	ethSrcMac: String
+	ethDstMac: String
+	gratuitous: Boolean!
+}
+
+type ArpRawEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [ArpRawEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [ArpRawEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type ArpRawEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: ArpRawEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
 Represents an event extracted from the BOOTP protocol.
 """
 type BootpRawEvent {
@@ -3132,7 +3184,7 @@ input NetworkFilter {
 	respPort: PortRange
 }
 
-union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent
+union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent | ArpRawEvent
 
 type NetworkRawEventsConnection {
 	"""
@@ -3799,6 +3851,7 @@ type Query {
 	nfsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): NfsRawEventConnection!
 	bootpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): BootpRawEventConnection!
 	dhcpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): DhcpRawEventConnection!
+	arpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): ArpRawEventConnection!
 	radiusRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): RadiusRawEventConnection!
 	icmpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): IcmpRawEventConnection!
 	networkRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): NetworkRawEventsConnection!
@@ -3820,6 +3873,7 @@ type Query {
 	searchNfsRawEvents(filter: SearchFilter!): [DateTime!]!
 	searchBootpRawEvents(filter: SearchFilter!): [DateTime!]!
 	searchDhcpRawEvents(filter: SearchFilter!): [DateTime!]!
+	searchArpRawEvents(filter: SearchFilter!): [DateTime!]!
 	searchRadiusRawEvents(filter: SearchFilter!): [DateTime!]!
 	searchIcmpRawEvents(filter: SearchFilter!): [DateTime!]!
 	"""
@@ -3863,7 +3917,7 @@ type Query {
 	When provided, `protocols` must contain only the following `RawEventKind`
 	strings supported by the statistics API: `conn`, `dns`, `malformed_dns`,
 	`radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
-	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, or `statistics`.
+	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, or `statistics`.
 	Invalid values are rejected at runtime.
 	"""
 	statistics(sensors: [String!]!, time: TimeRange, protocols: [String!], requestFromPeer: Boolean): [StatisticsRawEvent!]!

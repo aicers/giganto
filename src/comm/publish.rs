@@ -14,8 +14,8 @@ use giganto_client::connection::client_handshake;
 use giganto_client::ingest::log::Log;
 use giganto_client::ingest::netflow::{Netflow5, Netflow9};
 use giganto_client::ingest::network::{
-    Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm,
-    Radius, Rdp, Smb, Smtp, Ssh, Tls,
+    Arp, Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs,
+    Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
 };
 use giganto_client::ingest::sysmon::{
     DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -942,6 +942,7 @@ where
         RequestStreamRecord::Nfs => handle_store!(nfs_store, "nfs"),
         RequestStreamRecord::Bootp => handle_store!(bootp_store, "bootp"),
         RequestStreamRecord::Dhcp => handle_store!(dhcp_store, "dhcp"),
+        RequestStreamRecord::Arp => handle_store!(arp_store, "arp"),
         RequestStreamRecord::Radius => handle_store!(radius_store, "radius"),
         RequestStreamRecord::Icmp => handle_store!(icmp_store, "icmp"),
         RequestStreamRecord::FileCreate => handle_store!(file_create_store, "file_create"),
@@ -1575,6 +1576,21 @@ async fn handle_request(
                     )
                     .await?;
                 }
+                RawEventKind::Arp => {
+                    process_range_data::<Arp, u8>(
+                        &mut send,
+                        db.arp_store()
+                            .context("opening arp store for range reads")?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                        false,
+                    )
+                    .await?;
+                }
                 RawEventKind::Radius => {
                     process_range_data::<Radius, u8>(
                         &mut send,
@@ -2103,6 +2119,19 @@ async fn handle_request(
                     process_raw_events::<Dhcp, u8>(
                         &mut send,
                         db.dhcp_store()?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                    )
+                    .await?;
+                }
+                RawEventKind::Arp => {
+                    process_raw_events::<Arp, u8>(
+                        &mut send,
+                        db.arp_store()?,
                         msg,
                         ingest_sensors,
                         peers,

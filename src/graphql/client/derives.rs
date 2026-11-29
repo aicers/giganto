@@ -744,3 +744,21 @@ pub struct EndpointJournaldEvents;
     response_derives = "Clone, Default, PartialEq"
 )]
 pub struct EndpointAuditdEvents;
+
+/// A cluster query for paginated ARP frames.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/arp_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct ArpRawEvents;
+
+/// A cluster query for matching ARP event times.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/search_arp_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SearchArpRawEvents;

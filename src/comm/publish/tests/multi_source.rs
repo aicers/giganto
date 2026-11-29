@@ -19,7 +19,7 @@ use crate::comm::publish::multi_source::{
     EventSink, OnBreak, PEER_RESPONSE_TIMEOUT, Routing, SourceEvent, merge_source_events,
     process_multi_source_range, process_raw_data_with_status, read_time_series,
 };
-use crate::storage::PERIODIC_TIME_SERIES_CF;
+use crate::storage::{PERIODIC_TIME_SERIES_CF, StorageKey};
 
 /// A short peer timeout, so a test that waits one out stays quick.
 const SHORT_PEER_TIMEOUT: StdDuration = StdDuration::from_millis(500);
@@ -1011,6 +1011,7 @@ const SERVED_KINDS: &[&str] = &[
     "nfs",
     "bootp",
     "dhcp",
+    "arp",
     "radius",
     "icmp",
     "process_create",
@@ -2264,4 +2265,58 @@ fn setup_streamless_peer_server(certs: &Arc<Certs>) -> PeerHandshakeServer {
         connection_rx,
         _endpoint: endpoint,
     }
+}
+
+#[tokio::test]
+async fn arp_multi_source_range_and_raw_reads_preserve_sensor_and_time() {
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            use crate::graphql::network::tests::arp_body;
+            let store = harness.db.arp_store().unwrap();
+            for (sensor, timestamps) in [("src1", vec![1, 3, 5]), ("src 1", vec![2, 4, 6])] {
+                for timestamp in timestamps {
+                    let key = StorageKey::builder()
+                        .start_key(sensor)
+                        .end_key(timestamp)
+                        .build()
+                        .key();
+                    store
+                        .append(&key, &bincode::serialize(&arp_body(timestamp)).unwrap())
+                        .unwrap();
+                }
+            }
+            let request = multi_source_request("arp", &[("src1", 2), ("src 1", 2)], 3);
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::MultiSourceRange,
+                request,
+            )
+            .await;
+            assert_eq!(
+                order(&events),
+                vec![(2, "src 1"), (3, "src1"), (4, "src 1")]
+            );
+            assert_eq!(statuses(status), served(&["src1", "src 1"]));
+            let request = raw_data_request("arp", &[("src1", &[1, 99]), ("src 1", &[4])]);
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::RawDataWithStatus,
+                request,
+            )
+            .await;
+            assert_eq!(sorted_order(&events), vec![(1, "src1"), (4, "src 1")]);
+            assert_eq!(statuses(status), served(&["src1", "src 1"]));
+            for (time, sensor, bytes) in events {
+                let payload = String::from_utf8(bytes).unwrap();
+                assert_eq!(
+                    payload,
+                    format!(
+                        "1970-01-01T00:00:00.{time:09}+00:00\t{sensor}\t{}",
+                        arp_body(time)
+                    )
+                );
+            }
+        })
+    })
+    .await;
 }

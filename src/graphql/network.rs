@@ -9,8 +9,8 @@ use async_graphql::{
 };
 use base64::Engine;
 use giganto_client::ingest::network::{
-    Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm,
-    Radius, Rdp, Smb, Smtp, Ssh, Tls,
+    Arp, Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs,
+    Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
 };
 #[cfg(feature = "cluster")]
 use giganto_proc_macro::ConvertGraphQLEdgesNode;
@@ -32,19 +32,20 @@ use crate::graphql::client::{
         impl_from_giganto_search_filter_for_graphql_client,
     },
     derives::{
-        BootpRawEvents, ConnRawEvents, DceRpcRawEvents, DhcpRawEvents, DnsRawEvents, FtpRawEvents,
-        HttpRawEvents, IcmpRawEvents, KerberosRawEvents, LdapRawEvents, MalformedDnsRawEvents,
-        MqttRawEvents, NetworkRawEvents as GraphQlNetworkRawEvents, NfsRawEvents, NtlmRawEvents,
-        RadiusRawEvents, RdpRawEvents, SearchBootpRawEvents, SearchConnRawEvents,
-        SearchDceRpcRawEvents, SearchDhcpRawEvents, SearchDnsRawEvents, SearchFtpRawEvents,
-        SearchHttpRawEvents, SearchIcmpRawEvents, SearchKerberosRawEvents, SearchLdapRawEvents,
-        SearchMalformedDnsRawEvents, SearchMqttRawEvents, SearchNfsRawEvents, SearchNtlmRawEvents,
-        SearchRadiusRawEvents, SearchRdpRawEvents, SearchSmbRawEvents, SearchSmtpRawEvents,
-        SearchSshRawEvents, SearchTlsRawEvents, SmbRawEvents, SmtpRawEvents, SshRawEvents,
-        TlsRawEvents, bootp_raw_events, conn_raw_events, dce_rpc_raw_events, dhcp_raw_events,
+        ArpRawEvents, BootpRawEvents, ConnRawEvents, DceRpcRawEvents, DhcpRawEvents, DnsRawEvents,
+        FtpRawEvents, HttpRawEvents, IcmpRawEvents, KerberosRawEvents, LdapRawEvents,
+        MalformedDnsRawEvents, MqttRawEvents, NetworkRawEvents as GraphQlNetworkRawEvents,
+        NfsRawEvents, NtlmRawEvents, RadiusRawEvents, RdpRawEvents, SearchArpRawEvents,
+        SearchBootpRawEvents, SearchConnRawEvents, SearchDceRpcRawEvents, SearchDhcpRawEvents,
+        SearchDnsRawEvents, SearchFtpRawEvents, SearchHttpRawEvents, SearchIcmpRawEvents,
+        SearchKerberosRawEvents, SearchLdapRawEvents, SearchMalformedDnsRawEvents,
+        SearchMqttRawEvents, SearchNfsRawEvents, SearchNtlmRawEvents, SearchRadiusRawEvents,
+        SearchRdpRawEvents, SearchSmbRawEvents, SearchSmtpRawEvents, SearchSshRawEvents,
+        SearchTlsRawEvents, SmbRawEvents, SmtpRawEvents, SshRawEvents, TlsRawEvents,
+        arp_raw_events, bootp_raw_events, conn_raw_events, dce_rpc_raw_events, dhcp_raw_events,
         dns_raw_events, ftp_raw_events, http_raw_events, icmp_raw_events, kerberos_raw_events,
         ldap_raw_events, malformed_dns_raw_events, mqtt_raw_events, network_raw_events,
-        nfs_raw_events, ntlm_raw_events, radius_raw_events, rdp_raw_events,
+        nfs_raw_events, ntlm_raw_events, radius_raw_events, rdp_raw_events, search_arp_raw_events,
         search_bootp_raw_events, search_conn_raw_events, search_dce_rpc_raw_events,
         search_dhcp_raw_events, search_dns_raw_events, search_ftp_raw_events,
         search_http_raw_events, search_icmp_raw_events, search_kerberos_raw_events,
@@ -1447,6 +1448,29 @@ struct DhcpRawEvent {
     src_mac: Option<Vec<u8>>,
 }
 
+/// An ARP frame.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    arp_raw_events::ArpRawEventsArpRawEventsEdgesNode,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnArpRawEvent
+]))]
+struct ArpRawEvent {
+    /// Storage-key timestamp used for ranges, cursors and merge ordering.
+    time: DateTime,
+    /// Frame receipt time supplied by the producer, unchanged on collision.
+    start_time: DateTime,
+    op: u16,
+    sender_mac: String,
+    sender_ip: String,
+    target_mac: String,
+    target_ip: String,
+    vlan: Option<u16>,
+    eth_src_mac: Option<String>,
+    eth_dst_mac: Option<String>,
+    gratuitous: bool,
+}
+
 /// Represents an event extracted from the RADIUS protocol.
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
@@ -1592,6 +1616,7 @@ enum NetworkRawEvents {
     DhcpRawEvent(DhcpRawEvent),
     RadiusRawEvent(RadiusRawEvent),
     IcmpRawEvent(IcmpRawEvent),
+    ArpRawEvent(ArpRawEvent),
 }
 
 #[cfg(feature = "cluster")]
@@ -1651,6 +1676,9 @@ impl From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode> for Net
             }
             network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::DhcpRawEvent(event) => {
                 NetworkRawEvents::DhcpRawEvent(event.into())
+            }
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::ArpRawEvent(event) => {
+                NetworkRawEvents::ArpRawEvent(event.into())
             }
             network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::RadiusRawEvent(
                 event,
@@ -1905,6 +1933,31 @@ impl FromKeyValue<Dhcp> for DhcpRawEvent {
             xid: StringNumberU32(val.xid),
             chaddr: val.chaddr,
             src_mac: val.src_mac.map(|mac| mac.to_vec()),
+        })
+    }
+}
+
+/// Formats a MAC address as lowercase colon-separated hexadecimal.
+#[must_use]
+pub(super) fn format_mac(mac: [u8; 6]) -> String {
+    let [first, second, third, fourth, fifth, sixth] = mac;
+    format!("{first:02x}:{second:02x}:{third:02x}:{fourth:02x}:{fifth:02x}:{sixth:02x}")
+}
+
+impl FromKeyValue<Arp> for ArpRawEvent {
+    fn from_key_value(key: &[u8], val: Arp) -> Result<Self> {
+        Ok(Self {
+            time: get_time_from_key(key)?,
+            start_time: DateTime::from_timestamp_nanos(val.start_time),
+            op: val.op,
+            sender_mac: format_mac(val.sender_mac),
+            sender_ip: val.sender_ip.to_string(),
+            target_mac: format_mac(val.target_mac),
+            target_ip: val.target_ip.to_string(),
+            vlan: val.vlan,
+            eth_src_mac: val.eth_src_mac.map(format_mac),
+            eth_dst_mac: val.eth_dst_mac.map(format_mac),
+            gratuitous: val.gratuitous,
         })
     }
 }
@@ -2396,6 +2449,20 @@ async fn handle_paged_dhcp_raw_events(
     handle_paged_events(store, filter, after, before, first, last).await
 }
 
+async fn handle_paged_arp_raw_events(
+    ctx: &Context<'_>,
+    filter: NetworkFilter,
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+) -> Result<Connection<String, ArpRawEvent>> {
+    let db = ctx.data::<Database>()?;
+    let store = db.arp_store()?;
+
+    handle_paged_events(store, filter, after, before, first, last).await
+}
+
 async fn handle_paged_radius_raw_events(
     ctx: &Context<'_>,
     filter: NetworkFilter,
@@ -2602,6 +2669,15 @@ async fn handle_network_raw_events(
                 last,
             )?;
 
+            let (arp_iter, _) = get_peekable_iter(
+                &db.arp_store()?,
+                &filter,
+                after.as_deref(),
+                before.as_deref(),
+                first,
+                last,
+            )?;
+
             let (radius_iter, _) = get_peekable_iter(
                 &db.radius_store()?,
                 &filter,
@@ -2644,6 +2720,7 @@ async fn handle_network_raw_events(
                 smtp_iter,
                 bootp_iter,
                 dhcp_iter,
+                arp_iter,
                 radius_iter,
                 icmp_iter,
                 size,
@@ -3136,6 +3213,32 @@ impl NetworkQuery {
             dhcp_raw_events::Variables,
             dhcp_raw_events::ResponseData,
             dhcp_raw_events
+        )
+    }
+
+    async fn arp_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: NetworkFilter,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<String, ArpRawEvent>> {
+        let handler = handle_paged_arp_raw_events;
+        paged_events_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            after,
+            before,
+            first,
+            last,
+            handler,
+            ArpRawEvents,
+            arp_raw_events::Variables,
+            arp_raw_events::ResponseData,
+            arp_raw_events
         )
     }
 
@@ -3714,6 +3817,34 @@ impl NetworkQuery {
         )
     }
 
+    async fn search_arp_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SearchFilter,
+    ) -> Result<Vec<DateTime>> {
+        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+            let db = ctx.data::<Database>()?;
+            let store = db.arp_store()?;
+            let exist_data = store
+                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
+                .into_iter()
+                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
+
+            Ok(collect_exist_times::<Arp>(&exist_data, filter))
+        };
+
+        events_vec_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            handler,
+            SearchArpRawEvents,
+            search_arp_raw_events::Variables,
+            search_arp_raw_events::ResponseData,
+            search_arp_raw_events
+        )
+    }
+
     async fn search_radius_raw_events(
         &self,
         ctx: &Context<'_>,
@@ -3791,6 +3922,7 @@ fn network_connection(
     mut smtp_iter: Peekable<FilteredIter<Smtp>>,
     mut bootp_iter: Peekable<FilteredIter<Bootp>>,
     mut dhcp_iter: Peekable<FilteredIter<Dhcp>>,
+    mut arp_iter: Peekable<FilteredIter<Arp>>,
     mut radius_iter: Peekable<FilteredIter<Radius>>,
     mut icmp_iter: Peekable<FilteredIter<Icmp>>,
     size: usize,
@@ -3820,6 +3952,7 @@ fn network_connection(
     let mut smtp_data = smtp_iter.next();
     let mut bootp_data = bootp_iter.next();
     let mut dhcp_data = dhcp_iter.next();
+    let mut arp_data = arp_iter.next();
     let mut radius_data = radius_iter.next();
     let mut icmp_data = icmp_iter.next();
 
@@ -3843,6 +3976,7 @@ fn network_connection(
                 && smtp_data.is_none()
                 && bootp_data.is_none()
                 && dhcp_data.is_none()
+                && arp_data.is_none()
                 && radius_data.is_none()
                 && icmp_data.is_none())
         {
@@ -3864,6 +3998,7 @@ fn network_connection(
                 || smtp_data.is_some()
                 || bootp_data.is_some()
                 || dhcp_data.is_some()
+                || arp_data.is_some()
                 || radius_data.is_some()
                 || icmp_data.is_some()
             {
@@ -3986,6 +4121,12 @@ fn network_connection(
             min_max_time(is_forward)
         };
 
+        let arp_ts = if let Some((ref key, _)) = arp_data {
+            get_time_from_key(key)?
+        } else {
+            min_max_time(is_forward)
+        };
+
         let radius_ts = if let Some((ref key, _)) = radius_data {
             get_time_from_key(key)?
         } else {
@@ -4017,6 +4158,7 @@ fn network_connection(
                 .min(smtp_ts)
                 .min(bootp_ts)
                 .min(dhcp_ts)
+                .min(arp_ts)
                 .min(radius_ts)
                 .min(icmp_ts)
         } else {
@@ -4038,6 +4180,7 @@ fn network_connection(
                 .max(smtp_ts)
                 .max(bootp_ts)
                 .max(dhcp_ts)
+                .max(arp_ts)
                 .max(radius_ts)
                 .max(icmp_ts)
         };
@@ -4213,6 +4356,15 @@ fn network_connection(
                     dhcp_data = dhcp_iter.next();
                 }
             }
+            _ if selected == arp_ts => {
+                if let Some((key, value)) = arp_data {
+                    result_vec.push(Edge::new(
+                        base64_engine.encode(&key),
+                        NetworkRawEvents::ArpRawEvent(ArpRawEvent::from_key_value(&key, value)?),
+                    ));
+                    arp_data = arp_iter.next();
+                }
+            }
             _ if selected == radius_ts => {
                 if let Some((key, value)) = radius_data {
                     result_vec.push(Edge::new(
@@ -4264,6 +4416,7 @@ impl_from_giganto_range_structs_for_graphql_client!(
     smb_raw_events,
     bootp_raw_events,
     dhcp_raw_events,
+    arp_raw_events,
     radius_raw_events,
     icmp_raw_events,
     search_conn_raw_events,
@@ -4284,6 +4437,7 @@ impl_from_giganto_range_structs_for_graphql_client!(
     search_tls_raw_events,
     search_bootp_raw_events,
     search_dhcp_raw_events,
+    search_arp_raw_events,
     search_radius_raw_events,
     search_icmp_raw_events
 );
@@ -4309,6 +4463,7 @@ impl_from_giganto_network_filter_for_graphql_client!(
     smb_raw_events,
     bootp_raw_events,
     dhcp_raw_events,
+    arp_raw_events,
     radius_raw_events,
     icmp_raw_events
 );
@@ -4333,6 +4488,7 @@ impl_from_giganto_search_filter_for_graphql_client!(
     search_tls_raw_events,
     search_bootp_raw_events,
     search_dhcp_raw_events,
+    search_arp_raw_events,
     search_radius_raw_events,
     search_icmp_raw_events
 );

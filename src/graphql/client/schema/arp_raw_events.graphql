@@ -1,0 +1,38 @@
+query ArpRawEvents(
+  $filter: NetworkFilter!
+  $after: String
+  $before: String
+  $first: Int
+  $last: Int
+) {
+  arpRawEvents(
+    filter: $filter
+    after: $after
+    before: $before
+    first: $first
+    last: $last
+  ) {
+    pageInfo {
+      hasPreviousPage
+      hasNextPage
+      startCursor
+      endCursor
+    }
+    edges {
+      cursor
+      node {
+        time
+        startTime
+        op
+        senderMac
+        senderIp
+        targetMac
+        targetIp
+        vlan
+        ethSrcMac
+        ethDstMac
+        gratuitous
+      }
+    }
+  }
+}
