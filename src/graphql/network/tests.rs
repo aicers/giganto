@@ -3,8 +3,8 @@ use std::mem;
 use std::net::{IpAddr, SocketAddr};
 
 use giganto_client::ingest::network::{
-    Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp, Kerberos, Ldap,
-    MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+    Arp, Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp, Kerberos,
+    Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
 };
 use mockito;
 
@@ -8487,5 +8487,293 @@ async fn network_raw_events_identification_fields_giganto_cluster() {
     assert!(res.errors.is_empty(), "{:?}", res.errors);
     assert_eq!(res.data.to_string(), NETWORK_IDENTIFICATION_EXPECTED);
 
+    mock.assert_async().await;
+}
+
+/// Creates an ARP test frame with explicit optional Ethernet fields.
+#[must_use]
+pub(crate) fn arp_body(start_time: i64) -> Arp {
+    Arp {
+        start_time,
+        op: 1,
+        sender_mac: [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff],
+        sender_ip: "192.168.4.76".parse().unwrap(),
+        target_mac: [0; 6],
+        target_ip: "192.168.4.77".parse().unwrap(),
+        vlan: Some(0),
+        eth_src_mac: Some([0x00, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e]),
+        eth_dst_mac: Some([0xff; 6]),
+        gratuitous: false,
+    }
+}
+
+const ARP_FIELDS: &str =
+    "time startTime op senderMac senderIp targetMac targetIp vlan ethSrcMac ethDstMac gratuitous";
+
+async fn arp_query(schema: &TestSchema, query: &str) -> serde_json::Value {
+    let response = schema.execute(query).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    response.data.into_json().unwrap()
+}
+
+// Keep the assertions together to verify one shared sequence of collision keys.
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn arp_collision_pagination_search_filters_and_network_merge() {
+    use crate::{
+        datetime::DateTime,
+        storage::{StorageKey, UniqueAppend},
+    };
+
+    let schema = TestSchema::new();
+    let store = schema.db.arp_store().unwrap();
+    let first = arp_body(FIXED_TIME1_NANOS);
+    let mut second = first.clone();
+    second.sender_mac = [0x11; 6];
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    for (body, expected) in [
+        (&first, UniqueAppend::Stored(FIXED_TIME1_NANOS)),
+        (&second, UniqueAppend::Stored(FIXED_TIME1_NANOS + 1)),
+        (&first, UniqueAppend::Duplicate(FIXED_TIME1_NANOS)),
+    ] {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    insert_dns_raw_event(
+        &schema.db.dns_store().unwrap(),
+        "src 1",
+        FIXED_TIME1_NANOS + 2,
+    );
+    let query = format!(
+        r#"{{ arpRawEvents(filter: {{ sensor: "src 1" }}, first: 1) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ {ARP_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let node = &data["arpRawEvents"]["edges"][0]["node"];
+    assert_eq!(
+        node,
+        &serde_json::json!({
+            "time": FIXED_TIME1, "startTime": FIXED_TIME1, "op": 1,
+            "senderMac": "aa:bb:cc:dd:ee:ff", "senderIp": "192.168.4.76",
+            "targetMac": "00:00:00:00:00:00", "targetIp": "192.168.4.77",
+            "vlan": 0, "ethSrcMac": "00:1a:2b:3c:4d:5e", "ethDstMac": "ff:ff:ff:ff:ff:ff", "gratuitous": false
+        })
+    );
+    assert_eq!(data["arpRawEvents"]["pageInfo"]["hasNextPage"], true);
+    let cursor = data["arpRawEvents"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap();
+    let query = format!(
+        r#"{{ arpRawEvents(filter: {{ sensor: "src 1" }}, after: "{cursor}", first: 1) {{ edges {{ node {{ {ARP_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let shifted = DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string();
+    let node = &data["arpRawEvents"]["edges"][0]["node"];
+    assert_eq!(node["time"], shifted);
+    assert_eq!(node["startTime"], FIXED_TIME1);
+    assert_eq!(node["senderMac"], "11:11:11:11:11:11");
+    for filter in [
+        r#"origAddr: { start: "192.168.4.77" }"#.to_string(),
+        r#"respAddr: { end: "192.168.4.77" }"#.to_string(),
+        "origPort: { start: 0 }".to_string(),
+        "respPort: { end: 65535 }".to_string(),
+        format!(r#"time: {{ start: "{FIXED_TIME1}", end: "{FIXED_TIME1}" }}"#),
+    ] {
+        assert_raw_event_empty(
+            &schema,
+            "arpRawEvents",
+            &format!(r#"sensor: "src 1" {filter}"#),
+            "time",
+        )
+        .await;
+    }
+    let filter = format!(
+        r#"sensor: "src 1" time: {{ start: "{shifted}", end: "{FIXED_TIME2}" }} origAddr: {{ start: "192.168.4.76", end: "192.168.4.77" }} respAddr: {{ start: "192.168.4.77", end: "192.168.4.78" }}"#
+    );
+    assert_raw_event_expected(
+        &schema,
+        "arpRawEvents",
+        &filter,
+        "time",
+        &format!(r#"{{arpRawEvents: {{edges: [{{node: {{time: "{shifted}"}}}}]}}}}"#),
+    )
+    .await;
+    assert_raw_event_empty(&schema, "arpRawEvents", r#"sensor: "other""#, "time").await;
+    for (extra, matches) in [
+        ("", true),
+        (
+            r#"origAddr: { start: "192.168.4.76", end: "192.168.4.77" } respAddr: { start: "192.168.4.77", end: "192.168.4.78" }"#,
+            true,
+        ),
+        (r#"origAddr: { start: "192.168.4.77" }"#, false),
+        (r#"respAddr: { end: "192.168.4.77" }"#, false),
+        ("origPort: { start: 0 }", false),
+        ("respPort: { start: 0 }", false),
+        // Like other network records, ARP exposes no text for keyword searches.
+        (r#"keyword: "AA:BB:CC""#, false),
+    ] {
+        let query = format!(
+            r#"{{ searchArpRawEvents(filter: {{ sensor: "src 1" times: ["{FIXED_TIME1}", "{shifted}", "{FIXED_TIME2}"] {extra} }}) }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let expected = if matches {
+            serde_json::json!([FIXED_TIME1, shifted])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(data["searchArpRawEvents"], expected);
+    }
+    for pagination in ["first: 3", "last: 3"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ edges {{ node {{ __typename ... on ArpRawEvent {{ time startTime }} ... on DnsRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let edges = data["networkRawEvents"]["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 3);
+        assert_eq!(edges[0]["node"]["time"], FIXED_TIME1);
+        assert_eq!(edges[1]["node"]["time"], shifted);
+        assert_eq!(edges[1]["node"]["startTime"], FIXED_TIME1);
+        assert_eq!(edges[2]["node"]["__typename"], "DnsRawEvent");
+    }
+    for pagination in ["first: 1", "last: 1"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ pageInfo {{ startCursor endCursor }} edges {{ node {{ __typename }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let (argument, cursor) = if pagination.starts_with("first") {
+            ("after", "endCursor")
+        } else {
+            ("before", "startCursor")
+        };
+        let cursor = data["networkRawEvents"]["pageInfo"][cursor]
+            .as_str()
+            .unwrap();
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}, {argument}: "{cursor}") {{ edges {{ node {{ ... on ArpRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        assert_eq!(
+            data["networkRawEvents"]["edges"][0]["node"]["time"],
+            shifted
+        );
+    }
+}
+
+#[tokio::test]
+async fn arp_optional_values_and_operations() {
+    use crate::storage::StorageKey;
+    let schema = TestSchema::new();
+    let store = schema.db.arp_store().unwrap();
+    for (offset, op) in [1, 2, u16::MAX].into_iter().enumerate() {
+        let body = Arp {
+            op,
+            vlan: None,
+            eth_src_mac: None,
+            eth_dst_mac: None,
+            gratuitous: true,
+            ..arp_body(FIXED_TIME1_NANOS)
+        };
+        let key = StorageKey::builder()
+            .start_key("src 1")
+            .end_key(FIXED_TIME1_NANOS + i64::try_from(offset).unwrap())
+            .build()
+            .key();
+        store
+            .append(&key, &bincode::serialize(&body).unwrap())
+            .unwrap();
+    }
+    let query = format!(
+        r#"{{ arpRawEvents(filter: {{ sensor: "src 1" }}) {{ edges {{ node {{ {ARP_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let edges = data["arpRawEvents"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 3);
+    for (edge, op) in edges.iter().zip([1, 2, 65535]) {
+        let node = &edge["node"];
+        assert_eq!(node["op"], op);
+        assert_eq!(node["gratuitous"], true);
+        assert!(node["vlan"].is_null());
+        assert!(node["ethSrcMac"].is_null());
+        assert!(node["ethDstMac"].is_null());
+    }
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+async fn arp_cluster_paged_union_and_search_preserve_fields() {
+    use serde_json::json;
+
+    let mut peer = mockito::Server::new_async().await;
+    let schema = TestSchema::new_with_graphql_peer(peer.socket_address().port());
+    for union in [false, true] {
+        let root = if union {
+            "networkRawEvents"
+        } else {
+            "arpRawEvents"
+        };
+        let mut nodes = Vec::new();
+        for (time, optional, op) in [
+            (FIXED_TIME1, true, 1),
+            ("2026-01-01T00:00:00.000000001Z", false, 65535),
+        ] {
+            let mut node = json!({
+                "time": time, "startTime": FIXED_TIME1, "op": op,
+                "senderMac": "aa:bb:cc:dd:ee:ff", "senderIp": "192.168.4.76",
+                "targetMac": "00:00:00:00:00:00", "targetIp": "192.168.4.77",
+                "vlan": null, "ethSrcMac": null, "ethDstMac": null, "gratuitous": !optional
+            });
+            if optional {
+                node["vlan"] = json!(0);
+                node["ethSrcMac"] = json!("00:1a:2b:3c:4d:5e");
+                node["ethDstMac"] = json!("ff:ff:ff:ff:ff:ff");
+            }
+            if union {
+                node["__typename"] = json!("ArpRawEvent");
+            }
+            nodes.push(node);
+        }
+        let mock = peer.mock("POST", "/graphql").with_status(200).with_body(json!({"data": {root: {
+            "pageInfo": {"hasPreviousPage": false, "hasNextPage": false, "startCursor": "cursor1", "endCursor": "cursor2"},
+            "edges": [{"cursor": "cursor1", "node": nodes[0]}, {"cursor": "cursor2", "node": nodes[1]}]
+        }}}).to_string()).create_async().await;
+        let fields = if union {
+            format!("__typename ... on ArpRawEvent {{ {ARP_FIELDS} }}")
+        } else {
+            ARP_FIELDS.to_string()
+        };
+        let query = format!(
+            r#"{{ {root}(filter: {{ sensor: "src 2" }}) {{ edges {{ node {{ {fields} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let edges = data[root]["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 2);
+        for (edge, node) in edges.iter().zip(nodes) {
+            assert_eq!(edge["node"], node);
+        }
+        mock.assert_async().await;
+        mock.remove_async().await;
+    }
+    let mock = peer
+        .mock("POST", "/graphql")
+        .with_status(200)
+        .with_body(json!({"data": {"searchArpRawEvents": [FIXED_TIME1]}}).to_string())
+        .create_async()
+        .await;
+    let data = arp_query(
+        &schema,
+        &format!(
+            r#"{{ searchArpRawEvents(filter: {{ sensor: "src 2", times: ["{FIXED_TIME1}"] }}) }}"#
+        ),
+    )
+    .await;
+    assert_eq!(data["searchArpRawEvents"], json!([FIXED_TIME1]));
     mock.assert_async().await;
 }

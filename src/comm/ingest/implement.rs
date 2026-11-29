@@ -5,8 +5,8 @@ use giganto_client::ingest::{
     log::{Auditd, Journald, Log, OpLog, OpLogLevel, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
-        Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs,
-        Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+        Arp, Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt,
+        Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
     },
     statistics::Statistics,
     sysmon::{
@@ -601,6 +601,30 @@ impl EventFilter for Radius {
     }
     fn resp_port(&self) -> Option<u16> {
         Some(self.resp_port)
+    }
+    fn log_level(&self) -> Option<String> {
+        None
+    }
+    fn log_contents(&self) -> Option<String> {
+        None
+    }
+}
+
+impl EventFilter for Arp {
+    fn data_type(&self) -> String {
+        "arp".to_string()
+    }
+    fn orig_addr(&self) -> Option<IpAddr> {
+        Some(self.sender_ip)
+    }
+    fn resp_addr(&self) -> Option<IpAddr> {
+        Some(self.target_ip)
+    }
+    fn orig_port(&self) -> Option<u16> {
+        None
+    }
+    fn resp_port(&self) -> Option<u16> {
+        None
     }
     fn log_level(&self) -> Option<String> {
         None

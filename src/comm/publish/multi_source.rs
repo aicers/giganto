@@ -28,8 +28,8 @@ use giganto_client::{
         log::Log,
         netflow::{Netflow5, Netflow9},
         network::{
-            Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt,
-            Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+            Arp, Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns,
+            Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
         },
         sysmon::{
             DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -253,6 +253,7 @@ fn open_kind_store<'db>(db: &'db Database, kind: &str) -> Result<KindStore<'db>,
         RawEventKind::Nfs => open::<Nfs>(db.nfs_store(), "nfs", Event),
         RawEventKind::Bootp => open::<Bootp>(db.bootp_store(), "bootp", Event),
         RawEventKind::Dhcp => open::<Dhcp>(db.dhcp_store(), "dhcp", Event),
+        RawEventKind::Arp => open::<Arp>(db.arp_store(), "arp", Event),
         RawEventKind::Radius => open::<Radius>(db.radius_store(), "radius", Event),
         RawEventKind::Icmp => open::<Icmp>(db.icmp_store(), "icmp", Event),
         RawEventKind::ProcessCreate => {

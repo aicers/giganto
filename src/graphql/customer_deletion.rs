@@ -104,7 +104,7 @@ const PEER_CUSTOMER_DATA_DELETION_RESULT_QUERY: &str = r"
     }
 ";
 
-const PIGLET_COLUMN_FAMILIES: [&str; 21] = [
+const PIGLET_COLUMN_FAMILIES: [&str; 22] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -126,6 +126,7 @@ const PIGLET_COLUMN_FAMILIES: [&str; 21] = [
     "radius",
     "icmp",
     "packet",
+    "arp",
 ];
 
 const REPRODUCE_COLUMN_FAMILIES: [&str; 18] = [

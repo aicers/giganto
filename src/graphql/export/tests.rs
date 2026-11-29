@@ -69,6 +69,7 @@ async fn ip_range_rejects_exports_before_registering_tasks() {
             "nfs",
             "bootp",
             "dhcp",
+            "arp",
             "radius",
             "icmp",
             "network connect",
@@ -2113,4 +2114,86 @@ fn export_writer_failure_removes_progress() {
     assert!(export_file(iter, &export_filter_base("conn"), "csv", claim).is_err());
     assert!(!progress_path.exists());
     assert!(!done_path.exists());
+}
+
+#[tokio::test]
+async fn export_arp_exact_json_and_tsv_use_storage_times() {
+    use giganto_client::ingest::network::Arp;
+    use serde_json::json;
+
+    use crate::{
+        graphql::network::tests::arp_body,
+        storage::{StorageKey, UniqueAppend},
+    };
+
+    let schema = TestSchema::new();
+    let store = schema.db.arp_store().unwrap();
+    let timestamp = test_event_timestamp_nanos();
+    let first = arp_body(timestamp);
+    let mut second = first.clone();
+    second.sender_mac = [0x11; 6];
+    let third = Arp {
+        op: 2,
+        vlan: None,
+        eth_src_mac: None,
+        eth_dst_mac: None,
+        gratuitous: true,
+        ..first.clone()
+    };
+    let fourth = Arp {
+        op: u16::MAX,
+        ..third.clone()
+    };
+    let bodies = [first, second, third, fourth];
+    let key = StorageKey::builder()
+        .start_key("src1")
+        .end_key(timestamp)
+        .build()
+        .key();
+    for (index, body) in bodies.iter().enumerate() {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            UniqueAppend::Stored(timestamp + i64::try_from(index).unwrap())
+        );
+    }
+    let csv = export_identification_lines(&schema, "arp", "csv").await;
+    let lines = export_identification_lines(&schema, "arp", "json").await;
+    assert_eq!(csv.len(), 4);
+    assert_eq!(lines.len(), 4);
+    for (index, body) in bodies.iter().enumerate() {
+        let time = DateTime::from_timestamp_nanos(timestamp + i64::try_from(index).unwrap())
+            .format_unix_seconds_with_nanos();
+        assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
+        let optional = index < 2;
+        let expected = json!({
+            "time": time, "sensor": "src1", "start_time": timestamp, "op": body.op,
+            "sender_mac": if index == 1 { "11:11:11:11:11:11" } else { "aa:bb:cc:dd:ee:ff" },
+            "sender_ip": "192.168.4.76", "target_mac": "00:00:00:00:00:00", "target_ip": "192.168.4.77",
+            "vlan": if optional { json!(0) } else { json!(null) },
+            "eth_src_mac": if optional { json!("00:1a:2b:3c:4d:5e") } else { json!(null) },
+            "eth_dst_mac": if optional { json!("ff:ff:ff:ff:ff:ff") } else { json!(null) },
+            "gratuitous": !optional
+        });
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&lines[index]).unwrap(),
+            expected
+        );
+    }
+    assert!(csv[0].ends_with("\t0\t00:1a:2b:3c:4d:5e\tff:ff:ff:ff:ff:ff\tfalse"));
+    assert!(csv[2].ends_with("\t-\t-\t-\ttrue"));
+    for port in ["origPort", "respPort"] {
+        let query = format!(
+            r#"{{ export(filter: {{ protocol: "arp", sensorId: "src1", {port}: {{ start: 0 }} }}, exportType: "json") }}"#
+        );
+        let res = schema.execute(&query).await;
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let token = res.data.into_json().unwrap()["export"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(read_export_file_with_retry(&token).await, "");
+    }
 }

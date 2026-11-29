@@ -19,7 +19,7 @@ use crate::comm::publish::multi_source::{
     EventSink, OnBreak, PEER_RESPONSE_TIMEOUT, Routing, SourceEvent, merge_source_events,
     process_multi_source_range, process_raw_data_with_status, read_time_series,
 };
-use crate::storage::PERIODIC_TIME_SERIES_CF;
+use crate::storage::{PERIODIC_TIME_SERIES_CF, StorageKey};
 
 /// A short peer timeout, so a test that waits one out stays quick.
 const SHORT_PEER_TIMEOUT: StdDuration = StdDuration::from_millis(500);
@@ -1011,6 +1011,7 @@ const SERVED_KINDS: &[&str] = &[
     "nfs",
     "bootp",
     "dhcp",
+    "arp",
     "radius",
     "icmp",
     "process_create",
@@ -2264,4 +2265,137 @@ fn setup_streamless_peer_server(certs: &Arc<Certs>) -> PeerHandshakeServer {
         connection_rx,
         _endpoint: endpoint,
     }
+}
+
+#[tokio::test]
+async fn arp_multi_source_range_and_raw_reads_preserve_sensor_and_time() {
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            use crate::graphql::network::tests::arp_body;
+            let store = harness.db.arp_store().unwrap();
+            for (sensor, timestamps) in [("src1", vec![1, 3, 5]), ("src 1", vec![2, 4, 6])] {
+                for timestamp in timestamps {
+                    let key = StorageKey::builder()
+                        .start_key(sensor)
+                        .end_key(timestamp)
+                        .build()
+                        .key();
+                    store
+                        .append(&key, &bincode::serialize(&arp_body(timestamp)).unwrap())
+                        .unwrap();
+                }
+            }
+            let request = multi_source_request("arp", &[("src1", 2), ("src 1", 2)], 3);
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::MultiSourceRange,
+                request,
+            )
+            .await;
+            assert_eq!(
+                order(&events),
+                vec![(2, "src 1"), (3, "src1"), (4, "src 1")]
+            );
+            assert_eq!(statuses(status), served(&["src1", "src 1"]));
+            let request = raw_data_request("arp", &[("src1", &[1, 99]), ("src 1", &[4])]);
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::RawDataWithStatus,
+                request,
+            )
+            .await;
+            assert_eq!(sorted_order(&events), vec![(1, "src1"), (4, "src 1")]);
+            assert_eq!(statuses(status), served(&["src1", "src 1"]));
+            for (time, sensor, bytes) in events {
+                let payload = String::from_utf8(bytes).unwrap();
+                assert_eq!(
+                    payload,
+                    format!(
+                        "1970-01-01T00:00:00.{time:09}+00:00\t{sensor}\t{}",
+                        arp_body(time)
+                    )
+                );
+            }
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn arp_collision_reads_select_storage_times_and_preserve_receipt_times() {
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            use crate::{graphql::network::tests::arp_body, storage::UniqueAppend};
+
+            let store = harness.db.arp_store().unwrap();
+            let first = arp_body(10);
+            let mut second = first.clone();
+            second.sender_mac = [0x11; 6];
+            let key = StorageKey::builder()
+                .start_key("src1")
+                .end_key(10)
+                .build()
+                .key();
+            let mut expected = Vec::new();
+            for (timestamp, fraction, body) in
+                [(10, "00000001", &first), (11, "000000011", &second)]
+            {
+                assert_eq!(
+                    store
+                        .append_unique(&key, &bincode::serialize(body).unwrap())
+                        .await
+                        .unwrap(),
+                    UniqueAppend::Stored(timestamp)
+                );
+                expected.push((
+                    timestamp,
+                    "src1".to_string(),
+                    format!("1970-01-01T00:00:00.{fraction}+00:00\tsrc1\t{body}").into_bytes(),
+                ));
+            }
+            let second_event = expected.get(1).unwrap();
+
+            // Both frames retain start_time=10, so selecting [11, 12) must
+            // return only the second frame by its storage key.
+            let request = RequestRange {
+                sensor: "src1".to_string(),
+                kind: "arp".to_string(),
+                start: 11,
+                end: 12,
+                count: 10,
+            };
+            let result = harness
+                .publish
+                .send_range_request::<Event<u8>>(RANGE_MESSAGE_CODE, request)
+                .await;
+            assert_eq!(result, vec![Some(second_event.clone()), None]);
+            for event in &expected {
+                assert_eq!(
+                    fetch_raw_data(&harness.publish, "arp", "src1", event.0).await,
+                    vec![event.clone()]
+                );
+            }
+
+            let mut request = multi_source_request("arp", &[("src1", 11), ("src 1", 0)], 10);
+            request.end = 12;
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::MultiSourceRange,
+                request,
+            )
+            .await;
+            assert_eq!(events, vec![second_event.clone()]);
+            assert_eq!(statuses(status), served(&["src1", "src 1"]));
+
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::RawDataWithStatus,
+                raw_data_request("arp", &[("src1", &[10, 11, 12])]),
+            )
+            .await;
+            assert_eq!(events, expected);
+            assert_eq!(statuses(status), served(&["src1"]));
+        })
+    })
+    .await;
 }

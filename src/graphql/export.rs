@@ -31,8 +31,8 @@ use giganto_client::{
         },
         netflow::{Netflow5, Netflow9},
         network::{
-            Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt,
-            Nfs, Ntlm, Qclass, Qtype, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+            Arp, Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns,
+            Mqtt, Nfs, Ntlm, Qclass, Qtype, Radius, Rdp, Smb, Smtp, Ssh, Tls,
         },
         statistics::Statistics,
         sysmon::{
@@ -57,6 +57,7 @@ use super::{
     check_agent_id, check_port,
     endpoint_header::to_hex,
     netflow::{millis_to_secs, tcp_flags},
+    network::format_mac,
     statistics::MAX_CORE_SIZE,
 };
 use crate::datetime::DateTime;
@@ -75,7 +76,7 @@ use crate::{
     },
 };
 
-const ADDRESS_PROTOCOL: [&str; 21] = [
+const ADDRESS_PROTOCOL: [&str; 22] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -94,6 +95,7 @@ const ADDRESS_PROTOCOL: [&str; 21] = [
     "nfs",
     "bootp",
     "dhcp",
+    "arp",
     "radius",
     "icmp",
     "network connect",
@@ -708,6 +710,22 @@ struct DhcpJsonOutput {
     xid: u32,
     chaddr: Vec<u8>,
     src_mac: Option<[u8; 6]>,
+}
+
+#[derive(Serialize, Debug)]
+struct ArpJsonOutput {
+    time: String,
+    sensor: String,
+    start_time: i64,
+    op: u16,
+    sender_mac: String,
+    sender_ip: String,
+    target_mac: String,
+    target_ip: String,
+    vlan: Option<u16>,
+    eth_src_mac: Option<String>,
+    eth_dst_mac: Option<String>,
+    gratuitous: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -1833,6 +1851,25 @@ impl JsonOutput<DhcpJsonOutput> for Dhcp {
     }
 }
 
+impl JsonOutput<ArpJsonOutput> for Arp {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<ArpJsonOutput> {
+        Ok(ArpJsonOutput {
+            time,
+            sensor,
+            start_time: self.start_time,
+            op: self.op,
+            sender_mac: format_mac(self.sender_mac),
+            sender_ip: self.sender_ip.to_string(),
+            target_mac: format_mac(self.target_mac),
+            target_ip: self.target_ip.to_string(),
+            vlan: self.vlan,
+            eth_src_mac: self.eth_src_mac.map(format_mac),
+            eth_dst_mac: self.eth_dst_mac.map(format_mac),
+            gratuitous: self.gratuitous,
+        })
+    }
+}
+
 impl JsonOutput<RadiusJsonOutput> for Radius {
     fn convert_json_output(&self, time: String, sensor: String) -> Result<RadiusJsonOutput> {
         Ok(RadiusJsonOutput {
@@ -2834,6 +2871,7 @@ fn export_by_protocol(
         "nfs" => spawn_export!(nfs_store, process_export),
         "bootp" => spawn_export!(bootp_store, process_export),
         "dhcp" => spawn_export!(dhcp_store, process_export),
+        "arp" => spawn_export!(arp_store, process_export),
         "radius" => spawn_export!(radius_store, process_export),
         "icmp" => spawn_export!(icmp_store, process_export),
         "statistics" => spawn_export!(statistics_store, process_statistics_export),

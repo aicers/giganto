@@ -1,0 +1,3 @@
+query SearchArpRawEvents($filter: SearchFilter!) {
+  searchArpRawEvents(filter: $filter)
+}

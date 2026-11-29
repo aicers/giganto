@@ -25,8 +25,8 @@ use giganto_client::ingest::{
     log::{Auditd, Journald, Log, OpLog, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
-        Bootp, DceRpc, Dhcp, Dns, Ftp, Icmp, Kerberos, Ldap, MalformedDns as ClientMalformedDns,
-        Mqtt, Nfs, Radius, Rdp, Smb,
+        Arp, Bootp, DceRpc, Dhcp, Dns, Ftp, Icmp, Kerberos, Ldap,
+        MalformedDns as ClientMalformedDns, Mqtt, Nfs, Radius, Rdp, Smb,
     },
     statistics::Statistics,
     sysmon::{
@@ -59,7 +59,7 @@ use crate::{
     graphql::{RawEventFilter, TIMESTAMP_SIZE},
 };
 
-pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 50] = [
+pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 51] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -110,6 +110,7 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 50] = [
     "endpoint windows event log",
     "endpoint journald",
     "endpoint auditd",
+    "arp",
 ];
 /// The column family naming every sensor whose events are stored, with the
 /// time it was last active; retention walks these names.
@@ -781,6 +782,20 @@ impl Database {
     /// Returns the store for dhcp
     pub fn dhcp_store(&self) -> Result<RawEventStore<'_, Dhcp>> {
         let cf = self.get_cf_handle("dhcp")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for ARP frames.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ARP column family cannot be opened.
+    pub fn arp_store(&self) -> Result<RawEventStore<'_, Arp>> {
+        let cf = self.get_cf_handle("arp")?;
         Ok(RawEventStore::new(
             &self.db,
             cf,
@@ -5233,5 +5248,53 @@ mod tests {
             stored.sort_unstable();
             assert_eq!(stored, [b"left".to_vec(), b"rght".to_vec()]);
         }
+    }
+    #[test]
+    fn arp_column_family_is_created_without_changing_existing_records() {
+        let (dir, db) = setup_db();
+        let key = conn_key("sensor", 10);
+        db.conn_store().unwrap().append(&key, b"existing").unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("arp").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(db.arp_store().is_ok());
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), &key)
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn arp_retention_expires_only_keys_before_the_cutoff() {
+        use crate::graphql::network::tests::arp_body;
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "sensor");
+        let store = db.arp_store().unwrap();
+        // Receipt time deliberately differs from every key: retention uses keys.
+        let bytes = bincode::serialize(&arp_body(1)).unwrap();
+        for timestamp in [99, 100, 101] {
+            store
+                .append(&conn_key("sensor", timestamp), &bytes)
+                .unwrap();
+        }
+        super::retain_cleanup_iteration(
+            &db,
+            super::RetentionCutoffs {
+                data: 100,
+                oplog: 100,
+            },
+            0_i64.to_be_bytes(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("sensor", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("sensor", 101));
+        assert!(records.iter().all(|(_, value)| value.as_ref() == bytes));
     }
 }

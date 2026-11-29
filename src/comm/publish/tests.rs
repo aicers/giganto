@@ -20,8 +20,8 @@ use giganto_client::{
         log::Log,
         netflow::{Netflow5, Netflow9},
         network::{
-            Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp, Kerberos,
-            Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+            Arp, Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp,
+            Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
         },
         sysmon::{
             DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -1572,6 +1572,16 @@ mod fixtures {
         build_expected_response::<Icmp>(&ser_body, timestamp, sensor)
     }
 
+    pub(super) fn build_arp_range_expected(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
+        let ser_body = insert_arp_raw_event(&db.arp_store().unwrap(), sensor, timestamp);
+        let expected = build_expected_response::<Arp>(&ser_body, timestamp, sensor);
+        assert_range_text_ends_with(
+            &expected,
+            "\t1\taa:bb:cc:dd:ee:ff\t192.168.4.76\t00:00:00:00:00:00\t31.3.245.133\t0\t00:1a:2b:3c:4d:5e\tff:ff:ff:ff:ff:ff\tfalse",
+        );
+        expected
+    }
+
     pub(super) fn build_radius_range_expected(
         db: &Database,
         sensor: &str,
@@ -1834,6 +1844,10 @@ mod fixtures {
             build_expected: build_dhcp_range_expected,
         },
         RangeCaseSpec {
+            kind: "arp",
+            build_expected: build_arp_range_expected,
+        },
+        RangeCaseSpec {
             kind: "radius",
             build_expected: build_radius_range_expected,
         },
@@ -2021,6 +2035,12 @@ mod fixtures {
             insert: insert_dhcp_stream,
             build_expected: build_expected_response::<Dhcp>,
             validate_payload: Some(validate_csv_payload_with_sensor::<Dhcp>),
+        },
+        RawEventCase {
+            kind: "arp",
+            insert: insert_arp_stream,
+            build_expected: build_expected_response::<Arp>,
+            validate_payload: Some(validate_csv_payload_with_sensor::<Arp>),
         },
         RawEventCase {
             kind: "radius",
@@ -2580,6 +2600,16 @@ mod fixtures {
             timestamp,
             |db| db.dhcp_store().unwrap(),
             insert_dhcp_raw_event,
+        )
+    }
+
+    pub(super) fn insert_arp_stream(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
+        insert_stream_from_store(
+            db,
+            sensor,
+            timestamp,
+            |db| db.arp_store().unwrap(),
+            insert_arp_raw_event,
         )
     }
 
@@ -3457,6 +3487,14 @@ mod fixtures {
         bincode::serialize(&bootp_body).unwrap()
     }
 
+    pub(super) fn gen_arp_raw_event() -> Vec<u8> {
+        bincode::serialize(&Arp {
+            target_ip: "31.3.245.133".parse().unwrap(),
+            ..crate::graphql::network::tests::arp_body(FIXED_RAW_EVENT_START_TIME_NANOS)
+        })
+        .unwrap()
+    }
+
     pub(super) fn gen_dhcp_raw_event() -> Vec<u8> {
         let dhcp_body = Dhcp {
             orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
@@ -3711,6 +3749,14 @@ mod fixtures {
         timestamp: i64,
     ) -> Vec<u8> {
         insert_network_raw_event(store, sensor, timestamp, gen_dhcp_raw_event)
+    }
+
+    pub(super) fn insert_arp_raw_event(
+        store: &RawEventStore<Arp>,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        insert_network_raw_event(store, sensor, timestamp, gen_arp_raw_event)
     }
 
     pub(super) fn insert_icmp_raw_event(
@@ -4363,6 +4409,12 @@ mod fixtures {
                 semi_payload: gen_dhcp_raw_event,
                 direct_payload: gen_dhcp_raw_event,
                 insert_db: insert_dhcp_stream,
+            },
+            NetworkStreamCase {
+                record_type: RequestStreamRecord::Arp,
+                semi_payload: gen_arp_raw_event,
+                direct_payload: gen_arp_raw_event,
+                insert_db: insert_arp_stream,
             },
             NetworkStreamCase {
                 record_type: RequestStreamRecord::Radius,
