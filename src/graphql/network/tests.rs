@@ -8607,12 +8607,24 @@ async fn arp_collision_pagination_search_filters_and_network_merge() {
     )
     .await;
     assert_raw_event_empty(&schema, "arpRawEvents", r#"sensor: "other""#, "time").await;
-    for extra in ["", "origPort: { start: 0 }", "respPort: { start: 0 }"] {
+    for (extra, matches) in [
+        ("", true),
+        (
+            r#"origAddr: { start: "192.168.4.76", end: "192.168.4.77" } respAddr: { start: "192.168.4.77", end: "192.168.4.78" }"#,
+            true,
+        ),
+        (r#"origAddr: { start: "192.168.4.77" }"#, false),
+        (r#"respAddr: { end: "192.168.4.77" }"#, false),
+        ("origPort: { start: 0 }", false),
+        ("respPort: { start: 0 }", false),
+        // Like other network records, ARP exposes no text for keyword searches.
+        (r#"keyword: "AA:BB:CC""#, false),
+    ] {
         let query = format!(
             r#"{{ searchArpRawEvents(filter: {{ sensor: "src 1" times: ["{FIXED_TIME1}", "{shifted}", "{FIXED_TIME2}"] {extra} }}) }}"#
         );
         let data = arp_query(&schema, &query).await;
-        let expected = if extra.is_empty() {
+        let expected = if matches {
             serde_json::json!([FIXED_TIME1, shifted])
         } else {
             serde_json::json!([])
@@ -8682,12 +8694,9 @@ async fn arp_optional_values_and_operations() {
         r#"{{ arpRawEvents(filter: {{ sensor: "src 1" }}) {{ edges {{ node {{ {ARP_FIELDS} }} }} }} }}"#
     );
     let data = arp_query(&schema, &query).await;
-    for (edge, op) in data["arpRawEvents"]["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip([1, 2, 65535])
-    {
+    let edges = data["arpRawEvents"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 3);
+    for (edge, op) in edges.iter().zip([1, 2, 65535]) {
         let node = &edge["node"];
         assert_eq!(node["op"], op);
         assert_eq!(node["gratuitous"], true);

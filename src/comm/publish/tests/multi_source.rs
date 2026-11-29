@@ -2320,3 +2320,82 @@ async fn arp_multi_source_range_and_raw_reads_preserve_sensor_and_time() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn arp_collision_reads_select_storage_times_and_preserve_receipt_times() {
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            use crate::{graphql::network::tests::arp_body, storage::UniqueAppend};
+
+            let store = harness.db.arp_store().unwrap();
+            let first = arp_body(10);
+            let mut second = first.clone();
+            second.sender_mac = [0x11; 6];
+            let key = StorageKey::builder()
+                .start_key("src1")
+                .end_key(10)
+                .build()
+                .key();
+            let mut expected = Vec::new();
+            for (timestamp, fraction, body) in
+                [(10, "00000001", &first), (11, "000000011", &second)]
+            {
+                assert_eq!(
+                    store
+                        .append_unique(&key, &bincode::serialize(body).unwrap())
+                        .await
+                        .unwrap(),
+                    UniqueAppend::Stored(timestamp)
+                );
+                expected.push((
+                    timestamp,
+                    "src1".to_string(),
+                    format!("1970-01-01T00:00:00.{fraction}+00:00\tsrc1\t{body}").into_bytes(),
+                ));
+            }
+            let second_event = expected.get(1).unwrap();
+
+            // Both frames retain start_time=10, so selecting [11, 12) must
+            // return only the second frame by its storage key.
+            let request = RequestRange {
+                sensor: "src1".to_string(),
+                kind: "arp".to_string(),
+                start: 11,
+                end: 12,
+                count: 10,
+            };
+            let result = harness
+                .publish
+                .send_range_request::<Event<u8>>(RANGE_MESSAGE_CODE, request)
+                .await;
+            assert_eq!(result, vec![Some(second_event.clone()), None]);
+            for event in &expected {
+                assert_eq!(
+                    fetch_raw_data(&harness.publish, "arp", "src1", event.0).await,
+                    vec![event.clone()]
+                );
+            }
+
+            let mut request = multi_source_request("arp", &[("src1", 11), ("src 1", 0)], 10);
+            request.end = 12;
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::MultiSourceRange,
+                request,
+            )
+            .await;
+            assert_eq!(events, vec![second_event.clone()]);
+            assert_eq!(statuses(status), served(&["src1", "src 1"]));
+
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::RawDataWithStatus,
+                raw_data_request("arp", &[("src1", &[10, 11, 12])]),
+            )
+            .await;
+            assert_eq!(events, expected);
+            assert_eq!(statuses(status), served(&["src1"]));
+        })
+    })
+    .await;
+}
