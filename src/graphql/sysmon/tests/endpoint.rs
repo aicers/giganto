@@ -635,8 +635,7 @@ async fn old_shape_sysmon_records_are_never_presented() {
             kind.search_query()
         );
 
-        // `sysmonEvents` ends that kind's records at it, as before, and
-        // continues with the other kinds.
+        // `sysmonEvents` skips it and continues with all readable records.
         let query = format!(
             "{{ sysmonEvents(filter: {{ sensor: \"{SENSOR}\" }}, first: 10) \
              {{ edges {{ node {{ __typename ... on {} {{ time }} \
@@ -648,6 +647,7 @@ async fn old_shape_sysmon_records_are_never_presented() {
             nodes(&data, "sysmonEvents"),
             vec![
                 json!({"__typename": kind.type_name, "time": time(BASE)}),
+                json!({"__typename": kind.type_name, "time": time(BASE + 2_000)}),
                 json!({"__typename": "DriverLoadEvent", "time": time(driver_load_time)}),
             ],
             "{}",

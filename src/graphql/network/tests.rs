@@ -8838,7 +8838,6 @@ async fn merged_queries_return_storage_errors() {
     let schema = TestSchema::new();
     let file = tempfile::NamedTempFile::new().unwrap();
     let error = rocksdb::DB::open_default(file.path()).unwrap_err();
-    let message = error.to_string();
     crate::storage::inject_filtered_iter_error(error);
     let response = schema
         .execute(
@@ -8849,7 +8848,7 @@ async fn merged_queries_return_storage_errors() {
         response
             .errors
             .iter()
-            .any(|error| error.message.contains(&message)),
+            .any(|error| error.message == "failed to read network events"),
         "{:?}",
         response.errors
     );
@@ -8876,17 +8875,77 @@ async fn merged_queries_return_storage_errors_after_record() {
 
         let file = tempfile::NamedTempFile::new().unwrap();
         let error = rocksdb::DB::open_default(file.path()).unwrap_err();
-        let message = error.to_string();
         crate::storage::inject_filtered_iter_error_after_record(error);
         let response = schema.execute(&query).await;
         assert!(
             response
                 .errors
                 .iter()
-                .any(|error| error.message.contains(&message)),
+                .any(|error| error.message == "failed to read network events"),
             "{:?}",
             response.errors
         );
         assert_eq!(response.data, async_graphql::Value::Null);
     }
+}
+
+#[tokio::test]
+async fn merged_query_arp_read_errors() {
+    let schema = TestSchema::new();
+    let store = schema.db.arp_store().unwrap();
+    let mut key = b"src 1\0".to_vec();
+    key.extend_from_slice(&FIXED_TIME1_NANOS.to_be_bytes());
+    store
+        .append(
+            &key,
+            &bincode::serialize(&arp_body(FIXED_TIME1_NANOS)).unwrap(),
+        )
+        .unwrap();
+    for after_record in [false, true] {
+        for size_arg in ["first", "last"] {
+            let query = format!(
+                r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {size_arg}: 10) {{ edges {{ cursor }} }} }}"#
+            );
+            let baseline = schema.execute(&query).await;
+            assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
+            assert_eq!(
+                baseline.data.into_json().unwrap()["networkRawEvents"]["edges"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+            crate::storage::inject_filtered_iter_error_for::<Arp>(error, after_record);
+            let response = schema.execute(&query).await;
+            assert!(
+                response
+                    .errors
+                    .iter()
+                    .any(|error| error.message == "failed to read network events"),
+                "{:?}",
+                response.errors
+            );
+            assert_eq!(response.data, async_graphql::Value::Null);
+        }
+    }
+}
+
+#[tokio::test]
+async fn merged_query_filters_after_undecodable_record() {
+    let schema = TestSchema::new();
+    let store = schema.db.conn_store().unwrap();
+    let base = FIXED_TIME1_NANOS;
+    let mut key = b"src 1\0".to_vec();
+    key.extend_from_slice(&base.to_be_bytes());
+    store.append(&key, b"invalid").unwrap();
+    insert_conn_raw_event_with_addr_port(&store, "src 1", base + 1, None, Some(101), None, None);
+    insert_conn_raw_event_with_addr_port(&store, "src 1", base + 2, None, Some(202), None, None);
+    let response = schema.execute(r#"{ networkRawEvents(filter: { sensor: "src 1", origPort: { start: 101, end: 102 } }, first: 10) { edges { node { ... on ConnRawEvent { origPort } } } } }"#).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    let edges = data["networkRawEvents"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0]["node"]["origPort"], 101);
 }

@@ -3902,6 +3902,11 @@ impl NetworkQuery {
     }
 }
 
+fn merged_read_error(error: &rocksdb::Error) -> async_graphql::Error {
+    tracing::error!(%error, "Failed to read network events");
+    async_graphql::Error::new("failed to read network events")
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn network_connection(
     mut conn_iter: Peekable<FilteredIter<Conn>>,
@@ -3934,27 +3939,90 @@ fn network_connection(
     let mut has_next_page: bool = false;
     let mut has_next_value: bool = false;
 
-    let mut conn_data = conn_iter.next().transpose()?;
-    let mut dns_data = dns_iter.next().transpose()?;
-    let mut malformed_dns_data = malformed_dns_iter.next().transpose()?;
-    let mut http_data = http_iter.next().transpose()?;
-    let mut rdp_data = rdp_iter.next().transpose()?;
-    let mut ntlm_data = ntlm_iter.next().transpose()?;
-    let mut kerberos_data = kerberos_iter.next().transpose()?;
-    let mut ssh_data = ssh_iter.next().transpose()?;
-    let mut dce_rpc_data = dce_rpc_iter.next().transpose()?;
-    let mut ftp_data = ftp_iter.next().transpose()?;
-    let mut mqtt_data = mqtt_iter.next().transpose()?;
-    let mut ldap_data = ldap_iter.next().transpose()?;
-    let mut tls_data = tls_iter.next().transpose()?;
-    let mut smb_data = smb_iter.next().transpose()?;
-    let mut nfs_data = nfs_iter.next().transpose()?;
-    let mut smtp_data = smtp_iter.next().transpose()?;
-    let mut bootp_data = bootp_iter.next().transpose()?;
-    let mut dhcp_data = dhcp_iter.next().transpose()?;
-    let mut arp_data = arp_iter.next().transpose()?;
-    let mut radius_data = radius_iter.next().transpose()?;
-    let mut icmp_data = icmp_iter.next().transpose()?;
+    let mut conn_data = conn_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut dns_data = dns_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut malformed_dns_data = malformed_dns_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut http_data = http_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut rdp_data = rdp_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut ntlm_data = ntlm_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut kerberos_data = kerberos_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut ssh_data = ssh_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut dce_rpc_data = dce_rpc_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut ftp_data = ftp_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut mqtt_data = mqtt_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut ldap_data = ldap_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut tls_data = tls_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut smb_data = smb_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut nfs_data = nfs_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut smtp_data = smtp_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut bootp_data = bootp_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut dhcp_data = dhcp_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut arp_data = arp_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut radius_data = radius_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut icmp_data = icmp_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
 
     loop {
         if (result_vec.len() >= size)
@@ -4192,7 +4260,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::ConnRawEvent(ConnRawEvent::from_key_value(&key, value)?),
                     ));
-                    conn_data = conn_iter.next().transpose()?;
+                    conn_data = conn_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == dns_ts => {
@@ -4201,7 +4272,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::DnsRawEvent(DnsRawEvent::from_key_value(&key, value)?),
                     ));
-                    dns_data = dns_iter.next().transpose()?;
+                    dns_data = dns_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == malformed_dns_ts => {
@@ -4212,7 +4286,10 @@ fn network_connection(
                             MalformedDnsRawEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    malformed_dns_data = malformed_dns_iter.next().transpose()?;
+                    malformed_dns_data = malformed_dns_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == http_ts => {
@@ -4221,7 +4298,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::HttpRawEvent(HttpRawEvent::from_key_value(&key, value)?),
                     ));
-                    http_data = http_iter.next().transpose()?;
+                    http_data = http_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == rdp_ts => {
@@ -4230,7 +4310,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::RdpRawEvent(RdpRawEvent::from_key_value(&key, value)?),
                     ));
-                    rdp_data = rdp_iter.next().transpose()?;
+                    rdp_data = rdp_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == ntlm_ts => {
@@ -4239,7 +4322,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::NtlmRawEvent(NtlmRawEvent::from_key_value(&key, value)?),
                     ));
-                    ntlm_data = ntlm_iter.next().transpose()?;
+                    ntlm_data = ntlm_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == kerberos_ts => {
@@ -4250,7 +4336,10 @@ fn network_connection(
                             &key, value,
                         )?),
                     ));
-                    kerberos_data = kerberos_iter.next().transpose()?;
+                    kerberos_data = kerberos_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == ssh_ts => {
@@ -4259,7 +4348,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::SshRawEvent(SshRawEvent::from_key_value(&key, value)?),
                     ));
-                    ssh_data = ssh_iter.next().transpose()?;
+                    ssh_data = ssh_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == dce_rpc_ts => {
@@ -4270,7 +4362,10 @@ fn network_connection(
                             &key, value,
                         )?),
                     ));
-                    dce_rpc_data = dce_rpc_iter.next().transpose()?;
+                    dce_rpc_data = dce_rpc_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == ftp_ts => {
@@ -4279,7 +4374,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::FtpRawEvent(FtpRawEvent::from_key_value(&key, value)?),
                     ));
-                    ftp_data = ftp_iter.next().transpose()?;
+                    ftp_data = ftp_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == mqtt_ts => {
@@ -4288,7 +4386,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::MqttRawEvent(MqttRawEvent::from_key_value(&key, value)?),
                     ));
-                    mqtt_data = mqtt_iter.next().transpose()?;
+                    mqtt_data = mqtt_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == ldap_ts => {
@@ -4297,7 +4398,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::LdapRawEvent(LdapRawEvent::from_key_value(&key, value)?),
                     ));
-                    ldap_data = ldap_iter.next().transpose()?;
+                    ldap_data = ldap_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == tls_ts => {
@@ -4306,7 +4410,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::TlsRawEvent(TlsRawEvent::from_key_value(&key, value)?),
                     ));
-                    tls_data = tls_iter.next().transpose()?;
+                    tls_data = tls_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == smb_ts => {
@@ -4315,7 +4422,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::SmbRawEvent(SmbRawEvent::from_key_value(&key, value)?),
                     ));
-                    smb_data = smb_iter.next().transpose()?;
+                    smb_data = smb_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == nfs_ts => {
@@ -4324,7 +4434,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::NfsRawEvent(NfsRawEvent::from_key_value(&key, value)?),
                     ));
-                    nfs_data = nfs_iter.next().transpose()?;
+                    nfs_data = nfs_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == smtp_ts => {
@@ -4333,7 +4446,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::SmtpRawEvent(SmtpRawEvent::from_key_value(&key, value)?),
                     ));
-                    smtp_data = smtp_iter.next().transpose()?;
+                    smtp_data = smtp_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == bootp_ts => {
@@ -4344,7 +4460,10 @@ fn network_connection(
                             &key, value,
                         )?),
                     ));
-                    bootp_data = bootp_iter.next().transpose()?;
+                    bootp_data = bootp_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == dhcp_ts => {
@@ -4353,7 +4472,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::DhcpRawEvent(DhcpRawEvent::from_key_value(&key, value)?),
                     ));
-                    dhcp_data = dhcp_iter.next().transpose()?;
+                    dhcp_data = dhcp_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == arp_ts => {
@@ -4362,7 +4484,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::ArpRawEvent(ArpRawEvent::from_key_value(&key, value)?),
                     ));
-                    arp_data = arp_iter.next().transpose()?;
+                    arp_data = arp_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == radius_ts => {
@@ -4373,7 +4498,10 @@ fn network_connection(
                             &key, value,
                         )?),
                     ));
-                    radius_data = radius_iter.next().transpose()?;
+                    radius_data = radius_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == icmp_ts => {
@@ -4382,7 +4510,10 @@ fn network_connection(
                         base64_engine.encode(&key),
                         NetworkRawEvents::IcmpRawEvent(IcmpRawEvent::from_key_value(&key, value)?),
                     ));
-                    icmp_data = icmp_iter.next().transpose()?;
+                    icmp_data = icmp_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ => {}

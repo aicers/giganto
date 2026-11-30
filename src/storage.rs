@@ -1836,17 +1836,24 @@ pub type RawValue = (Box<[u8]>, Box<[u8]>);
 
 #[cfg(test)]
 thread_local! {
-    static FILTERED_ITER_ERROR: std::cell::RefCell<Option<(rocksdb::Error, bool)>> = const { std::cell::RefCell::new(None) };
+    static FILTERED_ITER_ERROR: std::cell::RefCell<Option<(rocksdb::Error, bool, Option<&'static str>)>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 pub(crate) fn inject_filtered_iter_error(error: rocksdb::Error) {
-    FILTERED_ITER_ERROR.with(|slot| *slot.borrow_mut() = Some((error, false)));
+    FILTERED_ITER_ERROR.with(|slot| *slot.borrow_mut() = Some((error, false, None)));
 }
 
 #[cfg(test)]
 pub(crate) fn inject_filtered_iter_error_after_record(error: rocksdb::Error) {
-    FILTERED_ITER_ERROR.with(|slot| *slot.borrow_mut() = Some((error, true)));
+    FILTERED_ITER_ERROR.with(|slot| *slot.borrow_mut() = Some((error, true, None)));
+}
+
+#[cfg(test)]
+pub(crate) fn inject_filtered_iter_error_for<T>(error: rocksdb::Error, after_record: bool) {
+    FILTERED_ITER_ERROR.with(|slot| {
+        *slot.borrow_mut() = Some((error, after_record, Some(std::any::type_name::<T>())));
+    });
 }
 
 pub struct FilteredIter<'d, T, F: RawEventFilter = crate::graphql::NetworkFilter> {
@@ -1878,11 +1885,11 @@ where
             #[cfg(test)]
             let injected = FILTERED_ITER_ERROR.with(|slot| {
                 let mut slot = slot.borrow_mut();
-                if slot
-                    .as_ref()
-                    .is_some_and(|(_, after_record)| !after_record || self.returned_record)
-                {
-                    slot.take().map(|(error, _)| error)
+                if slot.as_ref().is_some_and(|(_, after_record, target)| {
+                    target.is_none_or(|target| target == std::any::type_name::<T>())
+                        && (!after_record || self.returned_record)
+                }) {
+                    slot.take().map(|(error, _, _)| error)
                 } else {
                     None
                 }
