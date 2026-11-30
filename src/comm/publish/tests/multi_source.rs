@@ -755,6 +755,43 @@ impl EventSink for SeriesSink {
     }
 }
 
+#[tokio::test]
+async fn time_series_range_crosses_epoch_in_order() {
+    let temp_dir = tempfile::tempdir().expect("create a temp dir");
+    let db = Database::open(temp_dir.path(), &DbOptions::default()).expect("open a database");
+    insert_time_series(&db, POLICY, &[-3, -2, -1, 0, 1, 2]);
+    let store = db.periodic_time_series_store().expect("open the store");
+    let snapshot = store.snapshot();
+
+    for (start, end, expected) in [
+        (-2, 2, vec![-2, -1, 0, 1]),
+        (-3, 0, vec![-3, -2, -1]),
+        (0, 2, vec![0, 1]),
+        (1, 1, vec![]),
+    ] {
+        let mut sink = SeriesSink {
+            db: db.clone(),
+            late_rows: Vec::new(),
+            written: Vec::new(),
+        };
+        let failures = read_time_series(
+            &snapshot,
+            &[(POLICY.to_string(), start)],
+            end,
+            100,
+            OnBreak::Continue,
+            &mut sink,
+        )
+        .await
+        .expect("an in-memory sink does not fail");
+        assert_eq!(failures, vec![None]);
+        assert_eq!(
+            sink.written.iter().map(|row| row.0).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
 /// A read sees the store as it was when the request was served: neither a
 /// row written after that, of an existing series or of a series that did not
 /// exist yet, nor one written while the read is sending its frames.
