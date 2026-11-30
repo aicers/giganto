@@ -96,12 +96,10 @@ fn current_applied_generation(slot: &SharedClientConfig) -> u64 {
     read_state(slot).applied_generation
 }
 
-// The `PEER_VERSION_REQ` defines the compatibility range for Giganto instances in a cluster.
-// Its lower bound follows the crate's minor release, so a release refuses peers of earlier minor
-// releases, and the Gigantos of one cluster therefore run the same minor release. A later release
-// that must keep accepting an earlier one replaces the derived lower bound with a literal.
-// The upper bound is derived too, so a release pull request needs no hand edit.
-pub(crate) const PEER_VERSION_REQ: &str = version_req!();
+// The cluster peer versions this release accepts start at the first customer release.
+// Deployed peers exist, so a future compatibility break must move this lower bound and add the
+// needed migration or acceptance step. The upper bound follows the crate version.
+pub(crate) const PEER_VERSION_REQ: &str = version_req!("0.39.0");
 const PEER_RETRY_INTERVAL: u64 = 5;
 /// Names the peer subsystem tracker in the drain progress log.
 const PEER_DRAIN_LABEL: &str = "peer";
@@ -2929,7 +2927,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn test_server_connection_rejects_a_peer_of_the_previous_minor_release() {
+    async fn test_server_connection_rejects_a_peer_before_the_baseline() {
         init_crypto();
 
         let (server_endpoint, server_addr) = setup_server_endpoint();
@@ -2946,7 +2944,7 @@ pub mod tests {
             false,
         )
         .await;
-        let previous_minor = crate::version_req::previous_minor_version().to_string();
+        let previous_minor = semver::Version::new(0, 38, 0).to_string();
         let client_result = client_handshake(&client_conn, &previous_minor).await;
         assert!(client_result.is_err(), "the peer must be refused");
 
@@ -2958,13 +2956,13 @@ pub mod tests {
     }
 
     #[test]
-    fn peer_version_req_admits_only_this_minor_release() {
+    fn peer_version_req_admits_current_release() {
         let req = semver::VersionReq::parse(PEER_VERSION_REQ).unwrap();
         assert!(
             req.matches(&semver::Version::parse(PROTOCOL_VERSION).unwrap()),
             "{PROTOCOL_VERSION} must be admitted"
         );
-        let previous_minor = crate::version_req::previous_minor_version();
+        let previous_minor = semver::Version::new(0, 38, 0);
         assert!(
             !req.matches(&previous_minor),
             "{previous_minor} must be refused"
