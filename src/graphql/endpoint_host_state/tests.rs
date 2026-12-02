@@ -3,6 +3,7 @@ use giganto_client::ingest::host_state::{
 };
 use serde_json::{Value, json};
 
+use super::EndpointHostStateFilter;
 use crate::{
     datetime::DateTime,
     graphql::{
@@ -110,6 +111,49 @@ async fn query(schema: &TestSchema, filter: &str, page: &str) -> Value {
 
 fn time(timestamp: i64) -> String {
     DateTime::from_timestamp_nanos(timestamp).to_rfc3339()
+}
+
+#[test]
+fn host_state_filter_round_trips_and_rejects_other_record_types() {
+    use async_graphql::{InputType, Pos};
+
+    use crate::graphql::{RawEventFilter, endpoint_header::fixtures::journald};
+
+    for value in [
+        async_graphql::value!({ "sensor": SENSOR, "time": null, "kind": null, "state": null }),
+        async_graphql::value!({
+            "sensor": SENSOR,
+            "time": { "start": time(BASE), "end": time(BASE + 3) },
+            "kind": 1300,
+            "state": "FULL",
+        }),
+    ] {
+        let filter = EndpointHostStateFilter::parse(Some(value.clone()))
+            .map_err(|error| error.into_server_error(Pos::default()))
+            .unwrap();
+        assert_eq!(filter.to_value(), value);
+        let round_trip = EndpointHostStateFilter::parse(Some(filter.to_value()))
+            .map_err(|error| error.into_server_error(Pos::default()))
+            .unwrap();
+        assert_eq!(round_trip.to_value(), value);
+        assert!(!filter.check_record(&journald()));
+        assert!(filter.check_record(&records()[0]));
+    }
+}
+
+#[test]
+fn host_state_filter_requires_an_object_with_a_sensor() {
+    use async_graphql::InputType;
+
+    for value in [
+        None,
+        Some(async_graphql::Value::Null),
+        Some(async_graphql::value!(SENSOR)),
+        Some(async_graphql::value!({})),
+        Some(async_graphql::value!({ "sensor": null })),
+    ] {
+        assert!(EndpointHostStateFilter::parse(value).is_err());
+    }
 }
 
 #[tokio::test]

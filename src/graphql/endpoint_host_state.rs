@@ -146,8 +146,16 @@ struct EndpointHostStateEvent {
 
 impl FromKeyValue<HostState> for EndpointHostStateEvent {
     fn from_key_value(key: &[u8], val: HostState) -> Result<Self> {
+        let time = get_time_from_key(key)?;
+        let snapshot = val.snapshot;
+        let rows = val
+            .rows
+            .iter()
+            .map(|row| row_to_json(row))
+            .collect::<std::result::Result<_, _>>()
+            .with_context(|| format!("rendering host state rows for snapshot {snapshot}"))?;
         Ok(Self {
-            time: get_time_from_key(key)?,
+            time,
             kind: val.kind,
             snapshot: val.snapshot.into(),
             state: (&val.state).into(),
@@ -160,15 +168,7 @@ impl FromKeyValue<HostState> for EndpointHostStateEvent {
                 code: error.code,
                 message: error.message,
             }),
-            rows: val
-                .rows
-                .iter()
-                .map(|row| {
-                    row_to_json(row).with_context(|| {
-                        format!("rendering host state row for snapshot {}", val.snapshot)
-                    })
-                })
-                .collect::<std::result::Result<_, _>>()?,
+            rows,
             endpoint: val.endpoint.into(),
         })
     }
