@@ -1613,3 +1613,204 @@ fn write_until_killed(dir: &std::path::Path) {
         println!("{WRITTEN_MARK} {seq}");
     }
 }
+
+/// Builds a host-state record without enforcing sender-only envelope rules.
+pub(crate) fn host_state_record(header: RecordHeader, kind: u16, body: RecordBody) -> Vec<u8> {
+    Record {
+        header,
+        kind,
+        schema: 1,
+        body,
+    }
+    .to_bytes()
+    .unwrap()
+}
+
+pub(crate) fn host_state_body(part: u16) -> RecordBody {
+    RecordBody::encode(
+        &serde_json::json!({"snapshot": 7, "state": "full", "part": part, "parts": 3,
+        "content_hash": "ab".repeat(32), "rows": [{"name": "host"}]}),
+    )
+    .unwrap()
+}
+
+/// Values rejected by the host-state decoder, carried in otherwise valid envelopes.
+pub(crate) fn invalid_host_state_bodies() -> Vec<RecordBody> {
+    struct Bytes([u8; 2]);
+    impl serde::Serialize for Bytes {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_bytes(&self.0)
+        }
+    }
+    #[derive(serde::Serialize)]
+    struct Envelope<T> {
+        snapshot: u64,
+        state: &'static str,
+        part: u16,
+        parts: u16,
+        rows: [std::collections::BTreeMap<&'static str, T>; 1],
+    }
+
+    fn body(value: impl serde::Serialize) -> RecordBody {
+        RecordBody::encode(&Envelope {
+            snapshot: 1,
+            state: "full",
+            part: 1,
+            parts: 1,
+            rows: [std::collections::BTreeMap::from([("value", value)])],
+        })
+        .unwrap()
+    }
+
+    let invalid_scalars = [
+        serde_json::json!(1.5),
+        serde_json::Value::Null,
+        serde_json::json!(u64::MAX),
+    ]
+    .into_iter()
+    .flat_map(|value| {
+        [
+            value.clone(),
+            serde_json::json!([value.clone()]),
+            serde_json::json!({"nested": value}),
+        ]
+    });
+    let mut bodies: Vec<_> = [
+        serde_json::json!([[1]]),
+        serde_json::json!({"nested": {"v": true}}),
+        serde_json::json!([{"v": 1}]),
+        serde_json::json!({"nested": [1]}),
+    ]
+    .into_iter()
+    .chain(invalid_scalars)
+    .map(body)
+    .collect();
+    bodies.extend([
+        body(Bytes([1, 2])),
+        body([Bytes([1, 2])]),
+        body(std::collections::BTreeMap::from([(
+            "nested",
+            Bytes([1, 2]),
+        )])),
+    ]);
+    let below_min = i128::from(i64::MIN) - 1;
+    bodies.extend([
+        body(below_min),
+        body([below_min]),
+        body(std::collections::BTreeMap::from([("nested", below_min)])),
+    ]);
+    bodies
+}
+
+#[test]
+fn all_host_state_kinds_are_stored_and_acknowledged() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let records: Vec<_> = (1300..=1313)
+        .enumerate()
+        .map(|(i, kind)| {
+            host_state_record(
+                header(ENDPOINT, STREAM, u64::try_from(i).unwrap() + 1, BASE),
+                kind,
+                host_state_body(1),
+            )
+        })
+        .collect();
+    assert_eq!(
+        node.send(&mut conn, batch(STREAM, records.clone())),
+        reply(vec![ack(STREAM, 14)])
+    );
+    let rows = node.db.entries_for_test("endpoint host state").unwrap();
+    assert_eq!(rows.len(), 14);
+    for (i, (key, value)) in rows.into_iter().enumerate() {
+        assert_eq!(
+            key,
+            record_key(&ENDPOINT.to_string(), BASE + i64::try_from(i).unwrap())
+        );
+        assert_eq!(value, stored_value(&records[i]));
+        let stored: giganto_client::ingest::host_state::HostState =
+            bincode::deserialize(&value).unwrap();
+        assert_eq!(stored.kind, 1300 + u16::try_from(i).unwrap());
+        assert_eq!(stored.endpoint.event_time, BASE);
+    }
+}
+
+#[test]
+fn host_state_parts_at_the_same_time_take_distinct_keys() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let records: Vec<_> = (1..=2)
+        .map(|part| {
+            host_state_record(
+                header(ENDPOINT, STREAM, u64::from(part), BASE),
+                1300,
+                host_state_body(part),
+            )
+        })
+        .collect();
+    assert_eq!(
+        node.send(&mut conn, batch(STREAM, records.clone())),
+        reply(vec![ack(STREAM, 2)])
+    );
+    let rows = node.db.entries_for_test("endpoint host state").unwrap();
+    assert_eq!(rows.len(), 2);
+    for (i, (key, value)) in rows.into_iter().enumerate() {
+        assert_eq!(
+            key,
+            record_key(&ENDPOINT.to_string(), BASE + i64::try_from(i).unwrap())
+        );
+        assert_eq!(value, stored_value(&records[i]));
+        let stored: giganto_client::ingest::host_state::HostState =
+            bincode::deserialize(&value).unwrap();
+        assert_eq!(stored.part, u16::try_from(i).unwrap() + 1);
+        assert_eq!(stored.snapshot, 7);
+        assert_eq!(stored.endpoint.event_time, BASE);
+    }
+}
+
+#[test]
+fn host_state_receiver_accepts_only_schema_one() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    for (i, kind) in (1300..=1313).enumerate() {
+        let seq = u64::try_from(i).unwrap() + 1;
+        let mut record = Record {
+            header: header(ENDPOINT, STREAM, seq, BASE),
+            kind,
+            schema: 1,
+            body: host_state_body(1),
+        };
+        for schema in [0, 2, u16::MAX] {
+            record.schema = schema;
+            assert_eq!(
+                node.send(&mut conn, batch(STREAM, vec![record.to_bytes().unwrap()])),
+                reply(vec![
+                    ack(STREAM, seq - 1),
+                    error(STREAM, TelemetryError::UnsupportedKind)
+                ]),
+                "kind {kind}, schema {schema}"
+            );
+            assert_eq!(
+                node.db
+                    .entries_for_test("endpoint host state")
+                    .unwrap()
+                    .len(),
+                i,
+                "an unsupported schema stores nothing"
+            );
+            assert_eq!(node.losses(), Vec::<(Vec<u8>, Vec<u8>)>::new());
+        }
+        record.schema = 1;
+        let bytes = record.to_bytes().unwrap();
+        assert_eq!(
+            node.send(&mut conn, batch(STREAM, vec![bytes.clone()])),
+            reply(vec![ack(STREAM, seq)])
+        );
+        let rows = node.db.entries_for_test("endpoint host state").unwrap();
+        assert_eq!(rows.len(), i + 1);
+        assert_eq!(rows.last().unwrap().1, stored_value(&bytes));
+    }
+}

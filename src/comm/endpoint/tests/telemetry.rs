@@ -1231,3 +1231,80 @@ async fn an_endpoint_still_active_in_the_list_writes_nothing_after_deletion() {
     assert!(!db.holds_endpoint_data(&[DELETED]).unwrap());
     assert_eq!(node.sensors_row(DELETED), None);
 }
+
+#[tokio::test]
+async fn malformed_host_state_is_a_loss_and_the_next_record_is_stored() {
+    use crate::comm::endpoint::receiver::tests::{
+        header, host_state_body, host_state_record, invalid_host_state_bodies,
+    };
+    use crate::storage::endpoint::{LossReason, endpoint_loss_key};
+
+    let node = Node::new();
+    let running = Running::start(
+        node.material(&node.cert, &node.ca.bundle_pem()),
+        Some(ENTRY_ID),
+    )
+    .await;
+    running
+        .apply(
+            &full(
+                1,
+                vec![entry(1, endpoint_spki(&ENDPOINT_SEED), EntryState::Active)],
+            ),
+            ENTRY_ID,
+        )
+        .await
+        .unwrap();
+    let mut endpoint = Telemetry::connect(&running, &node, ENTRY_ID).await;
+    endpoint.open_stream(STREAM).await;
+    for (i, body) in invalid_host_state_bodies().into_iter().enumerate() {
+        let seq = u64::try_from(i).unwrap() * 2 + 1;
+        let bad = host_state_record(header(ENDPOINT_ID, STREAM, seq, BASE), 1300, body);
+        let good = host_state_record(
+            header(
+                ENDPOINT_ID,
+                STREAM,
+                seq + 1,
+                BASE + i64::try_from(i).unwrap(),
+            ),
+            1300,
+            host_state_body(1),
+        );
+        endpoint
+            .send_batch(STREAM, vec![bad.clone(), good.clone()])
+            .await;
+        assert_eq!(endpoint.next().await, ack(STREAM, seq + 1));
+        let stored = running.db.entries_for_test("endpoint host state").unwrap();
+        assert_eq!(stored.len(), i + 1, "only the valid record is stored");
+        assert_eq!(stored.last().unwrap().1, stored_value(&good));
+        let losses = running.db.entries_for_test(ENDPOINT_LOSSES_CF).unwrap();
+        assert_eq!(losses.len(), i + 1);
+        let (key, value) = losses.last().unwrap();
+        let received = i64::from_be_bytes(key[key.len() - 8..].try_into().unwrap());
+        assert_eq!(
+            *key,
+            endpoint_loss_key(
+                ENTRY_ID,
+                ENDPOINT_ID,
+                STREAM,
+                seq,
+                seq,
+                LossReason::ConversionFailure,
+                received
+            )
+            .as_slice()
+        );
+        let reason = crate::comm::endpoint::convert::convert(
+            senta_protocol::telemetry::Record::from_bytes(&bad).unwrap(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(*value, reason.as_bytes());
+    }
+    endpoint.stream.shutdown().await.unwrap();
+    assert_eq!(
+        endpoint.until_closed().await,
+        Vec::<TelemetryMessage>::new()
+    );
+    running.stop().await;
+}

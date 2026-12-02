@@ -1274,6 +1274,19 @@ fn empty_event(kind: u16) -> EndpointEvent {
             records: None,
             endpoint: expected_log_header(),
         })),
+        1300..=1313 => EndpointEvent::HostState(Box::new(HostState {
+            kind,
+            snapshot: 1,
+            state: HostStateKind::Full,
+            part: 1,
+            parts: 1,
+            content_hash: None,
+            same_as: None,
+            partial: false,
+            error: None,
+            rows: vec![],
+            endpoint: expected_header(),
+        })),
         other => panic!("kind {other} is not accepted"),
     }
 }
@@ -1303,6 +1316,7 @@ fn giganto_kind(kind: u16) -> RawEventKind {
         1000 => RawEventKind::WindowsEventLog,
         1100 => RawEventKind::Journald,
         1101 => RawEventKind::Auditd,
+        1300..=1313 => RawEventKind::HostState,
         other => panic!("kind {other} is not accepted"),
     }
 }
@@ -1310,7 +1324,7 @@ fn giganto_kind(kind: u16) -> RawEventKind {
 #[test]
 fn every_kind_converts_an_empty_body_to_empty_values() {
     for kind in ACCEPTED_KINDS {
-        let mut record = record(kind, RecordBody::default());
+        let mut record = record(kind, empty_body(kind));
         if logs::KINDS.contains(&kind) {
             record.header = log_header();
         }
@@ -1331,7 +1345,8 @@ fn giganto_kind_numbers_follow_the_table() {
     assert_eq!(
         numbers,
         [
-            31, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 52, 53, 55, 56, 80, 81, 82
+            31, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 52, 53, 55, 56, 80, 81, 82,
+            83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83
         ]
     );
 }
@@ -1818,7 +1833,7 @@ fn a_kind_outside_the_table_is_unsupported() {
         1099,
         1102,
         1200,
-        1300,
+        1314,
         u16::MAX,
     ] {
         assert_eq!(
@@ -1903,11 +1918,12 @@ fn a_body_time_out_of_range_is_an_error() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn accepted_kinds_are_the_22_kinds_at_schema_1() {
+fn accepted_kinds_are_the_36_kinds_at_schema_1() {
     assert_eq!(
         accepted_kinds(),
         [
-            1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 22, 23, 25, 26, 1000, 1100, 1101
+            1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 22, 23, 25, 26, 1000, 1100, 1101,
+            1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1310, 1311, 1312, 1313
         ]
         .into_iter()
         .map(|kind| AcceptedKind {
@@ -1923,7 +1939,7 @@ fn accepted_kinds_are_the_22_kinds_at_schema_1() {
 fn the_accepted_kinds_are_exactly_the_converted_kinds() {
     let accepted = accepted_kinds();
     for kind in 0..=u16::MAX {
-        let mut record = record(kind, RecordBody::default());
+        let mut record = record(kind, empty_body(kind));
         if logs::KINDS.contains(&kind) {
             record.header = log_header();
         }
@@ -1981,6 +1997,7 @@ fn append_through_kind_store(db: &crate::storage::Database, kind: RawEventKind, 
             .append(key, value),
         RawEventKind::Journald => db.endpoint_journald_store().unwrap().append(key, value),
         RawEventKind::Auditd => db.endpoint_auditd_store().unwrap().append(key, value),
+        RawEventKind::HostState => db.endpoint_host_state_store().unwrap().append(key, value),
         other => panic!("{other:?} is not an endpoint kind"),
     }
     .expect("append through the kind's store");
@@ -2052,6 +2069,7 @@ fn decode_like(like: &EndpointEvent, bytes: &[u8]) -> EndpointEvent {
         EndpointEvent::WindowsEventLog(_) => EndpointEvent::WindowsEventLog(de(bytes)),
         EndpointEvent::Journald(_) => EndpointEvent::Journald(de(bytes)),
         EndpointEvent::Auditd(_) => EndpointEvent::Auditd(de(bytes)),
+        EndpointEvent::HostState(_) => EndpointEvent::HostState(de(bytes)),
     }
 }
 
@@ -2063,5 +2081,233 @@ fn every_kind_is_stored_as_the_bincode_of_its_struct() {
             .to_bincode()
             .unwrap_or_else(|e| panic!("kind {kind}: {e}"));
         assert_eq!(decode_like(&event, &bytes), event, "kind {kind}");
+    }
+}
+
+/// The receiver permits a full envelope without sender-only fields.
+fn empty_body(kind: u16) -> RecordBody {
+    if (1300..=1313).contains(&kind) {
+        host_body(serde_json::json!({"snapshot": 1, "state": "full", "part": 1, "parts": 1}))
+    } else {
+        RecordBody::default()
+    }
+}
+
+fn host_body(value: impl Serialize) -> RecordBody {
+    RecordBody::encode(&value).unwrap()
+}
+
+fn host_event(kind: u16, value: serde_json::Value) -> HostState {
+    match convert_ok(record(kind, host_body(value)), RawEventKind::HostState) {
+        EndpointEvent::HostState(event) => *event,
+        other => panic!("not a HostState: {other:?}"),
+    }
+}
+
+fn empty_host(kind: u16) -> HostState {
+    match empty_event(kind) {
+        EndpointEvent::HostState(event) => *event,
+        other => panic!("not a HostState: {other:?}"),
+    }
+}
+
+#[test]
+fn every_host_state_kind_preserves_rows_header_and_storage_identity() {
+    for kind in 1300..=1313 {
+        let body = host_body(serde_json::json!({
+            "snapshot": 1, "state": "full", "part": 1, "parts": 1,
+            "content_hash": "ab".repeat(32),
+            "rows": [{"future_field": "second"}, {"future_field": "first"}]
+        }));
+        let converted = convert(record(kind, body)).unwrap();
+        assert_eq!(converted.sensor, ENDPOINT_ID_TEXT);
+        assert_eq!(converted.timestamp, EVENT_TIME);
+        assert_eq!(converted.kind(), RawEventKind::HostState);
+        assert_eq!(converted.event.column_family(), "endpoint host state");
+        let expected = HostState {
+            content_hash: Some("ab".repeat(32)),
+            rows: vec![
+                vec![("future_field".into(), HostStateValue::Text("second".into()))],
+                vec![("future_field".into(), HostStateValue::Text("first".into()))],
+            ],
+            ..empty_host(kind)
+        };
+        assert_eq!(
+            converted.event,
+            EndpointEvent::HostState(Box::new(expected.clone()))
+        );
+        assert_eq!(
+            bincode::deserialize::<HostState>(&converted.event.to_bincode().unwrap()).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn host_state_values_keep_decoded_field_and_map_order() {
+    use host_state::{Scalar, Value};
+    let row = BTreeMap::from([
+        ("z_text", Value::Scalar(Scalar::Text("text".into()))),
+        ("min", Value::Scalar(Scalar::Integer(i64::MIN))),
+        ("max", Value::Scalar(Scalar::Integer(i64::MAX))),
+        ("boolean", Value::Scalar(Scalar::Bool(false))),
+        (
+            "list",
+            Value::List(vec![
+                Scalar::Text("item".into()),
+                Scalar::Integer(-1),
+                Scalar::Bool(true),
+            ]),
+        ),
+        (
+            "map",
+            Value::Map(BTreeMap::from([
+                ("z".into(), Scalar::Bool(false)),
+                ("a".into(), Scalar::Integer(7)),
+            ])),
+        ),
+    ]);
+    let mut body = serde_json::json!({"snapshot": 1, "state": "full", "part": 1, "parts": 1});
+    body["rows"] = serde_json::to_value([row]).unwrap();
+    let event = host_event(1300, body);
+    assert_eq!(
+        event.rows,
+        vec![vec![
+            ("boolean".into(), HostStateValue::Bool(false)),
+            (
+                "list".into(),
+                HostStateValue::List(vec![
+                    HostStateValue::Text("item".into()),
+                    HostStateValue::Int(-1),
+                    HostStateValue::Bool(true)
+                ])
+            ),
+            (
+                "map".into(),
+                HostStateValue::Fields(vec![
+                    ("a".into(), HostStateValue::Int(7)),
+                    ("z".into(), HostStateValue::Bool(false))
+                ])
+            ),
+            ("max".into(), HostStateValue::Int(i64::MAX)),
+            ("min".into(), HostStateValue::Int(i64::MIN)),
+            ("z_text".into(), HostStateValue::Text("text".into())),
+        ]]
+    );
+}
+
+#[test]
+fn host_state_split_unchanged_and_failed_preserve_the_envelope() {
+    let hash = "ab".repeat(32);
+    for (body, expected) in [
+        (
+            serde_json::json!({"snapshot": 9, "state": "full", "part": 2, "parts": 3,
+            "content_hash": hash, "partial": true, "error": {"code": "truncated", "message": "limit"}, "rows": []}),
+            HostState {
+                snapshot: 9,
+                part: 2,
+                parts: 3,
+                content_hash: Some(hash.clone()),
+                partial: true,
+                error: Some(HostStateError {
+                    code: "truncated".into(),
+                    message: "limit".into(),
+                }),
+                ..empty_host(1301)
+            },
+        ),
+        (
+            serde_json::json!({"snapshot": 10, "state": "unchanged", "part": 1, "parts": 1, "content_hash": hash, "same_as": 9}),
+            HostState {
+                snapshot: 10,
+                state: HostStateKind::Unchanged,
+                content_hash: Some(hash.clone()),
+                same_as: Some(9),
+                ..empty_host(1301)
+            },
+        ),
+        (
+            serde_json::json!({"snapshot": 11, "state": "failed", "part": 1, "parts": 1, "error": {"code": "future_code", "message": "details"}}),
+            HostState {
+                snapshot: 11,
+                state: HostStateKind::Failed,
+                error: Some(HostStateError {
+                    code: "future_code".into(),
+                    message: "details".into(),
+                }),
+                ..empty_host(1301)
+            },
+        ),
+    ] {
+        assert_eq!(host_event(1301, body), expected);
+    }
+}
+
+#[test]
+fn host_state_receiver_does_not_enforce_sender_or_table_rules() {
+    for (state, expected_state) in [
+        ("full", HostStateKind::Full),
+        ("unchanged", HostStateKind::Unchanged),
+        ("failed", HostStateKind::Failed),
+    ] {
+        assert_eq!(
+            host_event(
+                1300,
+                serde_json::json!({"snapshot": 0, "state": state, "part": 0, "parts": 0,
+            "partial": false, "rows": [{"unrecognized": true}]})
+            ),
+            HostState {
+                snapshot: 0,
+                state: expected_state,
+                part: 0,
+                parts: 0,
+                rows: vec![vec![("unrecognized".into(), HostStateValue::Bool(true))]],
+                ..empty_host(1300)
+            }
+        );
+    }
+}
+
+#[test]
+fn host_state_rejects_invalid_values_and_envelope_fields() {
+    for body in crate::comm::endpoint::receiver::tests::invalid_host_state_bodies() {
+        assert!(matches!(
+            convert(record(1300, body)),
+            Err(ConvertError::Body { kind: 1300, .. })
+        ));
+    }
+    let minimal = serde_json::json!({"snapshot": 1, "state": "full", "part": 1, "parts": 1});
+    for field in ["snapshot", "state", "part", "parts"] {
+        let mut missing = minimal.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(matches!(
+            convert(record(1300, host_body(missing))),
+            Err(ConvertError::Body { .. })
+        ));
+        let mut malformed = minimal.clone();
+        malformed[field] = serde_json::json!([]);
+        assert!(matches!(
+            convert(record(1300, host_body(malformed))),
+            Err(ConvertError::Body { .. })
+        ));
+    }
+    for field in ["content_hash", "same_as", "partial", "error", "rows"] {
+        let mut malformed = minimal.clone();
+        malformed[field] = serde_json::json!({});
+        assert!(matches!(
+            convert(record(1300, host_body(malformed))),
+            Err(ConvertError::Body { .. })
+        ));
+    }
+    for kind in 1300..=1313 {
+        for schema in [0, 2, u16::MAX] {
+            assert!(!kind::accepts(&accepted_kinds(), kind, schema));
+        }
+    }
+    for kind in 1314..=1399 {
+        assert_eq!(
+            convert(record(kind, empty_body(1300))),
+            Err(ConvertError::UnsupportedKind(kind))
+        );
     }
 }

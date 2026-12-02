@@ -42,6 +42,12 @@ TSV에서는 클라이언트의 날짜와 시각 형식으로 표시합니다.
 
 ## 엔드포인트 호스트 상태
 
+엔드포인트 진입점은 senta-protocol 호스트 상태 종류 1300–1313을 스키마 버전
+1로 수신하고, 열네 종류 모두 `endpoint host state`에 저장합니다.
+엔드포인트 고객 데이터 삭제 시 이 레코드도 삭제합니다. 호스트 상태 디코더가
+거부한 본문은 변환 실패 손실로 기록하며, 이후 정상 레코드는 계속 저장할 수
+있습니다.
+
 `endpointHostStateRawEvents`에 `EndpointHostStateFilter`를 전달해 조회합니다.
 필수 `sensor`는 엔드포인트 ID이며, 저장 키 기준 `time`, senta 종류 번호
 `kind`, `state`(`FULL`, `UNCHANGED`, `FAILED`)를 선택적으로 지정합니다.

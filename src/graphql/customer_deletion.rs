@@ -4864,6 +4864,12 @@ mod tests {
         let key = put_endpoint_record(&schema.db, EP1);
         let other = put_endpoint_record(&schema.db, EP2);
 
+        for record_key in [&key, &other] {
+            schema
+                .db
+                .put_cf_for_test("endpoint host state", record_key, b"host state")
+                .unwrap();
+        }
         let response = as_review(
             &schema,
             &delete_endpoints_mutation(&[], &[&ep], 904, Some(true)),
@@ -4891,6 +4897,20 @@ mod tests {
                 .get_cf_for_test("process create", &other)
                 .unwrap()
                 .is_some()
+        );
+        assert_eq!(
+            schema
+                .db
+                .get_cf_for_test("endpoint host state", &key)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            schema
+                .db
+                .get_cf_for_test("endpoint host state", &other)
+                .unwrap(),
+            Some(b"host state".to_vec())
         );
         let sensors = schema.db.sensors_store().unwrap().sensor_list();
         assert!(!sensors.contains(&ep));
