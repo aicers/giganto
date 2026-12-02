@@ -1,0 +1,3 @@
+query SearchSysmonErrorEvents($filter: SearchFilter!) {
+  searchSysmonErrorEvents(filter: $filter)
+}

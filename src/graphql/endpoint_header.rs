@@ -18,7 +18,8 @@ use crate::graphql::client::derives::{
     file_delete_detected_events, file_delete_events, image_load_events, network_connect_events,
     pipe_event_events, process_access_events, process_create_events, process_tamper_events,
     process_terminate_events, raw_access_read_events, registry_key_rename_events,
-    registry_object_add_del_events, registry_value_set_events, sysmon_events,
+    registry_object_add_del_events, registry_value_set_events, sysmon_config_change_events,
+    sysmon_error_events, sysmon_events, sysmon_service_state_change_events,
 };
 use crate::graphql::{StringNumberI64, StringNumberU32, StringNumberU64};
 
@@ -41,6 +42,10 @@ use crate::graphql::{StringNumberI64, StringNumberU32, StringNumberU64};
     process_tamper_events::EndpointHeaderFieldsClockOffset,
     file_delete_detected_events::EndpointHeaderFieldsClockOffset,
     driver_load_events::EndpointHeaderFieldsClockOffset,
+    sysmon_service_state_change_events::EndpointHeaderFieldsClockOffset,
+    sysmon_config_change_events::EndpointHeaderFieldsClockOffset,
+    sysmon_error_events::EndpointHeaderFieldsClockOffset,
+
     create_remote_thread_events::EndpointHeaderFieldsClockOffset,
     raw_access_read_events::EndpointHeaderFieldsClockOffset,
     process_access_events::EndpointHeaderFieldsClockOffset,
@@ -84,6 +89,10 @@ pub(super) struct EndpointClockOffset {
     process_tamper_events::EndpointHeaderFields,
     file_delete_detected_events::EndpointHeaderFields,
     driver_load_events::EndpointHeaderFields,
+    sysmon_service_state_change_events::EndpointHeaderFields,
+    sysmon_config_change_events::EndpointHeaderFields,
+    sysmon_error_events::EndpointHeaderFields,
+
     create_remote_thread_events::EndpointHeaderFields,
     raw_access_read_events::EndpointHeaderFields,
     process_access_events::EndpointHeaderFields,

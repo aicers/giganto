@@ -775,3 +775,51 @@ pub struct SearchArpRawEvents;
     extern_enums("EndpointHostStateKind")
 )]
 pub struct EndpointHostStateRawEvents;
+
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/sysmon_service_state_change_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SysmonServiceStateChangeEvents;
+
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/search_sysmon_service_state_change_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SearchSysmonServiceStateChangeEvents;
+
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/sysmon_config_change_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SysmonConfigChangeEvents;
+
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/search_sysmon_config_change_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SearchSysmonConfigChangeEvents;
+
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/sysmon_error_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SysmonErrorEvents;
+
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/search_sysmon_error_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SearchSysmonErrorEvents;

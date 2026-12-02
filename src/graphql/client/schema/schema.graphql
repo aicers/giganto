@@ -4027,11 +4027,17 @@ type Query {
 	searchProcessTamperEvents(filter: SearchFilter!): [DateTime!]!
 	searchFileDeleteDetectedEvents(filter: SearchFilter!): [DateTime!]!
 	driverLoadEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): DriverLoadEventConnection!
+	sysmonErrorEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): SysmonErrorEventConnection!
+	sysmonConfigChangeEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): SysmonConfigChangeEventConnection!
+	sysmonServiceStateChangeEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): SysmonServiceStateChangeEventConnection!
 	createRemoteThreadEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): CreateRemoteThreadEventConnection!
 	rawAccessReadEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): RawAccessReadEventConnection!
 	processAccessEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): ProcessAccessEventConnection!
 	registryObjectAddDelEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): RegistryObjectAddDelEventConnection!
 	searchDriverLoadEvents(filter: SearchFilter!): [DateTime!]!
+	searchSysmonErrorEvents(filter: SearchFilter!): [DateTime!]!
+	searchSysmonConfigChangeEvents(filter: SearchFilter!): [DateTime!]!
+	searchSysmonServiceStateChangeEvents(filter: SearchFilter!): [DateTime!]!
 	searchCreateRemoteThreadEvents(filter: SearchFilter!): [DateTime!]!
 	searchRawAccessReadEvents(filter: SearchFilter!): [DateTime!]!
 	searchProcessAccessEvents(filter: SearchFilter!): [DateTime!]!
@@ -5029,6 +5035,88 @@ scalar StringNumberU64
 
 scalar StringNumberUsize
 
+type SysmonConfigChangeEvent {
+	time: DateTime!
+	agentName: String!
+	agentId: String!
+	configuration: String!
+	configurationFileHash: String!
+	"""
+	The endpoint header, or `null` when the record has none.
+	"""
+	endpoint: EndpointHeader
+}
+
+type SysmonConfigChangeEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [SysmonConfigChangeEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [SysmonConfigChangeEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type SysmonConfigChangeEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: SysmonConfigChangeEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+type SysmonErrorEvent {
+	time: DateTime!
+	agentName: String!
+	agentId: String!
+	id: String!
+	description: String!
+	"""
+	The endpoint header, or `null` when the record has none.
+	"""
+	endpoint: EndpointHeader
+}
+
+type SysmonErrorEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [SysmonErrorEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [SysmonErrorEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type SysmonErrorEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: SysmonErrorEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
 """
 Filter options for Sysmon event queries.
 """
@@ -5038,7 +5126,7 @@ input SysmonEventFilter {
 	agentId: String
 }
 
-union SysmonEvents = ProcessCreateEvent | FileCreationTimeChangedEvent | NetworkConnectionEvent | ProcessTerminatedEvent | ImageLoadedEvent | FileCreateEvent | RegistryValueSetEvent | RegistryKeyValueRenameEvent | FileCreateStreamHashEvent | PipeEventEvent | DnsEventEvent | FileDeleteEvent | ProcessTamperingEvent | FileDeleteDetectedEvent | DriverLoadEvent | CreateRemoteThreadEvent | RawAccessReadEvent | ProcessAccessEvent | RegistryObjectAddDelEvent
+union SysmonEvents = ProcessCreateEvent | FileCreationTimeChangedEvent | NetworkConnectionEvent | ProcessTerminatedEvent | ImageLoadedEvent | FileCreateEvent | RegistryValueSetEvent | RegistryKeyValueRenameEvent | FileCreateStreamHashEvent | PipeEventEvent | DnsEventEvent | FileDeleteEvent | ProcessTamperingEvent | FileDeleteDetectedEvent | DriverLoadEvent | SysmonErrorEvent | SysmonConfigChangeEvent | SysmonServiceStateChangeEvent | CreateRemoteThreadEvent | RawAccessReadEvent | ProcessAccessEvent | RegistryObjectAddDelEvent
 
 type SysmonEventsConnection {
 	"""
@@ -5063,6 +5151,48 @@ type SysmonEventsEdge {
 	The item at the end of the edge
 	"""
 	node: SysmonEvents!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+type SysmonServiceStateChangeEvent {
+	time: DateTime!
+	agentName: String!
+	agentId: String!
+	state: String!
+	version: String!
+	schemaVersion: String!
+	"""
+	The endpoint header, or `null` when the record has none.
+	"""
+	endpoint: EndpointHeader
+}
+
+type SysmonServiceStateChangeEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [SysmonServiceStateChangeEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [SysmonServiceStateChangeEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type SysmonServiceStateChangeEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: SysmonServiceStateChangeEvent!
 	"""
 	A cursor for use in pagination
 	"""

@@ -271,6 +271,37 @@ query SysmonEvents(
             ...EndpointHeaderFields
           }
         }
+        ... on SysmonErrorEvent {
+          time
+          agentName
+          agentId
+          id
+          description
+          endpoint {
+            ...EndpointHeaderFields
+          }
+        }
+        ... on SysmonConfigChangeEvent {
+          time
+          agentName
+          agentId
+          configuration
+          configurationFileHash
+          endpoint {
+            ...EndpointHeaderFields
+          }
+        }
+        ... on SysmonServiceStateChangeEvent {
+          time
+          agentName
+          agentId
+          state
+          version
+          schemaVersion
+          endpoint {
+            ...EndpointHeaderFields
+          }
+        }
         ... on CreateRemoteThreadEvent {
           time
           agentName

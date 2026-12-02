@@ -70,3 +70,22 @@ TSV에서는 클라이언트의 날짜와 시각 형식으로 표시합니다.
 
 새 컬럼 패밀리는 저장 형식을 변경하므로 다음 릴리스는 마이너 버전을 올려야
 합니다. 같은 마이너의 이전 릴리스는 이 데이터베이스를 열 수 없습니다.
+
+## Sysmon 서비스, 구성 변경 및 오류 이벤트
+
+`sysmonServiceStateChangeEvents`, `sysmonConfigChangeEvents`,
+`sysmonErrorEvents`에 `SysmonEventFilter`를 전달하여 엔드포인트 ID(`sensor`),
+저장 키 시각, `agentId`로 필터링하고 앞뒤 페이지를 조회합니다.
+`searchSysmonServiceStateChangeEvents`, `searchSysmonConfigChangeEvents`,
+`searchSysmonErrorEvents`는 `SearchFilter`에 맞는 저장 시각을 반환합니다.
+`sysmonEvents`에도 세 타입이 시각순으로 포함됩니다. 클러스터 피어 조회에서도
+같은 필드를 반환하며 헤더가 없는 레코드의 `endpoint`는 `null`입니다.
+
+내보내기 프로토콜은 `sysmon service state change`, `sysmon config change`,
+`sysmon error`이며, 기존 Sysmon 필터와 `exportType: "csv"` 또는
+`exportType: "json"`을 사용합니다. CSV는 시각, 센서, 클라이언트 레코드 필드를
+탭으로 구분합니다. JSON에는 `time`, `sensor`, `agent_name`, `agent_id`,
+snake_case 본문 필드와 객체 또는 `null`인 `endpoint`가 포함됩니다.
+
+이 컬럼 패밀리들은 저장 형식을 변경하므로 같은 마이너 버전의 이전 릴리스는
+이들이 포함된 데이터베이스를 열 수 없습니다.
