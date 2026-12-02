@@ -567,10 +567,11 @@ const NEW_SYSMON_PROTOCOLS: [&str; 5] = [
     "process access",
     "registry object add del",
 ];
-const ENDPOINT_LOG_PROTOCOLS: [&str; 3] = [
+const ENDPOINT_LOG_PROTOCOLS: [&str; 4] = [
     "endpoint windows event log",
     "endpoint journald",
     "endpoint auditd",
+    "endpoint host state",
 ];
 const ADDRESS_FILTER: &str = r#"origAddr: { start: "192.0.2.1", end: "192.0.2.9" }"#;
 const PORT_FILTER: &str = "respPort: { start: 1, end: 2 }";
@@ -651,4 +652,80 @@ async fn new_sysmon_exports_apply_the_agent_filter() {
     let other = super::read_export_file_with_retry(&other).await;
     assert_eq!(matching.lines().count(), 1);
     assert_eq!(other.lines().count(), 0);
+}
+
+#[tokio::test]
+async fn export_host_state_csv_and_json_preserve_all_envelopes_and_raw_rows() {
+    use giganto_client::ingest::host_state::{HostStateValue, rows_to_json};
+
+    use crate::graphql::endpoint_host_state::tests::{ROW, records};
+
+    let schema = TestSchema::new();
+    let store = schema.db.endpoint_host_state_store().unwrap();
+    let mut records = records();
+    // Repeated names must survive at both the row and nested-object levels.
+    records[0].rows.push(vec![
+        ("z".to_string(), HostStateValue::Int(1)),
+        ("z".to_string(), HostStateValue::Int(2)),
+        (
+            "nested".to_string(),
+            HostStateValue::Fields(vec![
+                ("x".to_string(), HostStateValue::Bool(true)),
+                ("x".to_string(), HostStateValue::Bool(false)),
+            ]),
+        ),
+    ]);
+    for (offset, record) in (0..).zip(&records) {
+        put(&store, TIMESTAMP + offset, record);
+    }
+    put(&store, TIMESTAMP - 1, &records[0]);
+    put(&store, TIMESTAMP + 86_400_000_000_000, &records[0]);
+    let other_key = crate::storage::StorageKey::builder()
+        .start_key("other")
+        .end_key(TIMESTAMP)
+        .build();
+    store
+        .append(&other_key.key(), &bincode::serialize(&records[0]).unwrap())
+        .unwrap();
+    let csv = export_identification_lines(&schema, "endpoint host state", "csv").await;
+    let expected_csv: Vec<_> = (0..)
+        .zip(&records)
+        .map(|(offset, record)| format!("1767225600.{offset:09}\t{SENSOR}\t{record}"))
+        .collect();
+    assert_eq!(csv, expected_csv);
+    assert!(
+        csv.iter()
+            .all(|line| !line.contains("row") && !line.contains("nested"))
+    );
+
+    let lines = export_identification_lines(&schema, "endpoint host state", "json").await;
+    assert_eq!(lines.len(), records.len());
+    let expected_rows = format!(r#"[{ROW},{{}},{{"z":1,"z":2,"nested":{{"x":true,"x":false}}}}]"#);
+    assert_eq!(rows_to_json(&records[0].rows).unwrap(), expected_rows);
+    for (index, (line, record)) in lines.iter().zip(&records).enumerate() {
+        let rows = rows_to_json(&record.rows).unwrap();
+        // Compare the entire line, including JSON text order and duplicate names.
+        let expected = format!(
+            r#"{{"time":"1767225600.{index:09}","sensor":"{SENSOR}","kind":{},"snapshot":{},"state":"{}","part":{},"parts":{},"content_hash":{},"same_as":{},"partial":{},"error":{},"rows":{rows},"endpoint":{}}}"#,
+            record.kind,
+            record.snapshot,
+            record.state,
+            record.part,
+            record.parts,
+            serde_json::to_string(&record.content_hash).unwrap(),
+            serde_json::to_string(&record.same_as).unwrap(),
+            record.partial,
+            serde_json::to_string(&record.error).unwrap(),
+            // The endpoint header already has independent exact-field assertions.
+            serde_json::to_string(&super::super::EndpointJsonOutput::from(&record.endpoint))
+                .unwrap(),
+        );
+        assert_eq!(*line, expected);
+        assert_eq!(
+            serde_json::from_str::<Value>(line).unwrap()["endpoint"],
+            full_header_json()
+        );
+    }
+    assert!(lines[1].contains(r#""rows":[]"#));
+    assert!(lines[2].contains(r#""content_hash":null,"same_as":null"#));
 }

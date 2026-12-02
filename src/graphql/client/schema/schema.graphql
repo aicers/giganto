@@ -1266,6 +1266,83 @@ type EndpointHeader {
 }
 
 """
+An endpoint's collection failure.
+"""
+type EndpointHostStateError {
+	code: String!
+	message: String!
+}
+
+"""
+A stored endpoint host state snapshot.
+"""
+type EndpointHostStateEvent {
+	time: DateTime!
+	kind: Int!
+	snapshot: StringNumberU64!
+	state: EndpointHostStateKind!
+	part: Int!
+	parts: Int!
+	contentHash: String
+	sameAs: StringNumberU64
+	partial: Boolean!
+	error: EndpointHostStateError
+	"""
+	One JSON object per row, retaining the stored field order.
+	"""
+	rows: [String!]!
+	endpoint: EndpointHeader!
+}
+
+type EndpointHostStateEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointHostStateEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointHostStateEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointHostStateEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointHostStateEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Filters host snapshots by their storage key and envelope.
+"""
+input EndpointHostStateFilter {
+	sensor: String!
+	time: TimeRange
+	kind: Int
+	state: EndpointHostStateKind
+}
+
+"""
+The collection state of a host snapshot.
+"""
+enum EndpointHostStateKind {
+	FULL
+	UNCHANGED
+	FAILED
+}
+
+"""
 A journald record an endpoint sent.
 """
 type EndpointJournaldEvent {
@@ -3979,6 +4056,10 @@ type Query {
 	Returns the auditd events an endpoint sent.
 	"""
 	endpointAuditdEvents(filter: EndpointLogFilter!, after: String, before: String, first: Int, last: Int): EndpointAuditdEventConnection!
+	"""
+	Returns the host state snapshots an endpoint sent.
+	"""
+	endpointHostStateRawEvents(filter: EndpointHostStateFilter!, after: String, before: String, first: Int, last: Int): EndpointHostStateEventConnection!
 	"""
 	Returns the endpoint active list's state: the entry ID stored, whether
 	the node is ready, and the version applied.

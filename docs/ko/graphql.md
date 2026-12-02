@@ -39,3 +39,28 @@ JSON의 페이로드 필드명은 snake_case이고, MAC은 콜론으로 구분�
 없는 값은 명시적인 `null`입니다. 두 형식 모두 시각 메타데이터는 저장 키를 사용하고,
 페이로드는 원래 수신 시각을 유지합니다. JSON의 `start_time`은 나노초 단위 정수이고,
 TSV에서는 클라이언트의 날짜와 시각 형식으로 표시합니다.
+
+## 엔드포인트 호스트 상태
+
+`endpointHostStateRawEvents`에 `EndpointHostStateFilter`를 전달해 조회합니다.
+필수 `sensor`는 엔드포인트 ID이며, 저장 키 기준 `time`, senta 종류 번호
+`kind`, `state`(`FULL`, `UNCHANGED`, `FAILED`)를 선택적으로 지정합니다.
+`first`/`last`/`after`/`before` 페이지 처리와 클러스터 전달을 지원합니다.
+종류와 상태 필터는 페이지 처리 전에 적용하며, 0–65535 밖의 종류는 일치하지
+않습니다.
+
+노드는 `time`, `kind`, `snapshot`, `state`, `part`, `parts`, `contentHash`,
+`sameAs`, `partial`, `error { code message }`, `rows`, `endpoint`를 제공합니다.
+`snapshot`과 `sameAs`는 십진수 문자열입니다. `rows`의 각 항목은 저장된 필드
+순서와 값의 자료형을 유지하는 JSON 객체 문자열입니다. 행이 없으면 `[]`,
+선택 값이 없으면 `null`을 반환합니다.
+
+내보내기는 `protocol: "endpoint host state"`와 `exportType: "csv"` 또는
+`"json"`을 사용합니다. 필터는 `sensorId`와 `time`만 허용합니다. CSV는 저장
+시각, 센서, 스냅샷 정보와 엔드포인트 헤더를 탭으로 구분하며 행 내용은 넣지
+않습니다. JSON은 snake_case 필드, 소문자 상태, 명시적 `null`과 엔드포인트
+헤더 객체를 사용합니다. `rows`는 필드 순서와 중복 이름을 유지하는 JSON 객체
+배열입니다.
+
+새 컬럼 패밀리는 저장 형식을 변경하므로 다음 릴리스는 마이너 버전을 올려야
+합니다. 같은 마이너의 이전 릴리스는 이 데이터베이스를 열 수 없습니다.

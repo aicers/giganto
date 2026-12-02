@@ -1283,8 +1283,8 @@ dependencies = [
 
 [[package]]
 name = "giganto-client"
-version = "0.33.0"
-source = "git+https://github.com/aicers/giganto-client.git?tag=0.33.0#6ddab343f3fa1f02808ea7c3b2952e73ae402cf3"
+version = "0.34.0"
+source = "git+https://github.com/aicers/giganto-client.git?tag=0.34.0#11f66dc610452791501fc691cdd54802d1cf1884"
 dependencies = [
  "anyhow",
  "bincode",
@@ -1293,6 +1293,7 @@ dependencies = [
  "quinn",
  "semver",
  "serde",
+ "serde_json",
  "strum",
  "strum_macros",
  "thiserror 2.0.21",

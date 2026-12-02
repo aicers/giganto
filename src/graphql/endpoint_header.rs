@@ -13,12 +13,12 @@ use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
 use crate::graphql::client::derives::{
     create_remote_thread_events, dns_query_events, driver_load_events, endpoint_auditd_events,
-    endpoint_journald_events, endpoint_windows_event_log_events, file_create_events,
-    file_create_stream_hash_events, file_create_time_events, file_delete_detected_events,
-    file_delete_events, image_load_events, network_connect_events, pipe_event_events,
-    process_access_events, process_create_events, process_tamper_events, process_terminate_events,
-    raw_access_read_events, registry_key_rename_events, registry_object_add_del_events,
-    registry_value_set_events, sysmon_events,
+    endpoint_host_state_raw_events, endpoint_journald_events, endpoint_windows_event_log_events,
+    file_create_events, file_create_stream_hash_events, file_create_time_events,
+    file_delete_detected_events, file_delete_events, image_load_events, network_connect_events,
+    pipe_event_events, process_access_events, process_create_events, process_tamper_events,
+    process_terminate_events, raw_access_read_events, registry_key_rename_events,
+    registry_object_add_del_events, registry_value_set_events, sysmon_events,
 };
 use crate::graphql::{StringNumberI64, StringNumberU32, StringNumberU64};
 
@@ -48,6 +48,7 @@ use crate::graphql::{StringNumberI64, StringNumberU32, StringNumberU64};
     sysmon_events::EndpointHeaderFieldsClockOffset,
     endpoint_windows_event_log_events::EndpointHeaderFieldsClockOffset,
     endpoint_journald_events::EndpointHeaderFieldsClockOffset,
+    endpoint_host_state_raw_events::EndpointHeaderFieldsClockOffset,
     endpoint_auditd_events::EndpointHeaderFieldsClockOffset,
 ]))]
 pub(super) struct EndpointClockOffset {
@@ -90,6 +91,7 @@ pub(super) struct EndpointClockOffset {
     sysmon_events::EndpointHeaderFields,
     endpoint_windows_event_log_events::EndpointHeaderFields,
     endpoint_journald_events::EndpointHeaderFields,
+    endpoint_host_state_raw_events::EndpointHeaderFields,
     endpoint_auditd_events::EndpointHeaderFields,
 ]))]
 pub(super) struct EndpointHeader {

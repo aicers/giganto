@@ -43,3 +43,27 @@ MAC strings, and explicit `null` values. In both formats, the time metadata
 uses the storage key, while the payload retains the original receipt time:
 JSON writes `start_time` as integer nanoseconds, and TSV uses the client's
 formatted date and time.
+
+## Endpoint host state
+
+Use `endpointHostStateRawEvents` with an `EndpointHostStateFilter` containing
+`sensor` (the endpoint ID), optional storage-key `time`, senta `kind` number,
+and `state` (`FULL`, `UNCHANGED`, or `FAILED`). The query supports
+`first`/`last`/`after`/`before` pagination and cluster forwarding. Kind and state
+filters apply before pagination; a kind outside 0–65535 matches no records.
+
+Nodes expose `time`, `kind`, `snapshot`, `state`, `part`, `parts`, `contentHash`,
+`sameAs`, `partial`, `error { code message }`, `rows`, and `endpoint`.
+`snapshot` and `sameAs` are decimal strings. Each `rows` element is a JSON
+object encoded as a string, preserving stored field order and value types.
+Records without rows return `[]`; absent optional values are `null`.
+
+For exports, select `protocol: "endpoint host state"` and `exportType: "csv"`
+or `"json"`. Only `sensorId` and `time` filters are accepted. CSV produces
+tab-separated storage time, sensor, snapshot envelope and endpoint header
+columns without row contents. JSON uses snake_case envelope fields, lowercase
+states, explicit `null` values and an endpoint header object. Its `rows` is an
+array of JSON objects, retaining field order and repeated names.
+
+The new column family changes the stored format and requires a minor release.
+Earlier releases of the same minor cannot open a database containing it.

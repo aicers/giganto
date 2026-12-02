@@ -10999,3 +10999,59 @@ async fn handshake_refuses_a_client_of_an_earlier_release() {
 }
 
 mod multi_source;
+
+#[tokio::test]
+async fn host_state_stream_is_refused_without_subscribing_or_sending_records() {
+    init_crypto();
+
+    let temp_dir = tempfile::tempdir().expect("create publish temp dir");
+    let db =
+        Database::open(temp_dir.path(), &DbOptions::default()).expect("open publish test database");
+    let channels = new_stream_direct_channels();
+    let certs = build_test_certs();
+
+    let server = Server::new(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0), &certs);
+    let endpoint = Endpoint::server(server.server_config, server.server_address)
+        .expect("subscription endpoint");
+    let server_addr = endpoint.local_addr().expect("subscription local addr");
+
+    let client_endpoint = init_client();
+    let connecting = client_endpoint
+        .connect(server_addr, NODE1.server_name())
+        .expect("connecting to the subscription endpoint");
+    let (server_conn, client_conn) = tokio::join!(
+        async {
+            endpoint
+                .accept()
+                .await
+                .expect("incoming connection")
+                .await
+                .expect("server side connection")
+        },
+        async { connecting.await.expect("client side connection") },
+    );
+
+    let result = process_stream(
+        db,
+        server_conn.clone(),
+        Some("endpoint".to_string()),
+        None,
+        RequestStreamRecord::EndpointHostState,
+        RequestSemiSupervisedStream {
+            start: 0,
+            sensor: Some(vec!["endpoint".to_string()]),
+        },
+        channels.clone(),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(result.unwrap_err().to_string().contains("not served"));
+    assert!(channels.read().await.is_empty());
+    // Closing after the synchronous refusal lets accept_uni prove no stream was opened.
+    server_conn.close(0_u32.into(), b"refused");
+    assert!(client_conn.accept_uni().await.is_err());
+    client_endpoint.close(0_u32.into(), b"done");
+    endpoint.close(0_u32.into(), b"done");
+    client_endpoint.wait_idle().await;
+    endpoint.wait_idle().await;
+}

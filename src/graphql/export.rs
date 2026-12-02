@@ -25,6 +25,7 @@ use giganto_client::{
     RawEventKind,
     ingest::{
         endpoint::EndpointHeader,
+        host_state::{HostState, HostStateError, HostStateKind, rows_to_json},
         log::{
             AuditRecord, Auditd, EventData, Journald, Log, LogField, LogValue, OpLog, SecuLog,
             WindowsEventLog,
@@ -1309,6 +1310,55 @@ struct AuditdJsonOutput {
     serial: Option<u64>,
     records: Option<Vec<AuditRecordJsonOutput>>,
     endpoint: EndpointJsonOutput,
+}
+
+#[derive(Serialize, Debug)]
+struct HostStateJsonOutput {
+    time: String,
+    sensor: String,
+    kind: u16,
+    snapshot: u64,
+    #[serde(serialize_with = "serialize_host_state_kind")]
+    state: HostStateKind,
+    part: u16,
+    parts: u16,
+    content_hash: Option<String>,
+    same_as: Option<u64>,
+    partial: bool,
+    error: Option<HostStateError>,
+    rows: Box<serde_json::value::RawValue>,
+    endpoint: EndpointJsonOutput,
+}
+
+fn serialize_host_state_kind<S: serde::Serializer>(
+    state: &HostStateKind,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_str(state)
+}
+
+impl JsonOutput<HostStateJsonOutput> for HostState {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<HostStateJsonOutput> {
+        let rows = rows_to_json(&self.rows)
+            .with_context(|| format!("rendering host state rows for sensor {sensor}"))?;
+        let rows = serde_json::value::RawValue::from_string(rows)
+            .context("embedding host state rows as JSON")?;
+        Ok(HostStateJsonOutput {
+            time,
+            sensor,
+            kind: self.kind,
+            snapshot: self.snapshot,
+            state: self.state.clone(),
+            part: self.part,
+            parts: self.parts,
+            content_hash: self.content_hash.clone(),
+            same_as: self.same_as,
+            partial: self.partial,
+            error: self.error.clone(),
+            rows,
+            endpoint: (&self.endpoint).into(),
+        })
+    }
 }
 
 #[derive(Serialize, Debug)]
@@ -2902,6 +2952,7 @@ fn export_by_protocol(
         }
         "endpoint journald" => spawn_export!(endpoint_journald_store, process_export),
         "endpoint auditd" => spawn_export!(endpoint_auditd_store, process_export),
+        "endpoint host state" => spawn_export!(endpoint_host_state_store, process_export),
         none => return Err(anyhow!("{none}: Unknown protocol").into()),
     };
 

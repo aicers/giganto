@@ -22,6 +22,7 @@ use anyhow::{Context, Result, anyhow, bail};
 pub use giganto_client::ingest::network::{Conn, Http, Ntlm, Smtp, Ssh, Tls};
 use giganto_client::ingest::{
     Packet,
+    host_state::HostState,
     log::{Auditd, Journald, Log, OpLog, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
@@ -59,7 +60,7 @@ use crate::{
     graphql::{RawEventFilter, TIMESTAMP_SIZE},
 };
 
-pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 51] = [
+pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 52] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -111,6 +112,7 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 51] = [
     "endpoint journald",
     "endpoint auditd",
     "arp",
+    "endpoint host state",
 ];
 /// The column family naming every sensor whose events are stored, with the
 /// time it was last active; retention walks these names.
@@ -1066,6 +1068,20 @@ impl Database {
     /// Returns the store for endpoint auditd records.
     pub fn endpoint_auditd_store(&self) -> Result<RawEventStore<'_, Auditd>> {
         let cf = self.get_cf_handle("endpoint auditd")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for endpoint host state snapshots.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint host state column family is unavailable.
+    pub(crate) fn endpoint_host_state_store(&self) -> Result<RawEventStore<'_, HostState>> {
+        let cf = self.get_cf_handle("endpoint host state")?;
         Ok(RawEventStore::new(
             &self.db,
             cf,
@@ -2588,6 +2604,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use anyhow::anyhow;
+    use giganto_client::ingest::host_state::HostState;
     use giganto_client::ingest::network::Conn;
     use rocksdb::WriteBatch;
     use tempfile::TempDir;
@@ -4288,7 +4305,7 @@ mod tests {
     }
 
     /// The record column families of the endpoint record kinds.
-    const ENDPOINT_RECORD_CFS: [&str; 8] = [
+    const ENDPOINT_RECORD_CFS: [&str; 9] = [
         "driver load",
         "create remote thread",
         "raw access read",
@@ -4297,6 +4314,7 @@ mod tests {
         "endpoint windows event log",
         "endpoint journald",
         "endpoint auditd",
+        "endpoint host state",
     ];
 
     #[test]
@@ -4315,6 +4333,7 @@ mod tests {
         assert!(db.endpoint_windows_event_log_store().is_ok());
         assert!(db.endpoint_journald_store().is_ok());
         assert!(db.endpoint_auditd_store().is_ok());
+        assert!(db.endpoint_host_state_store().is_ok());
     }
 
     #[tokio::test]
@@ -5296,5 +5315,62 @@ mod tests {
         assert_eq!(records[0].0.as_ref(), conn_key("sensor", 100));
         assert_eq!(records[1].0.as_ref(), conn_key("sensor", 101));
         assert!(records.iter().all(|(_, value)| value.as_ref() == bytes));
+    }
+    #[test]
+    fn host_state_column_family_reopens_without_changing_existing_records() {
+        let (dir, db) = setup_db();
+        let key = conn_key("endpoint", 10);
+        let record = crate::graphql::endpoint_host_state::tests::records()
+            .into_iter()
+            .next()
+            .unwrap();
+        let store = db.endpoint_host_state_store().unwrap();
+        store
+            .append(&key, &bincode::serialize(&record).unwrap())
+            .unwrap();
+        let (_, read) = store.iter_forward().next().unwrap().unwrap();
+        assert_eq!(bincode::deserialize::<HostState>(&read).unwrap(), record);
+        db.conn_store().unwrap().append(&key, b"existing").unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("endpoint host state").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(db.endpoint_host_state_store().is_ok());
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), &key)
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn host_state_retention_uses_the_storage_key_cutoff() {
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        let store = db.endpoint_host_state_store().unwrap();
+        let records = crate::graphql::endpoint_host_state::tests::records();
+        for (timestamp, record) in [99, 100, 101].into_iter().zip(&records) {
+            store
+                .append(
+                    &conn_key("endpoint", timestamp),
+                    &bincode::serialize(record).unwrap(),
+                )
+                .unwrap();
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let kept = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(kept[1].0.as_ref(), conn_key("endpoint", 101));
+        assert_eq!(
+            bincode::deserialize::<HostState>(&kept[0].1).unwrap(),
+            records[1]
+        );
+        assert_eq!(
+            bincode::deserialize::<HostState>(&kept[1].1).unwrap(),
+            records[2]
+        );
     }
 }
