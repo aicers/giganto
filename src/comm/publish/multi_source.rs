@@ -1259,4 +1259,20 @@ mod tests {
         // A one-byte payload is too short for an `f64`.
         assert!(decode_event_header(&event, KindLayout::TimeSeries).is_err());
     }
+    #[test]
+    fn host_state_range_reads_are_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::storage::Database::open(dir.path(), &crate::storage::DbOptions::default())
+            .unwrap();
+        assert!(db.endpoint_host_state_store().is_ok());
+        let kind = "endpoint_host_state";
+        assert_eq!(
+            kind.parse::<giganto_client::RawEventKind>().unwrap(),
+            giganto_client::RawEventKind::HostState
+        );
+        let error = super::open_kind_store(&db, kind)
+            .err()
+            .expect("host state is not served");
+        assert_eq!(error, format!("kind {kind} is not served by range reads"));
+    }
 }

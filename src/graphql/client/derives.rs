@@ -4,7 +4,10 @@ use graphql_client::GraphQLQuery;
 
 type DateTime = crate::datetime::DateTime;
 
-use crate::graphql::{StringNumberI64, StringNumberU32, StringNumberU64, StringNumberUsize};
+use crate::graphql::{
+    StringNumberI64, StringNumberU32, StringNumberU64, StringNumberUsize,
+    endpoint_host_state::EndpointHostStateKind,
+};
 
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -762,3 +765,13 @@ pub struct ArpRawEvents;
     response_derives = "Clone, Default, PartialEq"
 )]
 pub struct SearchArpRawEvents;
+
+/// A cluster query for endpoint host snapshots.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/endpoint_host_state_raw_events.graphql",
+    response_derives = "Clone, PartialEq",
+    extern_enums("EndpointHostStateKind")
+)]
+pub struct EndpointHostStateRawEvents;

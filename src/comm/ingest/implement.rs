@@ -2,6 +2,7 @@ use std::net::IpAddr;
 
 use giganto_client::ingest::{
     Packet,
+    host_state::HostState,
     log::{Auditd, Journald, Log, OpLog, OpLogLevel, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
@@ -23,6 +24,11 @@ use giganto_client::ingest::{
 /// `agent_id` is used by Sysmon event filters.
 /// `service_name` is used by `OpLogFilter`.
 pub trait EventFilter {
+    /// Returns the host snapshot when the record carries host state metadata.
+    #[must_use]
+    fn host_state(&self) -> Option<&HostState> {
+        None
+    }
     fn data_type(&self) -> String;
     fn orig_addr(&self) -> Option<IpAddr>;
     fn resp_addr(&self) -> Option<IpAddr>;
@@ -1212,3 +1218,30 @@ impl_endpoint_log_event_filter!(
     Journald => "endpoint journald",
     Auditd => "endpoint auditd",
 );
+
+impl EventFilter for HostState {
+    fn host_state(&self) -> Option<&HostState> {
+        Some(self)
+    }
+    fn data_type(&self) -> String {
+        "endpoint host state".to_string()
+    }
+    fn orig_addr(&self) -> Option<IpAddr> {
+        None
+    }
+    fn resp_addr(&self) -> Option<IpAddr> {
+        None
+    }
+    fn orig_port(&self) -> Option<u16> {
+        None
+    }
+    fn resp_port(&self) -> Option<u16> {
+        None
+    }
+    fn log_level(&self) -> Option<String> {
+        None
+    }
+    fn log_contents(&self) -> Option<String> {
+        None
+    }
+}

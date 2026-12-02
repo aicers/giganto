@@ -3,6 +3,7 @@ pub(crate) mod caller;
 mod client;
 pub(crate) mod customer_deletion;
 pub(crate) mod endpoint_header;
+pub(crate) mod endpoint_host_state;
 mod endpoint_list;
 mod endpoint_log;
 mod endpoint_status;
@@ -94,6 +95,7 @@ pub struct Query(
     netflow::NetflowQuery,
     customer_deletion::CustomerDeletionQuery,
     endpoint_log::EndpointLogQuery,
+    endpoint_host_state::EndpointHostStateQuery,
     endpoint_list::EndpointListQuery,
     endpoint_status::EndpointStatusQuery,
 );
@@ -199,6 +201,12 @@ pub struct SearchFilter {
 }
 
 pub trait RawEventFilter {
+    /// Checks record-specific fields before pagination.
+    #[must_use]
+    fn check_record<T: EventFilter>(&self, _record: &T) -> bool {
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check(
         &self,
@@ -748,7 +756,7 @@ where
 }
 
 fn collect_records<I, T>(
-    mut iter: I,
+    iter: I,
     size: usize,
     filter: &impl RawEventFilter,
 ) -> (Vec<KeyValue<T>>, bool)
@@ -756,6 +764,10 @@ where
     I: Iterator<Item = anyhow::Result<(Box<[u8]>, T)>>,
     T: EventFilter,
 {
+    let mut iter = iter.filter(|item| {
+        item.as_ref()
+            .map_or(true, |(_, record)| filter.check_record(record))
+    });
     let mut records = Vec::with_capacity(size);
     let mut has_more = false;
     let mut invalid_data_cnt: u32 = 0;

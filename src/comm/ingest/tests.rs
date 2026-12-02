@@ -4977,3 +4977,27 @@ async fn arp_collisions_preserve_frames_and_stream_sensor_isolation() {
     send.finish().unwrap();
     harness.shutdown(b"done").await;
 }
+
+#[tokio::test]
+async fn sensor_ingest_does_not_accept_host_state() {
+    let harness = TestHarness::new().await;
+    let (mut send, mut recv) = harness.open_bi().await;
+    send_record_header(&mut send, RawEventKind::HostState)
+        .await
+        .unwrap();
+    // A refused record header closes the response without acknowledging a batch.
+    let response = tokio::time::timeout(std::time::Duration::from_secs(5), recv.read_to_end(1024))
+        .await
+        .expect("host state ingest refusal returned");
+    assert!(response.map_or(true, |bytes| bytes.is_empty()));
+    assert!(
+        harness
+            .db
+            .endpoint_host_state_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .is_none()
+    );
+    harness.shutdown(b"done").await;
+}

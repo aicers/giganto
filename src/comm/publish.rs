@@ -948,6 +948,9 @@ where
         RequestStreamRecord::FileCreate => handle_store!(file_create_store, "file_create"),
         RequestStreamRecord::FileDelete => handle_store!(file_delete_store, "file_delete"),
         RequestStreamRecord::MalformedDns => handle_store!(malformed_dns_store, "malformed_dns"),
+        RequestStreamRecord::EndpointHostState => {
+            bail!("endpoint host state is not served by real-time streams");
+        }
         RequestStreamRecord::Pcap => {}
     }
     Ok(())
