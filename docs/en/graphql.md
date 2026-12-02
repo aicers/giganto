@@ -46,6 +46,12 @@ formatted date and time.
 
 ## Endpoint host state
 
+The endpoint entry accepts senta-protocol host-state kinds 1300–1313 at schema
+version 1 and stores all fourteen in `endpoint host state`. Endpoint customer
+data deletion also removes these records. Bodies rejected by the host-state
+decoder are recorded as conversion-failure losses, and subsequent valid records
+can still be stored.
+
 Use `endpointHostStateRawEvents` with an `EndpointHostStateFilter` containing
 `sensor` (the endpoint ID), optional storage-key `time`, senta `kind` number,
 and `state` (`FULL`, `UNCHANGED`, or `FAILED`). The query supports

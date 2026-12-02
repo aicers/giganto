@@ -3,7 +3,8 @@
 //!
 //! A record of a Sysmon kind becomes the struct of the matching Sysmon event
 //! kind, with the record's header in its `endpoint`; a record of a log kind
-//! becomes one of the endpoint log structs. [`ACCEPTED_KINDS`] lists exactly
+//! becomes one of the endpoint log structs; all host-state kinds become
+//! `HostState`. [`ACCEPTED_KINDS`] lists exactly
 //! the senta kinds [`convert`] converts, and the entry announces them in its
 //! `hello_ack`.
 
@@ -16,6 +17,7 @@ use giganto_client::{
     RawEventKind,
     ingest::{
         endpoint::{ClockOffset, CollectionMode, EndpointHeader, NetStateSource, OsFamily},
+        host_state::{HostState, HostStateError, HostStateKind, HostStateValue},
         log::{AuditRecord, Auditd, EventData, Journald, LogField, LogValue, WindowsEventLog},
         sysmon::{
             CreateRemoteThread, DnsEvent, DriverLoad, FileCreate, FileCreateStreamHash,
@@ -31,7 +33,7 @@ use senta_protocol::{
     connection::{AcceptedKind, ClockOffset as SentaClockOffset, cbor},
     host::{CollectionMode as SentaCollectionMode, OsFamily as SentaOsFamily},
     telemetry::{
-        NetStateSource as SentaNetStateSource, Record, RecordHeader, kind, logs,
+        NetStateSource as SentaNetStateSource, Record, RecordHeader, host_state, kind, logs,
         sysmon::{self, HashEntry},
     },
 };
@@ -40,7 +42,7 @@ use uuid::Uuid;
 
 /// The senta record kinds the endpoint entry accepts, in ascending order:
 /// every kind [`convert`] converts, and no other.
-pub(super) const ACCEPTED_KINDS: [u16; 22] = [
+pub(super) const ACCEPTED_KINDS: [u16; 36] = [
     kind::SYSMON_PROCESS_CREATE,
     kind::SYSMON_FILE_CREATE_TIME,
     kind::SYSMON_NETWORK_CONNECT,
@@ -63,13 +65,26 @@ pub(super) const ACCEPTED_KINDS: [u16; 22] = [
     kind::WINDOWS_EVENT_LOG,
     kind::JOURNALD,
     kind::AUDITD,
+    kind::HOST_OS,
+    kind::HOST_HARDWARE,
+    kind::HOST_INTERFACE,
+    kind::HOST_LISTENING_PORT,
+    kind::HOST_SERVICE,
+    kind::HOST_SOFTWARE,
+    kind::HOST_USER,
+    kind::HOST_GROUP,
+    kind::HOST_STARTUP_ITEM,
+    kind::HOST_KERNEL_MODULE,
+    kind::HOST_ROOT_CERTIFICATE,
+    kind::HOST_SECURITY_FEATURE,
+    kind::HOST_FIREWALL,
+    kind::HOST_PATCH,
 ];
 
 /// The raw-data column families the records of [`ACCEPTED_KINDS`] are stored
-/// in, one per kind: the 14 Sysmon kinds module ingest also stores, and the
-/// eight added for endpoints. Customer data deletion deletes an endpoint's
-/// records from these.
-pub(crate) const RECORD_COLUMN_FAMILIES: [&str; 22] = [
+/// in. The fourteen host-state kinds share one family. Customer data deletion
+/// deletes an endpoint's records from these.
+pub(crate) const RECORD_COLUMN_FAMILIES: [&str; 23] = [
     "process create",
     "file create time",
     "network connect",
@@ -92,6 +107,7 @@ pub(crate) const RECORD_COLUMN_FAMILIES: [&str; 22] = [
     "endpoint windows event log",
     "endpoint journald",
     "endpoint auditd",
+    "endpoint host state",
 ];
 
 /// The one schema version of each accepted kind the entry reads.
@@ -160,6 +176,7 @@ pub(crate) enum EndpointEvent {
     WindowsEventLog(Box<WindowsEventLog>),
     Journald(Box<Journald>),
     Auditd(Box<Auditd>),
+    HostState(Box<HostState>),
 }
 
 impl EndpointEvent {
@@ -189,12 +206,11 @@ impl EndpointEvent {
             Self::WindowsEventLog(_) => RawEventKind::WindowsEventLog,
             Self::Journald(_) => RawEventKind::Journald,
             Self::Auditd(_) => RawEventKind::Auditd,
+            Self::HostState(_) => RawEventKind::HostState,
         }
     }
 
-    /// Returns the raw-data column family the struct is stored in: the one
-    /// module ingest stores its kind in, and the GraphQL, export and publish
-    /// paths read.
+    /// Returns the raw-data column family the converted record is stored in.
     pub(crate) fn column_family(&self) -> &'static str {
         match self {
             Self::ProcessCreate(_) => "process create",
@@ -219,11 +235,11 @@ impl EndpointEvent {
             Self::WindowsEventLog(_) => "endpoint windows event log",
             Self::Journald(_) => "endpoint journald",
             Self::Auditd(_) => "endpoint auditd",
+            Self::HostState(_) => "endpoint host state",
         }
     }
 
-    /// Returns the struct's bincode 1 serialization, the value module ingest
-    /// stores for its kind.
+    /// Returns the struct's bincode 1 serialization used as its stored value.
     ///
     /// # Errors
     ///
@@ -252,6 +268,7 @@ impl EndpointEvent {
             Self::WindowsEventLog(event) => bincode::serialize(event),
             Self::Journald(event) => bincode::serialize(event),
             Self::Auditd(event) => bincode::serialize(event),
+            Self::HostState(event) => bincode::serialize(event),
         }
     }
 }
@@ -299,11 +316,13 @@ pub(crate) fn convert(record: Record) -> Result<ConvertedRecord, ConvertError> {
     let endpoint = endpoint_header(header, schema)?;
     let sensor = endpoint.endpoint_id.to_string();
     let timestamp = endpoint.event_time;
-    let agent = Agent {
-        name: endpoint.hostname.clone(),
-        id: sensor.clone(),
-    };
-    let event = if logs::KINDS.contains(&kind) {
+    let event = if (kind::HOST_OS..=kind::HOST_PATCH).contains(&kind) {
+        let body = host_state::HostStateBody::decode(&body).map_err(|e| ConvertError::Body {
+            kind,
+            reason: e.to_string(),
+        })?;
+        host_state_event(kind, body, endpoint)
+    } else if logs::KINDS.contains(&kind) {
         let body = logs::LogBody::decode(kind, &body).map_err(|e| ConvertError::Body {
             kind,
             reason: e.to_string(),
@@ -317,6 +336,10 @@ pub(crate) fn convert(record: Record) -> Result<ConvertedRecord, ConvertError> {
                 reason: e.to_string(),
             },
         })?;
+        let agent = Agent {
+            name: endpoint.hostname.clone(),
+            id: sensor.clone(),
+        };
         sysmon_event(body, agent, endpoint)?
     };
     Ok(ConvertedRecord {
@@ -324,6 +347,65 @@ pub(crate) fn convert(record: Record) -> Result<ConvertedRecord, ConvertError> {
         timestamp,
         event,
     })
+}
+
+fn host_state_event(
+    kind: u16,
+    body: host_state::HostStateBody,
+    endpoint: EndpointHeader,
+) -> EndpointEvent {
+    EndpointEvent::HostState(Box::new(HostState {
+        kind,
+        snapshot: body.snapshot,
+        state: match body.state {
+            host_state::State::Full => HostStateKind::Full,
+            host_state::State::Unchanged => HostStateKind::Unchanged,
+            host_state::State::Failed => HostStateKind::Failed,
+        },
+        part: body.part,
+        parts: body.parts,
+        content_hash: body.content_hash,
+        same_as: body.same_as,
+        partial: body.partial.unwrap_or(false),
+        error: body.error.map(|error| HostStateError {
+            code: wire_tag(&error.code),
+            message: error.message,
+        }),
+        rows: body
+            .rows
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|(name, value)| (name, host_state_value(value)))
+                    .collect()
+            })
+            .collect(),
+        endpoint,
+    }))
+}
+
+fn host_state_value(value: host_state::Value) -> HostStateValue {
+    match value {
+        host_state::Value::Scalar(value) => host_state_scalar(value),
+        host_state::Value::List(values) => {
+            HostStateValue::List(values.into_iter().map(host_state_scalar).collect())
+        }
+        host_state::Value::Map(values) => HostStateValue::Fields(
+            values
+                .into_iter()
+                .map(|(name, value)| (name, host_state_scalar(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn host_state_scalar(value: host_state::Scalar) -> HostStateValue {
+    match value {
+        host_state::Scalar::Text(value) => HostStateValue::Text(value),
+        host_state::Scalar::Integer(value) => HostStateValue::Int(value),
+        host_state::Scalar::Bool(value) => HostStateValue::Bool(value),
+    }
 }
 
 /// The `agent_name` and `agent_id` of a Sysmon struct.

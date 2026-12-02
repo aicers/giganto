@@ -1494,6 +1494,7 @@ mod tests {
         let (_endpoint, entry) = handshake(&mut stream).await;
         let expected_kinds: Vec<AcceptedKind> = [
             1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 22, 23, 25, 26, 1000, 1100, 1101,
+            1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1310, 1311, 1312, 1313,
         ]
         .into_iter()
         .map(|kind| AcceptedKind {
