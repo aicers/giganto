@@ -16,11 +16,12 @@ use crate::{
             file_creation_time_changed, file_delete, file_delete_detected, full_header,
             image_loaded, journald, network_connection, pipe_event, process_access, process_create,
             process_tampering, process_terminated, raw_access_read, registry_key_value_rename,
-            registry_object_add_del, registry_value_set, sparse_header, windows_event_log,
+            registry_object_add_del, registry_value_set, sparse_header, sysmon_config_change,
+            sysmon_error, sysmon_service_state_change, windows_event_log,
         },
         tests::TestSchema,
     },
-    storage::RawEventStore,
+    storage::{RawEventStore, StorageKey},
 };
 
 const SENSOR: &str = "src1";
@@ -560,8 +561,11 @@ fn export_query(protocol: &str, extra_filter: &str) -> String {
     )
 }
 
-const NEW_SYSMON_PROTOCOLS: [&str; 5] = [
+const NEW_SYSMON_PROTOCOLS: [&str; 8] = [
     "driver load",
+    "sysmon service state change",
+    "sysmon config change",
+    "sysmon error",
     "create remote thread",
     "raw access read",
     "process access",
@@ -728,4 +732,187 @@ async fn export_host_state_csv_and_json_preserve_all_envelopes_and_raw_rows() {
     }
     assert!(lines[1].contains(r#""rows":[]"#));
     assert!(lines[2].contains(r#""content_hash":null,"same_as":null"#));
+}
+
+#[tokio::test]
+async fn export_sysmon_service_state_change() {
+    let schema = TestSchema::new();
+    assert_new_kind(
+        &schema,
+        "sysmon service state change",
+        &schema.db.sysmon_service_state_change_store().unwrap(),
+        [
+            sysmon_service_state_change(Some(full_header())),
+            sysmon_service_state_change(None),
+        ],
+        [true, false].map(|with_header| {
+            json!({
+                "time": if with_header { TIME } else { NEXT_TIME },
+                "sensor": SENSOR,
+                "agent_name": "agent_name",
+                "agent_id": "agent_id",
+                "state": "state",
+                "version": "version",
+                "schema_version": "schema_version",
+                "endpoint": if with_header { full_header_json() } else { Value::Null },
+            })
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn export_sysmon_config_change() {
+    let schema = TestSchema::new();
+    assert_new_kind(
+        &schema,
+        "sysmon config change",
+        &schema.db.sysmon_config_change_store().unwrap(),
+        [
+            sysmon_config_change(Some(full_header())),
+            sysmon_config_change(None),
+        ],
+        [true, false].map(|with_header| {
+            json!({
+                "time": if with_header { TIME } else { NEXT_TIME },
+                "sensor": SENSOR,
+                "agent_name": "agent_name",
+                "agent_id": "agent_id",
+                "configuration": "configuration",
+                "configuration_file_hash": "configuration_file_hash",
+                "endpoint": if with_header { full_header_json() } else { Value::Null },
+            })
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn export_sysmon_error() {
+    let schema = TestSchema::new();
+    assert_new_kind(
+        &schema,
+        "sysmon error",
+        &schema.db.sysmon_error_store().unwrap(),
+        [sysmon_error(Some(full_header())), sysmon_error(None)],
+        [true, false].map(|with_header| {
+            json!({
+                "time": if with_header { TIME } else { NEXT_TIME },
+                "sensor": SENSOR,
+                "agent_name": "agent_name",
+                "agent_id": "agent_id",
+                "id": "id",
+                "description": "description",
+                "endpoint": if with_header { full_header_json() } else { Value::Null },
+            })
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn sysmon_state_exports_apply_agent_filters() {
+    let schema = TestSchema::new();
+    put(
+        &schema.db.sysmon_service_state_change_store().unwrap(),
+        TIMESTAMP,
+        &sysmon_service_state_change(None),
+    );
+    put(
+        &schema.db.sysmon_config_change_store().unwrap(),
+        TIMESTAMP,
+        &sysmon_config_change(None),
+    );
+    put(
+        &schema.db.sysmon_error_store().unwrap(),
+        TIMESTAMP,
+        &sysmon_error(None),
+    );
+    for protocol in [
+        "sysmon service state change",
+        "sysmon config change",
+        "sysmon error",
+    ] {
+        for (agent, expected) in [("agent_id", 1), ("other", 0)] {
+            let response = schema
+                .execute(&export_query(
+                    protocol,
+                    &format!(r#"agentId: "{agent}", time: {{ start: "2026-01-01T00:00:00Z" }}"#),
+                ))
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let token = response.data.into_json().unwrap()["export"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let output = super::read_export_file_with_retry(&token).await;
+            assert_eq!(output.lines().count(), expected, "{protocol}, {agent}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn sysmon_state_exports_filter_sensor_time_and_agent_id() {
+    let schema = TestSchema::new();
+    let records = [
+        (
+            "sysmon service state change",
+            bincode::serialize(&sysmon_service_state_change(None)).unwrap(),
+        ),
+        (
+            "sysmon config change",
+            bincode::serialize(&sysmon_config_change(None)).unwrap(),
+        ),
+        (
+            "sysmon error",
+            bincode::serialize(&sysmon_error(None)).unwrap(),
+        ),
+    ];
+    for (protocol, record) in records {
+        for (sensor, timestamp) in [
+            (SENSOR, TIMESTAMP - 1),
+            (SENSOR, TIMESTAMP),
+            (SENSOR, TIMESTAMP + 1),
+            ("other_endpoint", TIMESTAMP),
+        ] {
+            let key = StorageKey::builder()
+                .start_key(sensor)
+                .end_key(timestamp)
+                .build()
+                .key();
+            schema.db.put_cf_for_test(protocol, &key, &record).unwrap();
+        }
+        for export_type in ["csv", "json"] {
+            for (agent, expected_count) in [("agent_id", 1), ("other_agent", 0)] {
+                let filter = format!(
+                    r#"agentId: "{agent}", time: {{ start: "2026-01-01T00:00:00Z", end: "2026-01-01T00:00:00.000000001Z" }}"#,
+                );
+                let query = export_query(protocol, &filter).replace(
+                    r#"exportType: "json""#,
+                    &format!(r#"exportType: "{export_type}""#),
+                );
+                let response = schema.execute(&query).await;
+                assert!(response.errors.is_empty(), "{:?}", response.errors);
+                let token = response.data.into_json().unwrap()["export"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                let output = super::read_export_file_with_retry(&token).await;
+                assert_eq!(
+                    output.lines().count(),
+                    expected_count,
+                    "{protocol}, {export_type}, {agent}"
+                );
+                if expected_count == 1 {
+                    if export_type == "json" {
+                        let record: Value = serde_json::from_str(output.trim()).unwrap();
+                        assert_eq!(record["time"], TIME);
+                        assert_eq!(record["sensor"], SENSOR);
+                    } else {
+                        assert!(output.starts_with(&format!("{TIME}\t{SENSOR}\t")));
+                    }
+                }
+            }
+        }
+    }
 }

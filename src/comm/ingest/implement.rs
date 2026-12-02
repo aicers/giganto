@@ -15,6 +15,7 @@ use giganto_client::ingest::{
         FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded, NetworkConnection,
         PipeEvent, ProcessAccess, ProcessCreate, ProcessTampering, ProcessTerminated,
         RawAccessRead, RegistryKeyValueRename, RegistryObjectAddDel, RegistryValueSet,
+        SysmonConfigChange, SysmonError, SysmonServiceStateChange,
     },
     timeseries::PeriodicTimeSeries,
 };
@@ -1175,6 +1176,9 @@ macro_rules! impl_sysmon_agent_event_filter {
 
 impl_sysmon_agent_event_filter!(
     DriverLoad => "driver load",
+    SysmonServiceStateChange => "sysmon service state change",
+    SysmonConfigChange => "sysmon config change",
+    SysmonError => "sysmon error",
     CreateRemoteThread => "create remote thread",
     RawAccessRead => "raw access read",
     ProcessAccess => "process access",

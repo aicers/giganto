@@ -41,7 +41,7 @@ use giganto_client::{
             FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded,
             NetworkConnection, PipeEvent, ProcessAccess, ProcessCreate, ProcessTampering,
             ProcessTerminated, RawAccessRead, RegistryKeyValueRename, RegistryObjectAddDel,
-            RegistryValueSet,
+            RegistryValueSet, SysmonConfigChange, SysmonError, SysmonServiceStateChange,
         },
         timeseries::PeriodicTimeSeries,
     },
@@ -101,7 +101,7 @@ const ADDRESS_PROTOCOL: [&str; 22] = [
     "icmp",
     "network connect",
 ];
-const SYSMON_EVENT_TYPES: [&str; 19] = [
+const SYSMON_EVENT_TYPES: [&str; 22] = [
     "process create",
     "file create time",
     "process terminate",
@@ -117,6 +117,9 @@ const SYSMON_EVENT_TYPES: [&str; 19] = [
     "process tamper",
     "file delete detected",
     "driver load",
+    "sysmon service state change",
+    "sysmon config change",
+    "sysmon error",
     "create remote thread",
     "raw access read",
     "process access",
@@ -1149,6 +1152,40 @@ struct DriverLoadJsonOutput {
     signed: bool,
     signature: String,
     signature_status: String,
+    endpoint: Option<EndpointJsonOutput>,
+}
+
+#[derive(Serialize, Debug)]
+struct SysmonErrorJsonOutput {
+    time: String,
+    sensor: String,
+    agent_name: String,
+    agent_id: String,
+    id: String,
+    description: String,
+    endpoint: Option<EndpointJsonOutput>,
+}
+
+#[derive(Serialize, Debug)]
+struct SysmonConfigChangeJsonOutput {
+    time: String,
+    sensor: String,
+    agent_name: String,
+    agent_id: String,
+    configuration: String,
+    configuration_file_hash: String,
+    endpoint: Option<EndpointJsonOutput>,
+}
+
+#[derive(Serialize, Debug)]
+struct SysmonServiceStateChangeJsonOutput {
+    time: String,
+    sensor: String,
+    agent_name: String,
+    agent_id: String,
+    state: String,
+    version: String,
+    schema_version: String,
     endpoint: Option<EndpointJsonOutput>,
 }
 
@@ -2327,6 +2364,57 @@ impl JsonOutput<DriverLoadJsonOutput> for DriverLoad {
     }
 }
 
+impl JsonOutput<SysmonErrorJsonOutput> for SysmonError {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<SysmonErrorJsonOutput> {
+        Ok(SysmonErrorJsonOutput {
+            time,
+            sensor,
+            agent_name: self.agent_name.clone(),
+            agent_id: self.agent_id.clone(),
+            id: self.id.clone(),
+            description: self.description.clone(),
+            endpoint: self.endpoint.as_ref().map(EndpointJsonOutput::from),
+        })
+    }
+}
+
+impl JsonOutput<SysmonConfigChangeJsonOutput> for SysmonConfigChange {
+    fn convert_json_output(
+        &self,
+        time: String,
+        sensor: String,
+    ) -> Result<SysmonConfigChangeJsonOutput> {
+        Ok(SysmonConfigChangeJsonOutput {
+            time,
+            sensor,
+            agent_name: self.agent_name.clone(),
+            agent_id: self.agent_id.clone(),
+            configuration: self.configuration.clone(),
+            configuration_file_hash: self.configuration_file_hash.clone(),
+            endpoint: self.endpoint.as_ref().map(EndpointJsonOutput::from),
+        })
+    }
+}
+
+impl JsonOutput<SysmonServiceStateChangeJsonOutput> for SysmonServiceStateChange {
+    fn convert_json_output(
+        &self,
+        time: String,
+        sensor: String,
+    ) -> Result<SysmonServiceStateChangeJsonOutput> {
+        Ok(SysmonServiceStateChangeJsonOutput {
+            time,
+            sensor,
+            agent_name: self.agent_name.clone(),
+            agent_id: self.agent_id.clone(),
+            state: self.state.clone(),
+            version: self.version.clone(),
+            schema_version: self.schema_version.clone(),
+            endpoint: self.endpoint.as_ref().map(EndpointJsonOutput::from),
+        })
+    }
+}
+
 impl JsonOutput<CreateRemoteThreadJsonOutput> for CreateRemoteThread {
     fn convert_json_output(
         &self,
@@ -2848,6 +2936,8 @@ impl ExportQuery {
 /// requests, not because this path refuses them; a `SpawnError` here therefore
 /// only happens in the narrow window where the tracker is already closed, and
 /// it is reported through the same logging path as an export failure.
+// Keep all protocol dispatches together so their stores and export formats are visible.
+#[allow(clippy::too_many_lines)]
 fn export_by_protocol(
     tracker: &TaskTracker,
     db: Database,
@@ -2943,6 +3033,11 @@ fn export_by_protocol(
         "netflow9" => spawn_export!(netflow9_store, process_export),
         "secu log" => spawn_export!(secu_log_store, process_export),
         "driver load" => spawn_export!(driver_load_store, process_export),
+        "sysmon error" => spawn_export!(sysmon_error_store, process_export),
+        "sysmon config change" => spawn_export!(sysmon_config_change_store, process_export),
+        "sysmon service state change" => {
+            spawn_export!(sysmon_service_state_change_store, process_export)
+        }
         "create remote thread" => spawn_export!(create_remote_thread_store, process_export),
         "raw access read" => spawn_export!(raw_access_read_store, process_export),
         "process access" => spawn_export!(process_access_store, process_export),

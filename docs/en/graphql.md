@@ -73,3 +73,23 @@ array of JSON objects, retaining field order and repeated names.
 
 The new column family changes the stored format and requires a minor release.
 Earlier releases of the same minor cannot open a database containing it.
+
+## Sysmon service, configuration and error events
+
+Use `sysmonServiceStateChangeEvents`, `sysmonConfigChangeEvents` and
+`sysmonErrorEvents` with `SysmonEventFilter` to filter by endpoint ID (`sensor`),
+storage-key time and `agentId`, with forward or backward connection paging.
+The corresponding `searchSysmonServiceStateChangeEvents`,
+`searchSysmonConfigChangeEvents` and `searchSysmonErrorEvents` queries take
+`SearchFilter` and return matching stored times. `sysmonEvents` includes all
+three types in time order. Cluster peers return the same fields, including
+`endpoint`, which is `null` for records without a header.
+
+Export protocols are `sysmon service state change`, `sysmon config change` and
+`sysmon error`, with `exportType: "csv"` or `exportType: "json"` and the usual
+Sysmon filters. CSV uses tab-separated time, sensor and client record fields.
+JSON includes `time`, `sensor`, `agent_name`, `agent_id`, the body fields in
+snake_case and `endpoint` (an object or `null`).
+
+These column families change the stored format: earlier releases of the same
+minor cannot open a database containing them.

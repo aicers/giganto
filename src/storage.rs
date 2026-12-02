@@ -35,6 +35,7 @@ use giganto_client::ingest::{
         FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded, NetworkConnection,
         PipeEvent, ProcessAccess, ProcessCreate, ProcessTampering, ProcessTerminated,
         RawAccessRead, RegistryKeyValueRename, RegistryObjectAddDel, RegistryValueSet,
+        SysmonConfigChange, SysmonError, SysmonServiceStateChange,
     },
     timeseries::PeriodicTimeSeries,
 };
@@ -60,7 +61,7 @@ use crate::{
     graphql::{RawEventFilter, TIMESTAMP_SIZE},
 };
 
-pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 52] = [
+pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 55] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -103,6 +104,9 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 52] = [
     "netflow5",
     "netflow9",
     "seculog",
+    "sysmon service state change",
+    "sysmon config change",
+    "sysmon error",
     "driver load",
     "create remote thread",
     "raw access read",
@@ -998,6 +1002,40 @@ impl Database {
     /// Returns the store for sysmon event `DriverLoad` (#6).
     pub fn driver_load_store(&self) -> Result<RawEventStore<'_, DriverLoad>> {
         let cf = self.get_cf_handle("driver load")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for sysmon event `SysmonServiceStateChange`.
+    pub(crate) fn sysmon_service_state_change_store(
+        &self,
+    ) -> Result<RawEventStore<'_, SysmonServiceStateChange>> {
+        let cf = self.get_cf_handle("sysmon service state change")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for sysmon event `SysmonConfigChange`.
+    pub(crate) fn sysmon_config_change_store(
+        &self,
+    ) -> Result<RawEventStore<'_, SysmonConfigChange>> {
+        let cf = self.get_cf_handle("sysmon config change")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for sysmon event `SysmonError`.
+    pub(crate) fn sysmon_error_store(&self) -> Result<RawEventStore<'_, SysmonError>> {
+        let cf = self.get_cf_handle("sysmon error")?;
         Ok(RawEventStore::new(
             &self.db,
             cf,
@@ -5371,6 +5409,174 @@ mod tests {
         assert_eq!(
             bincode::deserialize::<HostState>(&kept[1].1).unwrap(),
             records[2]
+        );
+    }
+    #[test]
+    fn sysmon_service_state_change_roundtrip_reopen_and_retention() {
+        use crate::graphql::endpoint_header::fixtures::{full_header, sysmon_service_state_change};
+        let (dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        assert!(RAW_DATA_COLUMN_FAMILY_NAMES.contains(&"sysmon service state change"));
+        let store = db.sysmon_service_state_change_store().unwrap();
+        for timestamp in [99, 100, 101] {
+            let record = sysmon_service_state_change(if timestamp == 100 {
+                None
+            } else {
+                Some(full_header())
+            });
+            store
+                .append(
+                    &conn_key("endpoint", timestamp),
+                    &bincode::serialize(&record).unwrap(),
+                )
+                .unwrap();
+        }
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        for ((key, bytes), timestamp) in records.iter().zip([99, 100, 101]) {
+            assert_eq!(key.as_ref(), conn_key("endpoint", timestamp));
+            assert_eq!(
+                bincode::deserialize::<giganto_client::ingest::sysmon::SysmonServiceStateChange>(
+                    bytes
+                )
+                .unwrap(),
+                sysmon_service_state_change(if timestamp == 100 {
+                    None
+                } else {
+                    Some(full_header())
+                })
+            );
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("endpoint", 101));
+        db.conn_store()
+            .unwrap()
+            .append(&conn_key("endpoint", 100), b"existing")
+            .unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("sysmon service state change").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(db.sysmon_service_state_change_store().is_ok());
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), conn_key("endpoint", 100))
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn sysmon_config_change_roundtrip_reopen_and_retention() {
+        use crate::graphql::endpoint_header::fixtures::{full_header, sysmon_config_change};
+        let (dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        assert!(RAW_DATA_COLUMN_FAMILY_NAMES.contains(&"sysmon config change"));
+        let store = db.sysmon_config_change_store().unwrap();
+        for timestamp in [99, 100, 101] {
+            let record = sysmon_config_change(if timestamp == 100 {
+                None
+            } else {
+                Some(full_header())
+            });
+            store
+                .append(
+                    &conn_key("endpoint", timestamp),
+                    &bincode::serialize(&record).unwrap(),
+                )
+                .unwrap();
+        }
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        for ((key, bytes), timestamp) in records.iter().zip([99, 100, 101]) {
+            assert_eq!(key.as_ref(), conn_key("endpoint", timestamp));
+            assert_eq!(
+                bincode::deserialize::<giganto_client::ingest::sysmon::SysmonConfigChange>(bytes)
+                    .unwrap(),
+                sysmon_config_change(if timestamp == 100 {
+                    None
+                } else {
+                    Some(full_header())
+                })
+            );
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("endpoint", 101));
+        db.conn_store()
+            .unwrap()
+            .append(&conn_key("endpoint", 100), b"existing")
+            .unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("sysmon config change").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(db.sysmon_config_change_store().is_ok());
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), conn_key("endpoint", 100))
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn sysmon_error_roundtrip_reopen_and_retention() {
+        use crate::graphql::endpoint_header::fixtures::{full_header, sysmon_error};
+        let (dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        assert!(RAW_DATA_COLUMN_FAMILY_NAMES.contains(&"sysmon error"));
+        let store = db.sysmon_error_store().unwrap();
+        for timestamp in [99, 100, 101] {
+            let record = sysmon_error(if timestamp == 100 {
+                None
+            } else {
+                Some(full_header())
+            });
+            store
+                .append(
+                    &conn_key("endpoint", timestamp),
+                    &bincode::serialize(&record).unwrap(),
+                )
+                .unwrap();
+        }
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        for ((key, bytes), timestamp) in records.iter().zip([99, 100, 101]) {
+            assert_eq!(key.as_ref(), conn_key("endpoint", timestamp));
+            assert_eq!(
+                bincode::deserialize::<giganto_client::ingest::sysmon::SysmonError>(bytes).unwrap(),
+                sysmon_error(if timestamp == 100 {
+                    None
+                } else {
+                    Some(full_header())
+                })
+            );
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("endpoint", 101));
+        db.conn_store()
+            .unwrap()
+            .append(&conn_key("endpoint", 100), b"existing")
+            .unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("sysmon error").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(db.sysmon_error_store().is_ok());
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), conn_key("endpoint", 100))
+                .unwrap()
+                .unwrap(),
+            b"existing"
         );
     }
 }
