@@ -2,6 +2,7 @@ use giganto_client::ingest::log::{Amsi, Etw, LogField, LogValue};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::{EndpointAmsiFilter, EndpointEtwFilter};
 use crate::{
     datetime::DateTime,
     graphql::{
@@ -130,6 +131,48 @@ pub(crate) fn put<T: Serialize>(store: &RawEventStore<'_, T>, sensor: &str, at: 
 
 fn time(at: i64) -> String {
     DateTime::from_timestamp_nanos(at).to_rfc3339()
+}
+
+#[test]
+fn content_filters_round_trip_and_reject_other_record_types() {
+    use async_graphql::{InputType, Pos};
+
+    use crate::graphql::{RawEventFilter, endpoint_header::fixtures::journald};
+
+    for (amsi_value, etw_value) in [
+        (
+            async_graphql::value!({ "sensor": SENSOR, "time": null, "appFamily": null, "contentSha256": null, "contentState": null }),
+            async_graphql::value!({ "sensor": SENSOR, "time": null, "provider": null, "eventId": null }),
+        ),
+        (
+            async_graphql::value!({
+                "sensor": SENSOR,
+                "time": { "start": time(BASE), "end": time(BASE + 3) },
+                "appFamily": "powershell", "contentSha256": "ABCDEF", "contentState": "full",
+            }),
+            async_graphql::value!({
+                "sensor": SENSOR,
+                "time": { "start": time(BASE), "end": time(BASE + 3) },
+                "provider": "Microsoft-Windows-DotNETRuntime", "eventId": 65535,
+            }),
+        ),
+    ] {
+        let amsi_filter = EndpointAmsiFilter::parse(Some(amsi_value.clone()))
+            .map_err(|error| error.into_server_error(Pos::default()))
+            .unwrap();
+        assert_eq!(amsi_filter.to_value(), amsi_value);
+        assert!(amsi_filter.check_record(&amsi_records()[0]));
+        assert!(!amsi_filter.check_record(&etw_records()[0]));
+        assert!(!amsi_filter.check_record(&journald()));
+
+        let etw_filter = EndpointEtwFilter::parse(Some(etw_value.clone()))
+            .map_err(|error| error.into_server_error(Pos::default()))
+            .unwrap();
+        assert_eq!(etw_filter.to_value(), etw_value);
+        assert!(etw_filter.check_record(&etw_records()[0]));
+        assert!(!etw_filter.check_record(&amsi_records()[0]));
+        assert!(!etw_filter.check_record(&journald()));
+    }
 }
 
 async fn query(schema: &TestSchema, name: &str, filter: &str, page: &str) -> Value {
