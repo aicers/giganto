@@ -571,11 +571,13 @@ const NEW_SYSMON_PROTOCOLS: [&str; 8] = [
     "process access",
     "registry object add del",
 ];
-const ENDPOINT_LOG_PROTOCOLS: [&str; 4] = [
+const ENDPOINT_LOG_PROTOCOLS: [&str; 6] = [
     "endpoint windows event log",
     "endpoint journald",
     "endpoint auditd",
     "endpoint host state",
+    "endpoint amsi",
+    "endpoint etw",
 ];
 const ADDRESS_FILTER: &str = r#"origAddr: { start: "192.0.2.1", end: "192.0.2.9" }"#;
 const PORT_FILTER: &str = "respPort: { start: 1, end: 2 }";
@@ -912,6 +914,150 @@ async fn sysmon_state_exports_filter_sensor_time_and_agent_id() {
                         assert!(output.starts_with(&format!("{TIME}\t{SENSOR}\t")));
                     }
                 }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn export_endpoint_amsi_csv_omits_bodies_and_json_preserves_every_field() {
+    use crate::graphql::endpoint_content::tests::amsi_records;
+
+    let schema = TestSchema::new();
+    let records = amsi_records();
+    let store = schema.db.endpoint_amsi_store().unwrap();
+    for (offset, record) in (0..).zip(&records) {
+        put(&store, TIMESTAMP + offset, record);
+    }
+    // Records outside the requested endpoint or time range must not leak into exports.
+    put(&store, TIMESTAMP - 1, &records[0]);
+    put(&store, TIMESTAMP + 86_400_000_000_000, &records[0]);
+    crate::graphql::endpoint_content::tests::put(&store, "other", TIMESTAMP, &records[0]);
+    let (csv, json) = export(&schema, "endpoint amsi").await;
+    let expected_csv: Vec<_> = (0..)
+        .zip(&records)
+        .map(|(offset, record)| {
+            format!(
+                "{}\t{SENSOR}\t{record}",
+                crate::datetime::DateTime::from_timestamp_nanos(TIMESTAMP + offset)
+                    .format_unix_seconds_with_nanos()
+            )
+        })
+        .collect();
+    assert_eq!(csv, expected_csv);
+    assert!(
+        csv.iter()
+            .all(|line| !line.contains("private body") && !line.contains("000fabff"))
+    );
+    let full = json!({
+        "time": TIME, "sensor": SENSOR, "app_name": "PowerShell", "app_family": "powershell",
+        "content_name": "script.ps1", "session": u64::MAX, "process_id": u32::MAX,
+        "process_start_time": "1700000000.000000001", "process_image": "C:\\Windows\\powershell.exe",
+        "user_sid": "S-1-5-18", "content_state": "full", "content_text": "Write-Host 'private body'",
+        "content_bytes": null, "original_size": u64::MAX, "truncated": true, "content_sha256": "aBcDeF",
+        "stored_sha256": "stored hash", "suppressed_count": u64::MAX, "provider_dropped": u64::MAX,
+        "endpoint": full_header_json(),
+    });
+    let mut bytes = full.clone();
+    bytes["time"] = json!(NEXT_TIME);
+    bytes["content_text"] = Value::Null;
+    bytes["content_bytes"] = json!("000fabff");
+    let suppressed = json!({
+        "time": "1767225600.000000002", "sensor": SENSOR, "app_name": "Excel", "app_family": "office",
+        "content_name": null, "session": null, "process_id": null, "process_start_time": null,
+        "process_image": null, "user_sid": null, "content_state": "suppressed", "content_text": null,
+        "content_bytes": null, "original_size": 0, "truncated": false, "content_sha256": "other hash",
+        "stored_sha256": null, "suppressed_count": null, "provider_dropped": 0, "endpoint": full_header_json(),
+    });
+    let mut unknown = suppressed.clone();
+    unknown["time"] = json!("1767225600.000000003");
+    unknown["app_family"] = json!("future family");
+    unknown["content_state"] = json!("future state");
+    assert_eq!(json, [full, bytes, suppressed, unknown]);
+}
+
+#[tokio::test]
+async fn export_endpoint_etw_csv_and_json_preserve_every_field() {
+    use crate::graphql::endpoint_content::tests::etw_records;
+
+    let schema = TestSchema::new();
+    let records = etw_records();
+    let store = schema.db.endpoint_etw_store().unwrap();
+    for (offset, record) in (0..).zip(&records) {
+        put(&store, TIMESTAMP + offset, record);
+    }
+    // Records outside the requested endpoint or time range must not leak into exports.
+    put(&store, TIMESTAMP - 1, &records[0]);
+    put(&store, TIMESTAMP + 86_400_000_000_000, &records[0]);
+    crate::graphql::endpoint_content::tests::put(&store, "other", TIMESTAMP, &records[0]);
+    let (csv, json) = export(&schema, "endpoint etw").await;
+    let expected_csv: Vec<_> = (0..)
+        .zip(&records)
+        .map(|(offset, record)| {
+            format!(
+                "{}\t{SENSOR}\t{record}",
+                crate::datetime::DateTime::from_timestamp_nanos(TIMESTAMP + offset)
+                    .format_unix_seconds_with_nanos()
+            )
+        })
+        .collect();
+    assert_eq!(csv, expected_csv);
+    let full = json!({
+        "time": TIME, "sensor": SENSOR, "provider": "Microsoft-Windows-DotNETRuntime",
+        "provider_guid": "e13c0d23-ccbc-4e12-931b-d9cc2eee27e4", "event_id": 65535,
+        "version": 255, "level": 4, "opcode": 2, "task": 65535, "keywords": u64::MAX,
+        "process_id": u32::MAX, "thread_id": u32::MAX, "process_start_time": null, "process_image": null,
+        "properties": [ {"name": "Text", "text": "event text", "bytes": null}, {"name": "Binary", "text": null, "bytes": "000fabff"} ],
+        "endpoint": full_header_json(),
+    });
+    let mut empty = full.clone();
+    empty["time"] = json!(NEXT_TIME);
+    empty["event_id"] = json!(0);
+    empty["process_start_time"] = json!("1700000000.000000001");
+    empty["process_image"] = json!("C:\\process.exe");
+    empty["properties"] = json!([]);
+    let mut other_full = full.clone();
+    other_full["time"] = json!("1767225600.000000002");
+    other_full["provider"] = json!("other");
+    let mut other_empty = empty.clone();
+    other_empty["time"] = json!("1767225600.000000003");
+    other_empty["provider"] = json!("other");
+    assert_eq!(json, [full, empty, other_full, other_empty]);
+}
+
+#[tokio::test]
+async fn amsi_and_etw_export_reject_each_unsupported_filter_in_both_formats() {
+    let schema = TestSchema::new();
+    for protocol in ["endpoint amsi", "endpoint etw"] {
+        for export_type in ["csv", "json"] {
+            for (filter, error) in [
+                (
+                    r#"origAddr: { start: "192.0.2.1" }"#,
+                    "Invalid ip/port input",
+                ),
+                (
+                    r#"respAddr: { start: "192.0.2.1" }"#,
+                    "Invalid ip/port input",
+                ),
+                ("origPort: { start: 1 }", "Invalid ip/port input"),
+                ("respPort: { start: 1 }", "Invalid ip/port input"),
+                (
+                    r#"agentName: "agent""#,
+                    "Invalid kind/agent_name/agent_id input",
+                ),
+                (
+                    r#"agentId: "agent""#,
+                    "Invalid kind/agent_name/agent_id input",
+                ),
+                (r#"kind: "kind""#, "Invalid kind/agent_name/agent_id input"),
+            ] {
+                let request = export_query(protocol, filter).replace(
+                    "exportType: \"json\"",
+                    &format!("exportType: \"{export_type}\""),
+                );
+                let response = schema.execute(&request).await;
+                assert_eq!(response.errors.len(), 1, "{request}: {:?}", response.errors);
+                assert_eq!(response.errors[0].message, error, "{request}");
             }
         }
     }

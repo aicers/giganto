@@ -93,3 +93,27 @@ snake_case and `endpoint` (an object or `null`).
 
 These column families change the stored format: earlier releases of the same
 minor cannot open a database containing them.
+
+## Endpoint AMSI and ETW records
+
+Use `endpointAmsiRawEvents` with required `sensor` (the endpoint ID), optional
+storage-key `time`, `appFamily`, `contentSha256` and `contentState` filters.
+Use `endpointEtwRawEvents` with `sensor`, optional `time`, `provider` and
+`eventId`. Filters combine with AND before `first`/`last`/`after`/`before`
+pagination. SHA-256 matching ignores ASCII case; family, state and provider
+matching is exact. Both queries forward to the cluster peer holding the endpoint.
+
+AMSI nodes include the stored text or lowercase hexadecimal bytes and preserve
+unknown family and state strings. ETW nodes include ordered
+`properties { name text bytes }`, with bytes in lowercase hexadecimal and an
+empty list when no properties exist. Absent optional values are `null`.
+
+Export protocols are `endpoint amsi` and `endpoint etw`, with
+`exportType: "csv"` or `"json"`. Only `sensorId` and `time` filters are accepted.
+CSV uses tab-separated storage time, sensor and client record fields; AMSI
+content is represented only by byte lengths. JSON includes every stored field
+in snake_case, AMSI bodies, hexadecimal bytes, explicit `null` values and the
+endpoint header. Process start times use the header event-time string format.
+
+These column families change the stored format: earlier releases of the same
+minor cannot open a database containing them.

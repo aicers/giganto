@@ -3,7 +3,7 @@ use std::net::IpAddr;
 use giganto_client::ingest::{
     Packet,
     host_state::HostState,
-    log::{Auditd, Journald, Log, OpLog, OpLogLevel, SecuLog, WindowsEventLog},
+    log::{Amsi, Auditd, Etw, Journald, Log, OpLog, OpLogLevel, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
         Arp, Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt,
@@ -28,6 +28,16 @@ pub trait EventFilter {
     /// Returns the host snapshot when the record carries host state metadata.
     #[must_use]
     fn host_state(&self) -> Option<&HostState> {
+        None
+    }
+    /// Returns the AMSI record when present.
+    #[must_use]
+    fn amsi(&self) -> Option<&Amsi> {
+        None
+    }
+    /// Returns the ETW record when present.
+    #[must_use]
+    fn etw(&self) -> Option<&Etw> {
         None
     }
     fn data_type(&self) -> String;
@@ -1188,9 +1198,10 @@ impl_sysmon_agent_event_filter!(
 /// Implements `EventFilter` for an endpoint log kind, which carries no
 /// address, port, log level, contents or agent ID.
 macro_rules! impl_endpoint_log_event_filter {
-    ($($ty:ty => $data_type:literal),* $(,)?) => {
+    ($($ty:ty => $data_type:literal $(, $accessor:ident)?);* $(;)?) => {
         $(
             impl EventFilter for $ty {
+                $(fn $accessor(&self) -> Option<&$ty> { Some(self) })?
                 fn data_type(&self) -> String {
                     $data_type.to_string()
                 }
@@ -1218,9 +1229,11 @@ macro_rules! impl_endpoint_log_event_filter {
 }
 
 impl_endpoint_log_event_filter!(
-    WindowsEventLog => "endpoint windows event log",
-    Journald => "endpoint journald",
-    Auditd => "endpoint auditd",
+    WindowsEventLog => "endpoint windows event log";
+    Journald => "endpoint journald";
+    Auditd => "endpoint auditd";
+    Amsi => "endpoint amsi", amsi;
+    Etw => "endpoint etw", etw;
 );
 
 impl EventFilter for HostState {

@@ -5047,6 +5047,24 @@ async fn sensor_ingest_does_not_accept_new_endpoint_kinds() {
             .next()
             .is_none()
     );
+    assert!(
+        harness
+            .db
+            .endpoint_amsi_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .is_none()
+    );
+    assert!(
+        harness
+            .db
+            .endpoint_etw_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .is_none()
+    );
     harness.shutdown(b"done").await;
 }
 

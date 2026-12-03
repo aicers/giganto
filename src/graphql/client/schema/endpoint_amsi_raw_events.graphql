@@ -1,0 +1,70 @@
+query EndpointAmsiRawEvents(
+  $filter: EndpointAmsiFilter!
+  $after: String
+  $before: String
+  $first: Int
+  $last: Int
+) {
+  endpointAmsiRawEvents(
+    filter: $filter
+    after: $after
+    before: $before
+    first: $first
+    last: $last
+  ) {
+    pageInfo {
+      hasPreviousPage
+      hasNextPage
+      startCursor
+      endCursor
+    }
+    edges {
+      cursor
+      node {
+        time
+        appName
+        appFamily
+        contentName
+        session
+        processId
+        processStartTime
+        processImage
+        userSid
+        contentState
+        contentText
+        contentBytes
+        originalSize
+        truncated
+        contentSha256
+        storedSha256
+        suppressedCount
+        providerDropped
+        endpoint {
+          ...EndpointHeaderFields
+        }
+      }
+    }
+  }
+}
+
+fragment EndpointHeaderFields on EndpointHeader {
+  endpointId
+  stream
+  seq
+  eventTime
+  collectedAt
+  clockOffset {
+    offsetMs
+    uncertaintyMs
+    measuredAt
+  }
+  hostname
+  ips
+  defaultRouteIp
+  netStateSource
+  osFamily
+  osVersion
+  collectionMode
+  processKey
+  schema
+}

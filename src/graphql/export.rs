@@ -27,8 +27,8 @@ use giganto_client::{
         endpoint::EndpointHeader,
         host_state::{HostState, HostStateError, HostStateKind, rows_to_json},
         log::{
-            AuditRecord, Auditd, EventData, Journald, Log, LogField, LogValue, OpLog, SecuLog,
-            WindowsEventLog,
+            Amsi, AuditRecord, Auditd, Etw, EventData, Journald, Log, LogField, LogValue, OpLog,
+            SecuLog, WindowsEventLog,
         },
         netflow::{Netflow5, Netflow9},
         network::{
@@ -1333,6 +1333,50 @@ struct WindowsEventLogJsonOutput {
 }
 
 #[derive(Serialize, Debug)]
+struct AmsiJsonOutput {
+    time: String,
+    sensor: String,
+    app_name: String,
+    app_family: String,
+    content_name: Option<String>,
+    session: Option<u64>,
+    process_id: Option<u32>,
+    process_start_time: Option<String>,
+    process_image: Option<String>,
+    user_sid: Option<String>,
+    content_state: String,
+    content_text: Option<String>,
+    content_bytes: Option<String>,
+    original_size: u64,
+    truncated: bool,
+    content_sha256: String,
+    stored_sha256: Option<String>,
+    suppressed_count: Option<u64>,
+    provider_dropped: u64,
+    endpoint: EndpointJsonOutput,
+}
+
+#[derive(Serialize, Debug)]
+struct EtwJsonOutput {
+    time: String,
+    sensor: String,
+    provider: String,
+    provider_guid: String,
+    event_id: u16,
+    version: u8,
+    level: u8,
+    opcode: u8,
+    task: u16,
+    keywords: u64,
+    process_id: u32,
+    thread_id: u32,
+    process_start_time: Option<String>,
+    process_image: Option<String>,
+    properties: Vec<LogFieldJsonOutput>,
+    endpoint: EndpointJsonOutput,
+}
+
+#[derive(Serialize, Debug)]
 struct JournaldJsonOutput {
     time: String,
     sensor: String,
@@ -2535,6 +2579,56 @@ impl JsonOutput<WindowsEventLogJsonOutput> for WindowsEventLog {
     }
 }
 
+impl JsonOutput<AmsiJsonOutput> for Amsi {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<AmsiJsonOutput> {
+        Ok(AmsiJsonOutput {
+            time,
+            sensor,
+            app_name: self.app_name.clone(),
+            app_family: self.app_family.clone(),
+            content_name: self.content_name.clone(),
+            session: self.session,
+            process_id: self.process_id,
+            process_start_time: self.process_start_time.map(format_nanos),
+            process_image: self.process_image.clone(),
+            user_sid: self.user_sid.clone(),
+            content_state: self.content_state.clone(),
+            content_text: self.content_text.clone(),
+            content_bytes: self.content_bytes.as_deref().map(to_hex),
+            original_size: self.original_size,
+            truncated: self.truncated,
+            content_sha256: self.content_sha256.clone(),
+            stored_sha256: self.stored_sha256.clone(),
+            suppressed_count: self.suppressed_count,
+            provider_dropped: self.provider_dropped,
+            endpoint: (&self.endpoint).into(),
+        })
+    }
+}
+
+impl JsonOutput<EtwJsonOutput> for Etw {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<EtwJsonOutput> {
+        Ok(EtwJsonOutput {
+            time,
+            sensor,
+            provider: self.provider.clone(),
+            provider_guid: self.provider_guid.to_string(),
+            event_id: self.event_id,
+            version: self.version,
+            level: self.level,
+            opcode: self.opcode,
+            task: self.task,
+            keywords: self.keywords,
+            process_id: self.process_id,
+            thread_id: self.thread_id,
+            process_start_time: self.process_start_time.map(format_nanos),
+            process_image: self.process_image.clone(),
+            properties: self.properties.iter().map(Into::into).collect(),
+            endpoint: (&self.endpoint).into(),
+        })
+    }
+}
+
 impl JsonOutput<JournaldJsonOutput> for Journald {
     fn convert_json_output(&self, time: String, sensor: String) -> Result<JournaldJsonOutput> {
         Ok(JournaldJsonOutput {
@@ -3047,6 +3141,8 @@ fn export_by_protocol(
         }
         "endpoint journald" => spawn_export!(endpoint_journald_store, process_export),
         "endpoint auditd" => spawn_export!(endpoint_auditd_store, process_export),
+        "endpoint amsi" => spawn_export!(endpoint_amsi_store, process_export),
+        "endpoint etw" => spawn_export!(endpoint_etw_store, process_export),
         "endpoint host state" => spawn_export!(endpoint_host_state_store, process_export),
         none => return Err(anyhow!("{none}: Unknown protocol").into()),
     };

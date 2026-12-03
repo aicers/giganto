@@ -55,6 +55,8 @@ use crate::graphql::{StringNumberI64, StringNumberU32, StringNumberU64};
     endpoint_journald_events::EndpointHeaderFieldsClockOffset,
     endpoint_host_state_raw_events::EndpointHeaderFieldsClockOffset,
     endpoint_auditd_events::EndpointHeaderFieldsClockOffset,
+    crate::graphql::client::derives::endpoint_amsi_raw_events::EndpointHeaderFieldsClockOffset,
+    crate::graphql::client::derives::endpoint_etw_raw_events::EndpointHeaderFieldsClockOffset,
 ]))]
 pub(super) struct EndpointClockOffset {
     /// Clock Offset
@@ -102,6 +104,8 @@ pub(super) struct EndpointClockOffset {
     endpoint_journald_events::EndpointHeaderFields,
     endpoint_host_state_raw_events::EndpointHeaderFields,
     endpoint_auditd_events::EndpointHeaderFields,
+    crate::graphql::client::derives::endpoint_amsi_raw_events::EndpointHeaderFields,
+    crate::graphql::client::derives::endpoint_etw_raw_events::EndpointHeaderFields,
 ]))]
 pub(super) struct EndpointHeader {
     /// Endpoint ID

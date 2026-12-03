@@ -1045,6 +1045,71 @@ type EndpointActiveListState {
 }
 
 """
+A stored endpoint AMSI record.
+"""
+type EndpointAmsiEvent {
+	time: DateTime!
+	appName: String!
+	appFamily: String!
+	contentName: String
+	session: StringNumberU64
+	processId: StringNumberU32
+	processStartTime: DateTime
+	processImage: String
+	userSid: String
+	contentState: String!
+	contentText: String
+	contentBytes: String
+	originalSize: StringNumberU64!
+	truncated: Boolean!
+	contentSha256: String!
+	storedSha256: String
+	suppressedCount: StringNumberU64
+	providerDropped: StringNumberU64!
+	endpoint: EndpointHeader!
+}
+
+type EndpointAmsiEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointAmsiEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointAmsiEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointAmsiEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointAmsiEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Filters stored endpoint AMSI records before pagination.
+"""
+input EndpointAmsiFilter {
+	sensor: String!
+	time: TimeRange
+	appFamily: String
+	contentSha256: String
+	contentState: String
+}
+
+"""
 One record of an auditd event.
 """
 type EndpointAuditRecord {
@@ -1162,6 +1227,66 @@ type EndpointDuplicateKeyEvent {
 	How many replacements were counted.
 	"""
 	replacements: StringNumberU64!
+}
+
+"""
+A stored endpoint ETW record.
+"""
+type EndpointEtwEvent {
+	time: DateTime!
+	provider: String!
+	providerGuid: String!
+	eventId: Int!
+	version: Int!
+	level: Int!
+	opcode: Int!
+	task: Int!
+	keywords: StringNumberU64!
+	processId: StringNumberU32!
+	threadId: StringNumberU32!
+	processStartTime: DateTime
+	processImage: String
+	properties: [EndpointLogField!]!
+	endpoint: EndpointHeader!
+}
+
+type EndpointEtwEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointEtwEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointEtwEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointEtwEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointEtwEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Filters stored endpoint ETW records before pagination.
+"""
+input EndpointEtwFilter {
+	sensor: String!
+	time: TimeRange
+	provider: String
+	eventId: Int
 }
 
 """
@@ -4062,6 +4187,14 @@ type Query {
 	Returns the auditd events an endpoint sent.
 	"""
 	endpointAuditdEvents(filter: EndpointLogFilter!, after: String, before: String, first: Int, last: Int): EndpointAuditdEventConnection!
+	"""
+	Returns the AMSI records stored for an endpoint.
+	"""
+	endpointAmsiRawEvents(filter: EndpointAmsiFilter!, after: String, before: String, first: Int, last: Int): EndpointAmsiEventConnection!
+	"""
+	Returns the ETW records stored for an endpoint.
+	"""
+	endpointEtwRawEvents(filter: EndpointEtwFilter!, after: String, before: String, first: Int, last: Int): EndpointEtwEventConnection!
 	"""
 	Returns the host state snapshots an endpoint sent.
 	"""
