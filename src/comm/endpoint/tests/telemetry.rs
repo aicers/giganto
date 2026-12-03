@@ -1308,3 +1308,69 @@ async fn malformed_host_state_is_a_loss_and_the_next_record_is_stored() {
     );
     running.stop().await;
 }
+
+#[tokio::test]
+async fn depth_kinds_and_large_amsi_are_stored_and_bad_hash_is_a_loss_over_a_pipe() {
+    use crate::comm::endpoint::receiver::tests::{
+        amsi_body, depth_records, header, host_state_record, invalid_amsi_body,
+    };
+    let node = Piped::new(DEFAULT_LEASE_LENGTH).await;
+    let (mut telemetry, task) = node.connect(KEY_A).await;
+    telemetry.open_stream(STREAM).await;
+    let records = depth_records(ENDPOINT_ID, STREAM);
+    telemetry.send_batch(STREAM, records.clone()).await;
+    assert_eq!(telemetry.next().await, ack(STREAM, 5));
+    for (bytes, family) in records.iter().zip([
+        "sysmon service state change",
+        "sysmon config change",
+        "sysmon error",
+        "endpoint amsi",
+        "endpoint etw",
+    ]) {
+        assert_eq!(
+            node.db.entries_for_test(family).unwrap(),
+            vec![(
+                record_key(&ENDPOINT_ID.to_string(), BASE),
+                stored_value(bytes)
+            )],
+            "{family}"
+        );
+    }
+    let bad = host_state_record(
+        header(ENDPOINT_ID, STREAM, 6, BASE + 1),
+        1001,
+        invalid_amsi_body(),
+    );
+    let content: Vec<_> = (0..131_072)
+        .map(|i| u8::try_from(i % 256).unwrap())
+        .collect();
+    let next = host_state_record(
+        header(ENDPOINT_ID, STREAM, 7, BASE + 2),
+        1001,
+        amsi_body(Some(content.clone())),
+    );
+    telemetry.send_batch(STREAM, vec![bad, next.clone()]).await;
+    assert_eq!(telemetry.next().await, ack(STREAM, 7));
+    let rows = node.db.entries_for_test("endpoint amsi").unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[1],
+        (
+            record_key(&ENDPOINT_ID.to_string(), BASE + 2),
+            stored_value(&next)
+        )
+    );
+    let stored: giganto_client::ingest::log::Amsi = bincode::deserialize(&rows[1].1).unwrap();
+    assert_eq!(stored.content_bytes, Some(content));
+    let losses = node.db.entries_for_test(ENDPOINT_LOSSES_CF).unwrap();
+    assert_eq!(losses.len(), 1);
+    let mut prefix =
+        crate::storage::endpoint::endpoint_stream_key(ENTRY_ID, ENDPOINT_ID, STREAM).to_vec();
+    prefix.extend_from_slice(&6_u64.to_be_bytes());
+    prefix.extend_from_slice(&6_u64.to_be_bytes());
+    prefix.push(crate::storage::endpoint::LossReason::ConversionFailure.code());
+    assert!(losses[0].0.starts_with(&prefix));
+    node.token.cancel();
+    drop(telemetry);
+    task.await.unwrap();
+}

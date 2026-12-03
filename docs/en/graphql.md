@@ -76,6 +76,10 @@ Earlier releases of the same minor cannot open a database containing it.
 
 ## Sysmon service, configuration and error events
 
+The endpoint entry accepts senta-protocol kinds 4, 16 and 255 at schema version
+1 and stores their endpoint headers with the records. Missing body fields
+become empty strings. Endpoint customer data deletion also removes these records.
+
 Use `sysmonServiceStateChangeEvents`, `sysmonConfigChangeEvents` and
 `sysmonErrorEvents` with `SysmonEventFilter` to filter by endpoint ID (`sensor`),
 storage-key time and `agentId`, with forward or backward connection paging.
@@ -95,6 +99,12 @@ These column families change the stored format: earlier releases of the same
 minor cannot open a database containing them.
 
 ## Endpoint AMSI and ETW records
+
+The endpoint entry accepts senta-protocol kinds 1001 (AMSI) and 1002 (ETW) at
+schema version 1. It preserves decoded content, optional fields and ETW property
+order without enforcing sender content rules. Bodies rejected by the decoder
+become conversion-failure losses; subsequent valid records can still be stored.
+Endpoint customer data deletion also removes these records.
 
 Use `endpointAmsiRawEvents` with required `sensor` (the endpoint ID), optional
 storage-key `time`, `appFamily`, `contentSha256` and `contentState` filters.

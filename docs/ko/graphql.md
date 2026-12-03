@@ -73,6 +73,10 @@ TSV에서는 클라이언트의 날짜와 시각 형식으로 표시합니다.
 
 ## Sysmon 서비스, 구성 변경 및 오류 이벤트
 
+엔드포인트 진입점은 senta-protocol kind 4, 16, 255의 스키마 버전 1을 수락하고
+엔드포인트 헤더를 레코드와 함께 저장합니다. 없는 본문 필드는 빈 문자열이
+됩니다. 엔드포인트 고객 데이터 삭제 시 이 레코드도 삭제합니다.
+
 `sysmonServiceStateChangeEvents`, `sysmonConfigChangeEvents`,
 `sysmonErrorEvents`에 `SysmonEventFilter`를 전달하여 엔드포인트 ID(`sensor`),
 저장 키 시각, `agentId`로 필터링하고 앞뒤 페이지를 조회합니다.
@@ -91,6 +95,12 @@ snake_case 본문 필드와 객체 또는 `null`인 `endpoint`가 포함됩니�
 이들이 포함된 데이터베이스를 열 수 없습니다.
 
 ## 엔드포인트 AMSI 및 ETW 레코드
+
+엔드포인트 진입점은 senta-protocol kind 1001(AMSI), 1002(ETW)의 스키마 버전
+1을 수락합니다. 송신 측 콘텐츠 규칙을 검사하지 않고 디코딩한 콘텐츠, 선택
+필드와 ETW 속성 순서를 보존합니다. 디코더가 거부한 본문은 변환 실패 손실로
+기록하며 이후 유효한 레코드는 계속 저장할 수 있습니다. 엔드포인트 고객
+데이터 삭제 시 이 레코드도 삭제합니다.
 
 `endpointAmsiRawEvents`는 필수 `sensor`(엔드포인트 ID)와 선택적인 저장 키
 `time`, `appFamily`, `contentSha256`, `contentState` 필터를 받습니다.

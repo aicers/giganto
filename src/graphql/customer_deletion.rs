@@ -1755,11 +1755,11 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::{
-        CustomerDataDeletionRequestStatus, DeletionOutcome, PIGLET_COLUMN_FAMILIES,
-        REPRODUCE_COLUMN_FAMILIES, WorkerOutcome, cleanup_runtime_for_targets,
-        delete_customer_data_from_db, delete_customer_data_with, refuse_registration,
-        restore_previous_job, start_customer_deletion_worker, supervise_worker,
-        validate_deletion_targets, validate_service_fqdn_list,
+        CustomerDataDeletionRequestStatus, DeletionOutcome, ENDPOINT_RECORD_COLUMN_FAMILIES,
+        PIGLET_COLUMN_FAMILIES, REPRODUCE_COLUMN_FAMILIES, WorkerOutcome,
+        cleanup_runtime_for_targets, delete_customer_data_from_db, delete_customer_data_with,
+        refuse_registration, restore_previous_job, start_customer_deletion_worker,
+        supervise_worker, validate_deletion_targets, validate_service_fqdn_list,
     };
     #[cfg(feature = "cluster")]
     use super::{
@@ -4864,11 +4864,13 @@ mod tests {
         let key = put_endpoint_record(&schema.db, EP1);
         let other = put_endpoint_record(&schema.db, EP2);
 
-        for record_key in [&key, &other] {
-            schema
-                .db
-                .put_cf_for_test("endpoint host state", record_key, b"host state")
-                .unwrap();
+        for family in ENDPOINT_RECORD_COLUMN_FAMILIES {
+            for record_key in [&key, &other] {
+                schema
+                    .db
+                    .put_cf_for_test(family, record_key, b"endpoint record")
+                    .unwrap();
+            }
         }
         let response = as_review(
             &schema,
@@ -4898,20 +4900,18 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert_eq!(
-            schema
-                .db
-                .get_cf_for_test("endpoint host state", &key)
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            schema
-                .db
-                .get_cf_for_test("endpoint host state", &other)
-                .unwrap(),
-            Some(b"host state".to_vec())
-        );
+        for family in ENDPOINT_RECORD_COLUMN_FAMILIES {
+            assert_eq!(
+                schema.db.get_cf_for_test(family, &key).unwrap(),
+                None,
+                "{family}"
+            );
+            assert_eq!(
+                schema.db.get_cf_for_test(family, &other).unwrap(),
+                Some(b"endpoint record".to_vec()),
+                "{family}"
+            );
+        }
         let sensors = schema.db.sensors_store().unwrap().sensor_list();
         assert!(!sensors.contains(&ep));
         assert!(sensors.contains(&EP2.to_string()));
