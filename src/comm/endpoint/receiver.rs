@@ -31,6 +31,8 @@ use crate::storage::{
     endpoint::{EndpointBatch, EndpointChange, EndpointRecordRow, LossReason, StoredStream},
 };
 
+const HOST_STATE_CF: &str = "endpoint host state";
+
 /// The telemetry streams of the generation's entry: the `ReceiverStream`
 /// lock.
 ///
@@ -74,6 +76,8 @@ pub(super) enum Handled {
         /// The received time of the write that handled the message, when
         /// that write stored at least one record.
         stored_at: Option<Timestamp>,
+        /// Publishable records from every successful write of this call.
+        notifications: Vec<EndpointRecordRow>,
     },
 }
 
@@ -153,6 +157,7 @@ impl EndpointFlows {
         EndpointStore {
             database: self.database.clone(),
             stored_at: Cell::new(None),
+            notifications: Cell::new(Vec::new()),
             #[cfg(test)]
             controls: std::sync::Arc::clone(&self.controls),
         }
@@ -190,6 +195,7 @@ impl EndpointFlows {
             return Handled::Done {
                 output: ReceiverOutput::Disconnect,
                 stored_at: None,
+                notifications: Vec::new(),
             };
         }
         let Some(stream) = guard.stream.as_mut() else {
@@ -198,9 +204,11 @@ impl EndpointFlows {
             return Handled::Done {
                 output: ReceiverOutput::Disconnect,
                 stored_at: None,
+                notifications: Vec::new(),
             };
         };
         stream.store().stored_at.set(None);
+        stream.store().notifications.set(Vec::new());
         let now = Timestamp::now();
         let output = match delivered {
             Delivered::Message(message) => stream.receive(connection, message, now),
@@ -209,6 +217,7 @@ impl EndpointFlows {
         Handled::Done {
             output,
             stored_at: stream.store().stored_at.take(),
+            notifications: stream.store().notifications.take(),
         }
     }
 
@@ -304,6 +313,8 @@ pub(crate) struct EndpointStore {
     /// The received time of the last write that stored a record, taken by
     /// [`EndpointFlows::handle`].
     stored_at: Cell<Option<Timestamp>>,
+    /// Collected after each successful synced write, drained after receive.
+    notifications: Cell<Vec<EndpointRecordRow>>,
     #[cfg(test)]
     controls: std::sync::Arc<tests::Controls>,
 }
@@ -408,9 +419,14 @@ impl EndpointStore {
             batch.changes.push(change);
         }
         let stored = self.database.write_endpoint_batch(batch)?;
-        if stored > 0 {
+        if !stored.is_empty() {
             self.stored_at.set(Some(received));
         }
+        self.notifications.get_mut().extend(
+            stored
+                .into_iter()
+                .filter(|row| row.column_family == HOST_STATE_CF),
+        );
         Ok(())
     }
 }

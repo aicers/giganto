@@ -17,6 +17,7 @@ use base64::{Engine, engine::general_purpose::STANDARD as base64_engine};
 use giganto_client::{
     connection::{client_handshake, server_handshake},
     ingest::{
+        host_state::HostState,
         log::Log,
         netflow::{Netflow5, Netflow9},
         network::{
@@ -67,7 +68,7 @@ use crate::{
     },
     datetime::DateTime,
     server::{Certs, config_client, config_server},
-    storage::{Database, DbOptions, RawEventStore},
+    storage::{Database, DbOptions, RawEventStore, StorageKey},
     tls_reload::{TlsMaterial, TlsWatch},
 };
 
@@ -1770,7 +1771,37 @@ mod fixtures {
         build_expected_response::<Netflow9>(&ser_body, timestamp, sensor)
     }
 
+    pub(super) fn insert_host_state_stream(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
+        let record = crate::graphql::endpoint_host_state::tests::records()
+            .into_iter()
+            .next()
+            .unwrap();
+        let bytes = bincode::serialize(&record).unwrap();
+        let key = StorageKey::builder()
+            .start_key(sensor)
+            .end_key(timestamp)
+            .build();
+        db.endpoint_host_state_store()
+            .unwrap()
+            .append(&key.key(), &bytes)
+            .unwrap();
+        bytes
+    }
+
+    pub(super) fn build_host_state_range_expected(
+        db: &Database,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        let bytes = insert_host_state_stream(db, sensor, timestamp);
+        build_expected_response::<HostState>(&bytes, timestamp, sensor)
+    }
+
     pub(super) const NETWORK_RANGE_SPECS: &[RangeCaseSpec] = &[
+        RangeCaseSpec {
+            kind: "endpoint_host_state",
+            build_expected: build_host_state_range_expected,
+        },
         RangeCaseSpec {
             kind: "conn",
             build_expected: build_conn_range_expected,
@@ -2035,6 +2066,12 @@ mod fixtures {
             insert: insert_dhcp_stream,
             build_expected: build_expected_response::<Dhcp>,
             validate_payload: Some(validate_csv_payload_with_sensor::<Dhcp>),
+        },
+        RawEventCase {
+            kind: "endpoint_host_state",
+            insert: insert_host_state_stream,
+            build_expected: build_expected_response::<HostState>,
+            validate_payload: None,
         },
         RawEventCase {
             kind: "arp",
@@ -11001,7 +11038,7 @@ async fn handshake_refuses_a_client_of_an_earlier_release() {
 mod multi_source;
 
 #[tokio::test]
-async fn host_state_stream_is_refused_without_subscribing_or_sending_records() {
+async fn host_state_time_series_stream_is_refused_without_subscribing_or_sending_records() {
     init_crypto();
 
     let temp_dir = tempfile::tempdir().expect("create publish temp dir");
@@ -11034,12 +11071,15 @@ async fn host_state_stream_is_refused_without_subscribing_or_sending_records() {
     let result = process_stream(
         db,
         server_conn.clone(),
-        Some("endpoint".to_string()),
+        None,
         None,
         RequestStreamRecord::EndpointHostState,
-        RequestSemiSupervisedStream {
+        RequestTimeSeriesGeneratorStream {
             start: 0,
-            sensor: Some(vec!["endpoint".to_string()]),
+            sensor: Some("endpoint".to_string()),
+            id: "host-state".to_string(),
+            src_ip: None,
+            dst_ip: None,
         },
         channels.clone(),
         CancellationToken::new(),
@@ -11054,4 +11094,121 @@ async fn host_state_stream_is_refused_without_subscribing_or_sending_records() {
     endpoint.close(0_u32.into(), b"done");
     client_endpoint.wait_idle().await;
     endpoint.wait_idle().await;
+}
+
+#[tokio::test]
+async fn host_state_semi_supervised_stream_delivers_endpoint_entry_records_after_tsg_refusal() {
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let mut client = TestClient::new(harness.server_addr, NODE1.server_name()).await;
+            let endpoint_id = uuid::Uuid::from_u128(1);
+            let sensor = endpoint_id.to_string();
+            insert_host_state_stream(&harness.db, &sensor, 1);
+            send_stream_request(
+                &mut client.send,
+                StreamRequestPayload::TimeSeriesGenerator {
+                    record_type: RequestStreamRecord::EndpointHostState,
+                    request: RequestTimeSeriesGeneratorStream {
+                        start: 0,
+                        id: "refused-host-state".to_string(),
+                        src_ip: None,
+                        dst_ip: None,
+                        sensor: Some(sensor.clone()),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            send_stream_request(
+                &mut client.send,
+                StreamRequestPayload::SemiSupervised {
+                    record_type: RequestStreamRecord::EndpointHostState,
+                    request: RequestSemiSupervisedStream {
+                        start: 0,
+                        sensor: Some(vec![sensor.clone()]),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            let mut stream =
+                tokio::time::timeout(StdDuration::from_secs(10), client.conn.accept_uni())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(
+                receive_semi_supervised_stream_start_message(&mut stream)
+                    .await
+                    .unwrap(),
+                RequestStreamRecord::EndpointHostState
+            );
+            let timestamp = 1_700_000_000_000_000_000;
+            let bytes = crate::comm::endpoint::tests::deliver_host_state(
+                &harness.db,
+                harness.stream_direct_channels.clone(),
+                endpoint_id,
+                timestamp,
+            )
+            .await;
+            let frame = tokio::time::timeout(
+                StdDuration::from_secs(10),
+                receive_semi_supervised_data(&mut stream),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                decode_semi_supervised_frame(&frame),
+                (timestamp, sensor, bytes)
+            );
+            assert_eq!(harness.stream_direct_channels.read().await.len(), 1);
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn closed_endpoint_subscriber_cleanup_preserves_a_replacement_sender() {
+    let channels = new_stream_direct_channels();
+    let key = StreamChannelKey::SemiSupervised {
+        publisher_sensor: "hog".to_string(),
+        target_sensor: "endpoint".to_string(),
+        record_type: RequestStreamRecord::EndpointHostState,
+    };
+    let (failed_sender, failed_receiver) = mpsc::unbounded_channel();
+    drop(failed_receiver);
+    channels
+        .write()
+        .await
+        .insert(key.clone(), failed_sender.clone());
+    assert!(failed_sender.send(Vec::new()).is_err());
+    // A registration takes the key between detecting a closed channel and
+    // acquiring the write guard for cleanup.
+    let (replacement, mut receiver) = mpsc::unbounded_channel();
+    channels
+        .write()
+        .await
+        .insert(key.clone(), replacement.clone());
+    super::remove_owned_channel_keys(&channels, std::slice::from_ref(&key), &failed_sender).await;
+    assert!(
+        channels
+            .read()
+            .await
+            .get(&key)
+            .unwrap()
+            .same_channel(&replacement)
+    );
+    super::notify_endpoint_stream(
+        &channels,
+        vec![crate::storage::endpoint::EndpointRecordRow {
+            column_family: "endpoint host state",
+            sensor: "endpoint".to_string(),
+            timestamp: 1,
+            value: vec![1, 2, 3],
+        }],
+    )
+    .await;
+    let frame = receiver.try_recv().unwrap();
+    assert!(frame.starts_with(&1_i64.to_le_bytes()));
+    assert!(frame.ends_with(&[1, 2, 3]));
 }

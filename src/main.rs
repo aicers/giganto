@@ -1062,6 +1062,7 @@ async fn run_generation(
                             runtime_ingest_sensors.clone(),
                             notify_sensor_change.clone(),
                         ),
+                        stream_direct_channels.clone(),
                     );
                     let handle = top_level_tracker
                         .spawn_observed("endpoint", move |token| async move {

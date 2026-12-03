@@ -201,7 +201,8 @@ pub(crate) struct EndpointRecordRow {
     pub(crate) column_family: &'static str,
     /// The endpoint id, lowercase hyphenated.
     pub(crate) sensor: String,
-    /// The record's event time, in nanoseconds since the Unix epoch.
+    /// The record's event time before storage, or its actual key time in a
+    /// successful write's result, in nanoseconds since the Unix epoch.
     pub(crate) timestamp: i64,
     /// The bincode 1 serialization of the record's struct.
     pub(crate) value: Vec<u8>,
@@ -584,8 +585,8 @@ impl Database {
         }
     }
 
-    /// Writes `batch` as one synced write, and returns how many records it
-    /// stored.
+    /// Writes `batch` as one synced write, returning its records in write
+    /// order with their actual stored-key timestamps.
     ///
     /// Each record takes the first key, from its own time on, that neither
     /// the store nor an earlier record of the batch holds; a byte-identical
@@ -608,7 +609,7 @@ impl Database {
     pub(crate) fn write_endpoint_batch(
         &self,
         batch: EndpointBatch,
-    ) -> Result<usize, EndpointWriteError> {
+    ) -> Result<Vec<EndpointRecordRow>, EndpointWriteError> {
         let EndpointBatch {
             entry_id,
             received_ns,
@@ -641,7 +642,7 @@ impl Database {
         let mut write = WriteBatch::default();
         let mut taken: HashSet<(&'static str, Vec<u8>)> = HashSet::new();
         let mut sensors: Vec<String> = Vec::new();
-        let mut stored = 0_usize;
+        let mut stored = Vec::new();
         for change in changes {
             match change {
                 EndpointChange::SetStream {
@@ -676,15 +677,16 @@ impl Database {
                     endpoint_loss_key(entry_id, endpoint_id, stream, from, to, reason, received_ns),
                     detail.as_bytes(),
                 ),
-                EndpointChange::Record(row) => {
+                EndpointChange::Record(mut row) => {
                     let cf = self.get_cf_handle(row.column_family)?;
-                    let key = self.free_record_key(cf, &row, &taken)?;
+                    let (key, timestamp) = self.free_record_key(cf, &row, &taken)?;
+                    row.timestamp = timestamp;
                     write.put_cf(cf, &key, &row.value);
                     taken.insert((row.column_family, key));
                     if !sensors.contains(&row.sensor) {
-                        sensors.push(row.sensor);
+                        sensors.push(row.sensor.clone());
                     }
-                    stored += 1;
+                    stored.push(row);
                 }
             }
         }
@@ -717,7 +719,7 @@ impl Database {
         cf: &ColumnFamily,
         row: &EndpointRecordRow,
         taken: &HashSet<(&'static str, Vec<u8>)>,
-    ) -> Result<Vec<u8>, EndpointWriteError> {
+    ) -> Result<(Vec<u8>, i64), EndpointWriteError> {
         for offset in 0..self.append_unique_max_probes {
             let Some(timestamp) = row.timestamp.checked_add(offset) else {
                 return Err(EndpointWriteError::Overflow {
@@ -735,7 +737,7 @@ impl Database {
                 .get_pinned_cf(cf, &key)
                 .with_context(|| format!("cannot read {}", row.column_family))?;
             if stored.is_none() {
-                return Ok(key);
+                return Ok((key, timestamp));
             }
         }
         Err(EndpointWriteError::ProbeLimit {

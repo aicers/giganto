@@ -71,6 +71,27 @@ columns without row contents. JSON uses snake_case envelope fields, lowercase
 states, explicit `null` values and an endpoint header object. Its `rows` is an
 array of JSON objects, retaining field order and repeated names.
 
+The `statistics` query accepts `protocols: ["endpoint_host_state"]` and
+includes `HostState` counts when no protocol filter is given. It reports only
+counts present in statistics records; endpoints currently send no statistics,
+and the query does not derive counts from stored host-state snapshots.
+
+Publish consumers can subscribe to `RequestStreamRecord::EndpointHostState`
+with a semi-supervised stream, targeting an endpoint ID or the all-sensors
+value. The stream sends a start message and then newly stored records, with
+no replay. Notifications contain the stored-key timestamp, endpoint ID and
+stored `HostState` bytes, and are queued before the endpoint's acknowledgement.
+Colliding timestamps advance by 1 ns without changing the payload's event
+time. Time series generator subscriptions for this record type are refused.
+
+Publish range and re-read requests use kind `endpoint_host_state` and endpoint
+IDs as sensors, including forwarding to cluster peers. `ReqRange` reads
+`[start, end)` in stored-key order up to `count`; `RawData` re-reads exact
+stored-key times. `MultiSourceRange` and `RawDataWithStatus` also return each
+source's status. Responses use the client's `HostState` CSV line followed by
+a JSON column containing all rows. The endpoint entry sends real-time
+notifications only for host state.
+
 The new column family changes the stored format and requires a minor release.
 Earlier releases of the same minor cannot open a database containing it.
 

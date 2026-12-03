@@ -25,6 +25,7 @@ use giganto_client::{
     RawEventKind,
     frame::{self, send_raw},
     ingest::{
+        host_state::HostState,
         log::Log,
         netflow::{Netflow5, Netflow9},
         network::{
@@ -253,6 +254,9 @@ fn open_kind_store<'db>(db: &'db Database, kind: &str) -> Result<KindStore<'db>,
         RawEventKind::Nfs => open::<Nfs>(db.nfs_store(), "nfs", Event),
         RawEventKind::Bootp => open::<Bootp>(db.bootp_store(), "bootp", Event),
         RawEventKind::Dhcp => open::<Dhcp>(db.dhcp_store(), "dhcp", Event),
+        RawEventKind::HostState => {
+            open::<HostState>(db.endpoint_host_state_store(), "endpoint host state", Event)
+        }
         RawEventKind::Arp => open::<Arp>(db.arp_store(), "arp", Event),
         RawEventKind::Radius => open::<Radius>(db.radius_store(), "radius", Event),
         RawEventKind::Icmp => open::<Icmp>(db.icmp_store(), "icmp", Event),
@@ -1282,7 +1286,7 @@ mod tests {
     }
 
     #[test]
-    fn host_state_range_reads_are_not_served() {
+    fn host_state_range_reads_are_served() {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::storage::Database::open(dir.path(), &crate::storage::DbOptions::default())
             .unwrap();
@@ -1292,9 +1296,6 @@ mod tests {
             kind.parse::<giganto_client::RawEventKind>().unwrap(),
             giganto_client::RawEventKind::HostState
         );
-        let error = super::open_kind_store(&db, kind)
-            .err()
-            .expect("host state is not served");
-        assert_eq!(error, format!("kind {kind} is not served by range reads"));
+        assert!(super::open_kind_store(&db, kind).is_ok());
     }
 }

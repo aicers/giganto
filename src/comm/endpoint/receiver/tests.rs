@@ -428,7 +428,9 @@ impl Node {
             connection,
             Delivered::Message(message),
         ) {
-            Handled::Done { output, stored_at } => (output, stored_at),
+            Handled::Done {
+                output, stored_at, ..
+            } => (output, stored_at),
             Handled::Stopped => panic!("an open connection is not stopped"),
         }
     }
@@ -1464,7 +1466,9 @@ fn an_oversize_batch_is_answered_too_large() {
         Delivered::BatchTooLarge(STREAM),
     );
     match handled {
-        Handled::Done { output, stored_at } => {
+        Handled::Done {
+            output, stored_at, ..
+        } => {
             assert_eq!(output, reply(vec![error(STREAM, TelemetryError::TooLarge)]));
             assert_eq!(stored_at, None);
         }
@@ -2074,4 +2078,45 @@ fn a_128_kib_amsi_content_is_stored_whole() {
     let stored: giganto_client::ingest::log::Amsi = bincode::deserialize(&rows[0].1).unwrap();
     assert_eq!(stored.content_bytes, Some(content));
     assert_eq!(node.losses(), Vec::new());
+}
+
+#[test]
+fn notifications_accumulate_successful_writes_and_exclude_a_failed_change_set() {
+    use senta_protocol::telemetry::{ReceiverRecord, ReceiverStore};
+
+    let node = Node::open(tempfile::tempdir().unwrap(), Some(1));
+    let mut store = node.flows.store();
+    let change = |seq, time| {
+        ReceiverChange::AppendRecord(ReceiverRecord {
+            endpoint_id: ENDPOINT,
+            stream: STREAM,
+            seq,
+            bytes: host_state_record(
+                header(ENDPOINT, STREAM, seq, time),
+                1300,
+                host_state_body(1),
+            ),
+        })
+    };
+    store.write(ENTRY, vec![change(1, BASE)]).unwrap();
+    store.write(ENTRY, vec![change(2, BASE + 1)]).unwrap();
+    store.write(ENTRY, Vec::new()).unwrap();
+    // The first record of this batch finds a key, but the second exhausts
+    // the probe limit. Neither is committed or collected.
+    assert!(
+        store
+            .write(ENTRY, vec![change(3, BASE + 2), change(4, BASE)])
+            .is_err()
+    );
+    let notifications = store.notifications.take();
+    assert_eq!(notifications.len(), 2);
+    let rows = node.db.entries_for_test("endpoint host state").unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, notification) in rows.iter().zip(notifications) {
+        assert_eq!(
+            row.0,
+            record_key(&notification.sensor, notification.timestamp)
+        );
+        assert_eq!(*row.1, notification.value);
+    }
 }
