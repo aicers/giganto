@@ -823,3 +823,21 @@ pub struct SysmonErrorEvents;
     response_derives = "Clone, Default, PartialEq"
 )]
 pub struct SearchSysmonErrorEvents;
+
+/// A cluster query for endpoint AMSI records.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/endpoint_amsi_raw_events.graphql",
+    response_derives = "Clone, PartialEq"
+)]
+pub struct EndpointAmsiRawEvents;
+
+/// A cluster query for endpoint ETW records.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/endpoint_etw_raw_events.graphql",
+    response_derives = "Clone, PartialEq"
+)]
+pub struct EndpointEtwRawEvents;

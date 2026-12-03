@@ -2,6 +2,7 @@ pub(crate) mod caller;
 #[cfg(feature = "cluster")]
 mod client;
 pub(crate) mod customer_deletion;
+pub(crate) mod endpoint_content;
 pub(crate) mod endpoint_header;
 pub(crate) mod endpoint_host_state;
 mod endpoint_list;
@@ -95,6 +96,7 @@ pub struct Query(
     netflow::NetflowQuery,
     customer_deletion::CustomerDeletionQuery,
     endpoint_log::EndpointLogQuery,
+    endpoint_content::EndpointContentQuery,
     endpoint_host_state::EndpointHostStateQuery,
     endpoint_list::EndpointListQuery,
     endpoint_status::EndpointStatusQuery,

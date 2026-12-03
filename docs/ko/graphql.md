@@ -89,3 +89,28 @@ snake_case 본문 필드와 객체 또는 `null`인 `endpoint`가 포함됩니�
 
 이 컬럼 패밀리들은 저장 형식을 변경하므로 같은 마이너 버전의 이전 릴리스는
 이들이 포함된 데이터베이스를 열 수 없습니다.
+
+## 엔드포인트 AMSI 및 ETW 레코드
+
+`endpointAmsiRawEvents`는 필수 `sensor`(엔드포인트 ID)와 선택적인 저장 키
+`time`, `appFamily`, `contentSha256`, `contentState` 필터를 받습니다.
+`endpointEtwRawEvents`는 `sensor`와 선택적인 `time`, `provider`, `eventId`를
+받습니다. 필터는 AND로 결합되며 `first`/`last`/`after`/`before` 페이지 처리 전에
+적용됩니다. SHA-256 비교는 ASCII 대소문자를 구분하지 않으며, 애플리케이션
+계열·상태·공급자는 정확히 일치해야 합니다. 두 쿼리 모두 엔드포인트를 보유한
+클러스터 피어로 전달됩니다.
+
+AMSI 노드는 저장된 텍스트 또는 소문자 16진수 바이트를 포함하며 알 수 없는
+계열과 상태 문자열도 보존합니다. ETW 노드는 저장 순서의
+`properties { name text bytes }`를 반환합니다. 바이트는 소문자 16진수이며,
+속성이 없으면 빈 목록을 반환합니다. 없는 선택 값은 `null`입니다.
+
+내보내기 프로토콜은 `endpoint amsi`와 `endpoint etw`이며
+`exportType: "csv"` 또는 `"json"`을 사용합니다. 필터는 `sensorId`와 `time`만
+허용합니다. CSV는 저장 시각, 센서, 클라이언트 레코드 필드를 탭으로 구분하며,
+AMSI 본문은 바이트 길이만 포함합니다. JSON은 모든 저장 필드의 snake_case 키,
+AMSI 본문, 16진수 바이트, 명시적인 `null`, 엔드포인트 헤더를 포함합니다.
+프로세스 시작 시각은 헤더의 이벤트 시각과 같은 문자열 형식입니다.
+
+이 컬럼 패밀리는 저장 형식을 변경하므로 같은 마이너 버전의 이전 릴리스에서는
+이를 포함하는 데이터베이스를 열 수 없습니다.

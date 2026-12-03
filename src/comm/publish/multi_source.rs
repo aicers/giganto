@@ -1260,6 +1260,28 @@ mod tests {
         assert!(decode_event_header(&event, KindLayout::TimeSeries).is_err());
     }
     #[test]
+    fn amsi_and_etw_range_reads_are_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::storage::Database::open(dir.path(), &crate::storage::DbOptions::default())
+            .unwrap();
+        assert!(db.endpoint_amsi_store().is_ok());
+        assert!(db.endpoint_etw_store().is_ok());
+        for (kind, expected) in [
+            ("endpoint_amsi", giganto_client::RawEventKind::Amsi),
+            ("endpoint_etw", giganto_client::RawEventKind::Etw),
+        ] {
+            assert_eq!(
+                kind.parse::<giganto_client::RawEventKind>().unwrap(),
+                expected
+            );
+            let error = super::open_kind_store(&db, kind)
+                .err()
+                .expect("AMSI and ETW are not served");
+            assert_eq!(error, format!("kind {kind} is not served by range reads"));
+        }
+    }
+
+    #[test]
     fn host_state_range_reads_are_not_served() {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::storage::Database::open(dir.path(), &crate::storage::DbOptions::default())

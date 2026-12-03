@@ -23,7 +23,7 @@ pub use giganto_client::ingest::network::{Conn, Http, Ntlm, Smtp, Ssh, Tls};
 use giganto_client::ingest::{
     Packet,
     host_state::HostState,
-    log::{Auditd, Journald, Log, OpLog, SecuLog, WindowsEventLog},
+    log::{Amsi, Auditd, Etw, Journald, Log, OpLog, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
         Arp, Bootp, DceRpc, Dhcp, Dns, Ftp, Icmp, Kerberos, Ldap,
@@ -61,7 +61,7 @@ use crate::{
     graphql::{RawEventFilter, TIMESTAMP_SIZE},
 };
 
-pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 55] = [
+pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 57] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -117,6 +117,8 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 55] = [
     "endpoint auditd",
     "arp",
     "endpoint host state",
+    "endpoint amsi",
+    "endpoint etw",
 ];
 /// The column family naming every sensor whose events are stored, with the
 /// time it was last active; retention walks these names.
@@ -1106,6 +1108,34 @@ impl Database {
     /// Returns the store for endpoint auditd records.
     pub fn endpoint_auditd_store(&self) -> Result<RawEventStore<'_, Auditd>> {
         let cf = self.get_cf_handle("endpoint auditd")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for endpoint Amsi records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint Amsi column family is unavailable.
+    pub(crate) fn endpoint_amsi_store(&self) -> Result<RawEventStore<'_, Amsi>> {
+        let cf = self.get_cf_handle("endpoint amsi")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for endpoint Etw records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint Etw column family is unavailable.
+    pub(crate) fn endpoint_etw_store(&self) -> Result<RawEventStore<'_, Etw>> {
+        let cf = self.get_cf_handle("endpoint etw")?;
         Ok(RawEventStore::new(
             &self.db,
             cf,
@@ -5354,6 +5384,102 @@ mod tests {
         assert_eq!(records[1].0.as_ref(), conn_key("sensor", 101));
         assert!(records.iter().all(|(_, value)| value.as_ref() == bytes));
     }
+    #[test]
+    fn amsi_roundtrip_reopen_and_retention() {
+        use crate::graphql::endpoint_content::tests::amsi_records;
+        let (dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        assert!(RAW_DATA_COLUMN_FAMILY_NAMES.contains(&"endpoint amsi"));
+        let store = db.endpoint_amsi_store().unwrap();
+        let record = amsi_records().into_iter().next().unwrap();
+        let bytes = bincode::serialize(&record).unwrap();
+        for at in [99, 100, 101] {
+            store.append(&conn_key("endpoint", at), &bytes).unwrap();
+        }
+        for (_, read) in store.iter_forward().map(Result::unwrap) {
+            assert_eq!(
+                bincode::deserialize::<giganto_client::ingest::log::Amsi>(&read).unwrap(),
+                record
+            );
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let kept = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(kept[1].0.as_ref(), conn_key("endpoint", 101));
+        assert!(kept.iter().all(|(_, value)| value.as_ref() == bytes));
+        db.conn_store()
+            .unwrap()
+            .append(b"existing", b"unchanged")
+            .unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("endpoint amsi").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(
+            db.endpoint_amsi_store()
+                .unwrap()
+                .iter_forward()
+                .next()
+                .is_none()
+        );
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), b"existing")
+                .unwrap()
+                .unwrap(),
+            b"unchanged"
+        );
+    }
+
+    #[test]
+    fn etw_roundtrip_reopen_and_retention() {
+        use crate::graphql::endpoint_content::tests::etw_records;
+        let (dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        assert!(RAW_DATA_COLUMN_FAMILY_NAMES.contains(&"endpoint etw"));
+        let store = db.endpoint_etw_store().unwrap();
+        let record = etw_records().into_iter().next().unwrap();
+        let bytes = bincode::serialize(&record).unwrap();
+        for at in [99, 100, 101] {
+            store.append(&conn_key("endpoint", at), &bytes).unwrap();
+        }
+        for (_, read) in store.iter_forward().map(Result::unwrap) {
+            assert_eq!(
+                bincode::deserialize::<giganto_client::ingest::log::Etw>(&read).unwrap(),
+                record
+            );
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let kept = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(kept[1].0.as_ref(), conn_key("endpoint", 101));
+        assert!(kept.iter().all(|(_, value)| value.as_ref() == bytes));
+        db.conn_store()
+            .unwrap()
+            .append(b"existing", b"unchanged")
+            .unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("endpoint etw").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(
+            db.endpoint_etw_store()
+                .unwrap()
+                .iter_forward()
+                .next()
+                .is_none()
+        );
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), b"existing")
+                .unwrap()
+                .unwrap(),
+            b"unchanged"
+        );
+    }
+
     #[test]
     fn host_state_column_family_reopens_without_changing_existing_records() {
         let (dir, db) = setup_db();
