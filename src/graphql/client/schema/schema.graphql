@@ -4119,7 +4119,7 @@ type Query {
 	When provided, `protocols` must contain only the following `RawEventKind`
 	strings supported by the statistics API: `conn`, `dns`, `malformed_dns`,
 	`radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
-	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, or `statistics`.
+	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `endpoint_host_state`, or `statistics`.
 	Invalid values are rejected at runtime.
 	"""
 	statistics(sensors: [String!]!, time: TimeRange, protocols: [String!], requestFromPeer: Boolean): [StatisticsRawEvent!]!

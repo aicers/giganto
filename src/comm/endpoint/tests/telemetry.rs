@@ -839,6 +839,7 @@ impl Deleting {
             .await
             .expect("the full list applies");
         let entry = Entry {
+            stream_direct_channels: crate::comm::new_stream_direct_channels(),
             list: Arc::clone(&schema.endpoint_list),
             database: schema.db.clone(),
             flows: Arc::clone(&schema.endpoint_flows),
@@ -1373,4 +1374,265 @@ async fn depth_kinds_and_large_amsi_are_stored_and_bad_hash_is_a_loss_over_a_pip
     node.token.cancel();
     drop(telemetry);
     task.await.unwrap();
+}
+
+fn host_state_channel(
+    target: &str,
+    publisher: &str,
+) -> crate::comm::stream_channel_key::StreamChannelKey {
+    crate::comm::stream_channel_key::StreamChannelKey::SemiSupervised {
+        publisher_sensor: publisher.to_string(),
+        target_sensor: target.to_string(),
+        record_type: giganto_client::publish::stream::RequestStreamRecord::EndpointHostState,
+    }
+}
+
+fn assert_host_state_frame(frame: &[u8], time: i64, sensor: &str, value: &[u8]) {
+    let mut expected = time.to_le_bytes().to_vec();
+    let sensor = bincode::serialize(sensor).unwrap();
+    expected.extend_from_slice(&u32::try_from(sensor.len()).unwrap().to_le_bytes());
+    expected.extend_from_slice(&sensor);
+    expected.extend_from_slice(&u32::try_from(value.len()).unwrap().to_le_bytes());
+    expected.extend_from_slice(value);
+    assert_eq!(frame, expected);
+    let _: giganto_client::ingest::host_state::HostState = bincode::deserialize(value).unwrap();
+}
+
+#[tokio::test]
+async fn host_state_notifications_are_queued_before_ack_with_shifted_storage_keys() {
+    use giganto_client::publish::stream::STREAM_REQUEST_ALL_SENSOR;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use crate::comm::endpoint::receiver::tests::{header, host_state_body, host_state_record};
+
+    let node = Node::new();
+    let running = Running::start(
+        node.material(&node.cert, &node.ca.bundle_pem()),
+        Some(ENTRY_ID),
+    )
+    .await;
+    let sensor = ENDPOINT_ID.to_string();
+    let (tx, mut rx) = unbounded_channel();
+    let (all_tx, mut all_rx) = unbounded_channel();
+    let (other_tx, mut other_rx) = unbounded_channel();
+    let (closed_tx, closed_rx) = unbounded_channel();
+    drop(closed_rx);
+    let closed_key = host_state_channel(&sensor, "closed");
+    {
+        let mut channels = running.stream_direct_channels.write().await;
+        channels.insert(host_state_channel(&sensor, "specific"), tx);
+        channels.insert(host_state_channel(STREAM_REQUEST_ALL_SENSOR, "all"), all_tx);
+        channels.insert(
+            host_state_channel(&Uuid::from_u128(2).to_string(), "other"),
+            other_tx,
+        );
+        channels.insert(closed_key.clone(), closed_tx);
+    }
+    let mut endpoint = Telemetry::connect(&running, &node, ENTRY_ID).await;
+    endpoint.open_stream(STREAM).await;
+    let records: Vec<_> = (1..=2)
+        .map(|part| {
+            host_state_record(
+                header(ENDPOINT_ID, STREAM, u64::from(part), BASE),
+                1300,
+                host_state_body(part),
+            )
+        })
+        .collect();
+    endpoint.send_batch(STREAM, records.clone()).await;
+    assert_eq!(endpoint.next().await, ack(STREAM, 2));
+    // try_recv after the wire ACK proves enqueueing happened before the ACK.
+    for (i, record) in records.iter().enumerate() {
+        let value = stored_value(record);
+        let time = BASE + i64::try_from(i).unwrap();
+        assert_host_state_frame(&rx.try_recv().unwrap(), time, &sensor, &value);
+        assert_host_state_frame(&all_rx.try_recv().unwrap(), time, &sensor, &value);
+        assert_eq!(
+            running
+                .db
+                .get_cf_for_test("endpoint host state", &record_key(&sensor, time))
+                .unwrap(),
+            Some(value)
+        );
+    }
+    assert!(other_rx.try_recv().is_err());
+    assert!(
+        !running
+            .stream_direct_channels
+            .read()
+            .await
+            .contains_key(&closed_key)
+    );
+
+    // The framework must not publish another endpoint kind even to a channel
+    // for HostState on this endpoint.
+    endpoint
+        .send_batch(
+            STREAM,
+            vec![windows_event_log(ENDPOINT_ID, STREAM, 3, BASE, "System")],
+        )
+        .await;
+    assert_eq!(endpoint.next().await, ack(STREAM, 3));
+    assert!(rx.try_recv().is_err());
+    assert!(all_rx.try_recv().is_err());
+    assert_eq!(
+        running
+            .db
+            .entries_for_test("endpoint windows event log")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let other_id = Uuid::from_u128(2);
+    let value = super::deliver_host_state(
+        &running.db,
+        running.stream_direct_channels.clone(),
+        other_id,
+        BASE,
+    )
+    .await;
+    assert_host_state_frame(
+        &all_rx.try_recv().unwrap(),
+        BASE,
+        &other_id.to_string(),
+        &value,
+    );
+    assert_host_state_frame(
+        &other_rx.try_recv().unwrap(),
+        BASE,
+        &other_id.to_string(),
+        &value,
+    );
+    assert!(rx.try_recv().is_err());
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn host_state_retries_enqueue_nothing_and_later_batches_shift_keys() {
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use crate::comm::endpoint::receiver::tests::{header, host_state_body, host_state_record};
+
+    let node = Node::new();
+    let running = Running::start(
+        node.material(&node.cert, &node.ca.bundle_pem()),
+        Some(ENTRY_ID),
+    )
+    .await;
+    let sensor = ENDPOINT_ID.to_string();
+    let (tx, mut rx) = unbounded_channel();
+    running
+        .stream_direct_channels
+        .write()
+        .await
+        .insert(host_state_channel(&sensor, "subscriber"), tx);
+    let mut endpoint = Telemetry::connect(&running, &node, ENTRY_ID).await;
+    endpoint.open_stream(STREAM).await;
+    let record = host_state_record(
+        header(ENDPOINT_ID, STREAM, 1, BASE),
+        1300,
+        host_state_body(1),
+    );
+    endpoint.send_batch(STREAM, vec![record.clone()]).await;
+    assert_eq!(endpoint.next().await, ack(STREAM, 1));
+    assert_host_state_frame(
+        &rx.try_recv().unwrap(),
+        BASE,
+        &sensor,
+        &stored_value(&record),
+    );
+
+    // Retrying an acknowledged batch stores nothing and sends no duplicates.
+    endpoint.send_batch(STREAM, vec![record]).await;
+    assert_eq!(endpoint.next().await, ack(STREAM, 1));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        running
+            .db
+            .entries_for_test("endpoint host state")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // A later batch uses the next free key and enqueues only its own record.
+    let record = host_state_record(
+        header(ENDPOINT_ID, STREAM, 2, BASE),
+        1300,
+        host_state_body(2),
+    );
+    let value = stored_value(&record);
+    endpoint.send_batch(STREAM, vec![record]).await;
+    assert_eq!(endpoint.next().await, ack(STREAM, 2));
+    assert_host_state_frame(&rx.try_recv().unwrap(), BASE + 1, &sensor, &value);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        running
+            .db
+            .get_cf_for_test("endpoint host state", &record_key(&sensor, BASE + 1))
+            .unwrap(),
+        Some(value)
+    );
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn failed_blocked_and_stopped_host_state_batches_enqueue_nothing() {
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use crate::comm::endpoint::receiver::tests::{header, host_state_body, host_state_record};
+
+    for mode in ["failed", "blocked", "stopped"] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        db.replace_endpoint_entry_id(ENTRY_ID, None).unwrap();
+        let mut session = Session::for_test(&db);
+        session.receiver = Some(ReceiverConnection::new(
+            ENDPOINT_ID,
+            convert::accepted_kinds(),
+        ));
+        assert!(matches!(
+            session
+                .message_for_test(TelemetryMessage::OpenStream(OpenStream { stream: STREAM }))
+                .await,
+            Next::Reply(_)
+        ));
+        let (tx, mut rx) = unbounded_channel();
+        session.stream_direct_channels.write().await.insert(
+            host_state_channel(&ENDPOINT_ID.to_string(), "subscriber"),
+            tx,
+        );
+        match mode {
+            "failed" => session.flows.controls().fail_writes(true),
+            "blocked" => {
+                db.block_endpoints(&[ENDPOINT_ID], 1).unwrap();
+            }
+            "stopped" => session.stop.cancel(),
+            _ => unreachable!(),
+        }
+        let record = host_state_record(
+            header(ENDPOINT_ID, STREAM, 1, BASE),
+            1300,
+            host_state_body(1),
+        );
+        let next = session
+            .message_for_test(TelemetryMessage::RecordBatch(
+                RecordBatch::new(STREAM, vec![record]).unwrap(),
+            ))
+            .await;
+        if mode == "stopped" {
+            assert!(matches!(next, Next::Stopped));
+        }
+        if mode == "blocked" {
+            assert!(matches!(next, Next::Close));
+        }
+        assert!(rx.try_recv().is_err(), "{mode}");
+        assert!(
+            db.entries_for_test("endpoint host state")
+                .unwrap()
+                .is_empty(),
+            "{mode}"
+        );
+    }
 }

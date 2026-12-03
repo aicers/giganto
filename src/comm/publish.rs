@@ -11,6 +11,7 @@ use std::{net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use giganto_client::connection::client_handshake;
+use giganto_client::ingest::host_state::HostState;
 use giganto_client::ingest::log::Log;
 use giganto_client::ingest::netflow::{Netflow5, Netflow9};
 use giganto_client::ingest::network::{
@@ -949,7 +950,10 @@ where
         RequestStreamRecord::FileDelete => handle_store!(file_delete_store, "file_delete"),
         RequestStreamRecord::MalformedDns => handle_store!(malformed_dns_store, "malformed_dns"),
         RequestStreamRecord::EndpointHostState => {
-            bail!("endpoint host state is not served by real-time streams");
+            if !request_msg.is_semi_supervised() {
+                bail!("endpoint host state is not served for time series generator streams");
+            }
+            handle_store!(endpoint_host_state_store, "endpoint host state");
         }
         RequestStreamRecord::Pcap => {}
     }
@@ -972,22 +976,66 @@ pub(super) fn notify_direct_stream(
             continue;
         }
 
-        let raw_len = u32::try_from(raw_event.len())?.to_le_bytes();
-        let mut send_buf: Vec<u8> = Vec::new();
-        send_buf.extend_from_slice(&timestamp.to_le_bytes());
-
-        if req_key.embeds_publisher_sensor_in_payload() {
-            let sensor_bytes = bincode::serialize(&sensor)?;
-            let sensor_len = u32::try_from(sensor_bytes.len())?.to_le_bytes();
-            send_buf.extend_from_slice(&sensor_len);
-            send_buf.extend_from_slice(&sensor_bytes);
-        }
-
-        send_buf.extend_from_slice(&raw_len);
-        send_buf.extend_from_slice(raw_event);
+        let send_buf = direct_stream_frame(req_key, raw_event, timestamp, sensor)?;
         sender.send(send_buf)?;
     }
     Ok(())
+}
+
+/// Frames a record using the existing subscriber wire format.
+fn direct_stream_frame(
+    key: &StreamChannelKey,
+    raw_event: &[u8],
+    timestamp: i64,
+    sensor: &str,
+) -> Result<Vec<u8>> {
+    let raw_len = u32::try_from(raw_event.len())?.to_le_bytes();
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&timestamp.to_le_bytes());
+    if key.embeds_publisher_sensor_in_payload() {
+        let sensor_bytes = bincode::serialize(sensor)?;
+        frame.extend_from_slice(&u32::try_from(sensor_bytes.len())?.to_le_bytes());
+        frame.extend_from_slice(&sensor_bytes);
+    }
+    frame.extend_from_slice(&raw_len);
+    frame.extend_from_slice(raw_event);
+    Ok(frame)
+}
+
+/// Enqueues committed endpoint records before their acknowledgement, outside
+/// the flows lock. A failed subscriber cannot affect another or the write.
+pub(super) async fn notify_endpoint_stream(
+    channels: &StreamDirectChannels,
+    records: Vec<crate::storage::endpoint::EndpointRecordRow>,
+) {
+    if records.is_empty() {
+        return;
+    }
+    let mut closed = Vec::new();
+    {
+        let channels = channels.read().await;
+        for record in records {
+            let network_key =
+                NetworkKey::new(&record.sensor, RequestStreamRecord::EndpointHostState);
+            for (key, sender) in channels.iter() {
+                if !key.matches_network_key(&network_key) {
+                    continue;
+                }
+                match direct_stream_frame(key, &record.value, record.timestamp, &record.sensor) {
+                    Ok(frame) => {
+                        if sender.send(frame).is_err() {
+                            warn!(?key, "Endpoint subscriber channel is closed; removing it");
+                            closed.push((key.clone(), sender.clone()));
+                        }
+                    }
+                    Err(e) => error!(?key, "Cannot frame endpoint notification: {e:#}"),
+                }
+            }
+        }
+    }
+    for (key, sender) in closed {
+        remove_owned_channel_keys(channels, &[key], &sender).await;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1594,6 +1642,21 @@ async fn handle_request(
                     )
                     .await?;
                 }
+                RawEventKind::HostState => {
+                    process_range_data::<HostState, u8>(
+                        &mut send,
+                        db.endpoint_host_state_store()
+                            .context("opening endpoint host state store for range reads")?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                        false,
+                    )
+                    .await?;
+                }
                 RawEventKind::Radius => {
                     process_range_data::<Radius, u8>(
                         &mut send,
@@ -2135,6 +2198,20 @@ async fn handle_request(
                     process_raw_events::<Arp, u8>(
                         &mut send,
                         db.arp_store()?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                    )
+                    .await?;
+                }
+                RawEventKind::HostState => {
+                    process_raw_events::<HostState, u8>(
+                        &mut send,
+                        db.endpoint_host_state_store()
+                            .context("opening endpoint host state store for raw reads")?,
                         msg,
                         ingest_sensors,
                         peers,

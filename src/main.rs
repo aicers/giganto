@@ -1062,6 +1062,7 @@ async fn run_generation(
                             runtime_ingest_sensors.clone(),
                             notify_sensor_change.clone(),
                         ),
+                        stream_direct_channels.clone(),
                     );
                     let handle = top_level_tracker
                         .spawn_observed("endpoint", move |token| async move {
@@ -6867,6 +6868,13 @@ mod tests {
         async fn store_open_failures_restore_last_successful_update_repeatedly() {
             let dir = tempdir().unwrap();
             let mut fixture = config_update_fixture(dir.path());
+            // Quinn releases a closed endpoint's UDP socket on its driver's
+            // next poll. This test exercises repeated configuration recovery;
+            // fixed-port rebinding has its own lifecycle test.
+            fixture.settings.config.visible.ingest_srv_addr = ephemeral_addr();
+            fixture.settings.config.visible.publish_srv_addr = ephemeral_addr();
+            fixture.settings.config.peer_srv_addr = Some(ephemeral_addr());
+            write_config_file(&fixture.settings);
             let first = fixture.settings.config.visible.clone();
             let mut previous = first.clone();
             previous.ack_transmission += 1;

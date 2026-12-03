@@ -1012,6 +1012,7 @@ const SERVED_KINDS: &[&str] = &[
     "bootp",
     "dhcp",
     "arp",
+    "endpoint_host_state",
     "radius",
     "icmp",
     "process_create",
@@ -2391,6 +2392,158 @@ async fn arp_collision_reads_select_storage_times_and_preserve_receipt_times() {
                 &harness.publish,
                 MessageCode::RawDataWithStatus,
                 raw_data_request("arp", &[("src1", &[10, 11, 12])]),
+            )
+            .await;
+            assert_eq!(events, expected);
+            assert_eq!(statuses(status), served(&["src1"]));
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn host_state_range_and_rereads_route_local_peer_and_unknown_sources() {
+    let context = setup_cluster_with_cases(|db| {
+        insert_host_state_stream(db, "src2", 2);
+        insert_host_state_stream(db, "src2", 4);
+        Vec::<()>::new()
+    })
+    .await;
+    insert_host_state_stream(&context.node1_db, "src1", 1);
+    insert_host_state_stream(&context.node1_db, "src1", 3);
+    for code in [
+        MessageCode::MultiSourceRange,
+        MessageCode::RawDataWithStatus,
+    ] {
+        let (events, status) = if code == MessageCode::MultiSourceRange {
+            request_with_status::<u8, _>(
+                &context.publish,
+                code,
+                multi_source_request(
+                    "endpoint_host_state",
+                    &[("src1", 0), ("src2", 0), (UNKNOWN_SENSOR, 0)],
+                    10,
+                ),
+            )
+            .await
+        } else {
+            request_with_status::<u8, _>(
+                &context.publish,
+                code,
+                raw_data_request(
+                    "endpoint_host_state",
+                    &[("src1", &[1, 3]), ("src2", &[2, 4]), (UNKNOWN_SENSOR, &[1])],
+                ),
+            )
+            .await
+        };
+        assert_eq!(
+            sorted_order(&events),
+            vec![(1, "src1"), (2, "src2"), (3, "src1"), (4, "src2")]
+        );
+        assert_eq!(
+            statuses(status),
+            vec![
+                ("src1".to_string(), SourceStatus::Served),
+                ("src2".to_string(), SourceStatus::Served),
+                (UNKNOWN_SENSOR.to_string(), SourceStatus::NoNode)
+            ]
+        );
+        for (time, sensor, bytes) in events {
+            let record = crate::graphql::endpoint_host_state::tests::records()
+                .into_iter()
+                .next()
+                .unwrap();
+            let expected: Option<Event<u8>> =
+                bincode::deserialize(&record.response_data(time, &sensor).unwrap()).unwrap();
+            assert_eq!(Some((time, sensor, bytes)), expected);
+        }
+    }
+    context.shutdown().await;
+}
+
+#[tokio::test]
+async fn host_state_collision_reads_select_storage_times_and_preserve_event_times() {
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            use crate::storage::UniqueAppend;
+
+            let store = harness.db.endpoint_host_state_store().unwrap();
+            let first = crate::graphql::endpoint_host_state::tests::records()
+                .into_iter()
+                .next()
+                .unwrap();
+            let mut second = first.clone();
+            second.part = 2;
+            let key = StorageKey::builder()
+                .start_key("src1")
+                .end_key(10)
+                .build()
+                .key();
+            let mut expected = Vec::new();
+            for (timestamp, body) in [(10, &first), (11, &second)] {
+                assert_eq!(
+                    store
+                        .append_unique(&key, &bincode::serialize(body).unwrap())
+                        .await
+                        .unwrap(),
+                    UniqueAppend::Stored(timestamp)
+                );
+                let event: Option<Event<u8>> =
+                    bincode::deserialize(&body.response_data(timestamp, "src1").unwrap()).unwrap();
+                expected.push(event.unwrap());
+            }
+            let second_event = expected.get(1).unwrap();
+
+            // Both frames retain their original event_time, so selecting [11, 12) must
+            // return only the second frame by its storage key.
+            let request = RequestRange {
+                sensor: "src1".to_string(),
+                kind: "endpoint_host_state".to_string(),
+                start: 11,
+                end: 12,
+                count: 10,
+            };
+            let result = harness
+                .publish
+                .send_range_request::<Event<u8>>(RANGE_MESSAGE_CODE, request)
+                .await;
+            assert_eq!(result, vec![Some(second_event.clone()), None]);
+            let limited = RequestRange {
+                sensor: "src1".to_string(),
+                kind: "endpoint_host_state".to_string(),
+                start: 10,
+                end: 12,
+                count: 1,
+            };
+            let result = harness
+                .publish
+                .send_range_request::<Event<u8>>(RANGE_MESSAGE_CODE, limited)
+                .await;
+            assert_eq!(result, vec![expected.first().cloned(), None]);
+            for event in &expected {
+                assert_eq!(
+                    fetch_raw_data(&harness.publish, "endpoint_host_state", "src1", event.0).await,
+                    vec![event.clone()]
+                );
+            }
+
+            let mut request =
+                multi_source_request("endpoint_host_state", &[("src1", 11), ("src 1", 0)], 10);
+            request.end = 12;
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::MultiSourceRange,
+                request,
+            )
+            .await;
+            assert_eq!(events, vec![second_event.clone()]);
+            assert_eq!(statuses(status), served(&["src1", "src 1"]));
+
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::RawDataWithStatus,
+                raw_data_request("endpoint_host_state", &[("src1", &[10, 11, 12])]),
             )
             .await;
             assert_eq!(events, expected);
