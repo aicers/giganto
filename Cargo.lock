@@ -2937,8 +2937,8 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "senta-protocol"
-version = "0.3.0"
-source = "git+https://github.com/aicers/senta-protocol.git?tag=0.3.0#ed65cb8d66896c38d971f7ccee5289185603401c"
+version = "0.4.0"
+source = "git+https://github.com/aicers/senta-protocol.git?tag=0.4.0#59df1127ec2afdf4eaa9630dd37b684737c37f6e"
 dependencies = [
  "base64 0.23.1",
  "ciborium",

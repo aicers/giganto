@@ -965,9 +965,9 @@ fn auditd_converts_every_field() {
 // Empty bodies
 // ---------------------------------------------------------------------------
 
-/// The struct an empty body of `kind` converts to.
+/// The expected struct for the representative body of `kind`.
 #[allow(clippy::too_many_lines)] // One struct literal per accepted kind.
-fn empty_event(kind: u16) -> EndpointEvent {
+fn sample_event(kind: u16) -> EndpointEvent {
     let endpoint = Some(expected_header());
     let unspecified = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
     match kind {
@@ -1287,6 +1287,30 @@ fn empty_event(kind: u16) -> EndpointEvent {
             rows: vec![],
             endpoint: expected_header(),
         })),
+        4 => EndpointEvent::SysmonServiceStateChange(Box::new(SysmonServiceStateChange {
+            agent_name: agent_name(),
+            agent_id: agent_id(),
+            state: String::new(),
+            version: String::new(),
+            schema_version: String::new(),
+            endpoint,
+        })),
+        16 => EndpointEvent::SysmonConfigChange(Box::new(SysmonConfigChange {
+            agent_name: agent_name(),
+            agent_id: agent_id(),
+            configuration: String::new(),
+            configuration_file_hash: String::new(),
+            endpoint,
+        })),
+        255 => EndpointEvent::SysmonError(Box::new(SysmonError {
+            agent_name: agent_name(),
+            agent_id: agent_id(),
+            id: String::new(),
+            description: String::new(),
+            endpoint,
+        })),
+        1001 => EndpointEvent::Amsi(Box::new(expected_amsi())),
+        1002 => EndpointEvent::Etw(Box::new(expected_etw())),
         other => panic!("kind {other} is not accepted"),
     }
 }
@@ -1317,6 +1341,11 @@ fn giganto_kind(kind: u16) -> RawEventKind {
         1100 => RawEventKind::Journald,
         1101 => RawEventKind::Auditd,
         1300..=1313 => RawEventKind::HostState,
+        4 => RawEventKind::SysmonServiceStateChange,
+        16 => RawEventKind::SysmonConfigChange,
+        255 => RawEventKind::SysmonError,
+        1001 => RawEventKind::Amsi,
+        1002 => RawEventKind::Etw,
         other => panic!("kind {other} is not accepted"),
     }
 }
@@ -1324,7 +1353,10 @@ fn giganto_kind(kind: u16) -> RawEventKind {
 #[test]
 fn every_kind_converts_an_empty_body_to_empty_values() {
     for kind in ACCEPTED_KINDS {
-        let mut record = record(kind, empty_body(kind));
+        if [kind::AMSI_SCAN, kind::WINDOWS_ETW].contains(&kind) {
+            continue; // These bodies have required fields, so an empty body cannot decode.
+        }
+        let mut record = record(kind, sample_body(kind));
         if logs::KINDS.contains(&kind) {
             record.header = log_header();
         }
@@ -1332,7 +1364,7 @@ fn every_kind_converts_an_empty_body_to_empty_values() {
         assert_eq!(converted.kind(), giganto_kind(kind), "kind {kind}");
         assert_eq!(converted.sensor, ENDPOINT_ID_TEXT, "kind {kind}");
         assert_eq!(converted.timestamp, EVENT_TIME, "kind {kind}");
-        assert_eq!(converted.event, empty_event(kind), "kind {kind}");
+        assert_eq!(converted.event, sample_event(kind), "kind {kind}");
     }
 }
 
@@ -1345,8 +1377,8 @@ fn giganto_kind_numbers_follow_the_table() {
     assert_eq!(
         numbers,
         [
-            31, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 52, 53, 55, 56, 80, 81, 82,
-            83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83
+            31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 52, 53, 55, 56,
+            285, 80, 84, 85, 81, 82, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83
         ]
     );
 }
@@ -1820,22 +1852,7 @@ fn a_body_of_another_kind_is_not_refused() {
 
 #[test]
 fn a_kind_outside_the_table_is_unsupported() {
-    for kind in [
-        0,
-        4,
-        16,
-        18,
-        24,
-        27,
-        255,
-        999,
-        1001,
-        1099,
-        1102,
-        1200,
-        1314,
-        u16::MAX,
-    ] {
+    for kind in [0, 18, 24, 27, 999, 1099, 1102, 1200, 1314, u16::MAX] {
         assert_eq!(
             convert(record(kind, RecordBody::default())),
             Err(ConvertError::UnsupportedKind(kind)),
@@ -1918,12 +1935,13 @@ fn a_body_time_out_of_range_is_an_error() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn accepted_kinds_are_the_36_kinds_at_schema_1() {
+fn accepted_kinds_are_the_41_kinds_at_schema_1() {
     assert_eq!(
         accepted_kinds(),
         [
-            1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 22, 23, 25, 26, 1000, 1100, 1101,
-            1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1310, 1311, 1312, 1313
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 23, 25, 26, 255, 1000,
+            1001, 1002, 1100, 1101, 1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309,
+            1310, 1311, 1312, 1313
         ]
         .into_iter()
         .map(|kind| AcceptedKind {
@@ -1933,13 +1951,18 @@ fn accepted_kinds_are_the_36_kinds_at_schema_1() {
         })
         .collect::<Vec<_>>()
     );
+    for kind in ACCEPTED_KINDS {
+        for schema in [0, 2, u16::MAX] {
+            assert!(!kind::accepts(&accepted_kinds(), kind, schema));
+        }
+    }
 }
 
 #[test]
 fn the_accepted_kinds_are_exactly_the_converted_kinds() {
     let accepted = accepted_kinds();
     for kind in 0..=u16::MAX {
-        let mut record = record(kind, empty_body(kind));
+        let mut record = record(kind, sample_body(kind));
         if logs::KINDS.contains(&kind) {
             record.header = log_header();
         }
@@ -1997,6 +2020,16 @@ fn append_through_kind_store(db: &crate::storage::Database, kind: RawEventKind, 
             .append(key, value),
         RawEventKind::Journald => db.endpoint_journald_store().unwrap().append(key, value),
         RawEventKind::Auditd => db.endpoint_auditd_store().unwrap().append(key, value),
+        RawEventKind::SysmonServiceStateChange => db
+            .sysmon_service_state_change_store()
+            .unwrap()
+            .append(key, value),
+        RawEventKind::SysmonConfigChange => {
+            db.sysmon_config_change_store().unwrap().append(key, value)
+        }
+        RawEventKind::SysmonError => db.sysmon_error_store().unwrap().append(key, value),
+        RawEventKind::Amsi => db.endpoint_amsi_store().unwrap().append(key, value),
+        RawEventKind::Etw => db.endpoint_etw_store().unwrap().append(key, value),
         RawEventKind::HostState => db.endpoint_host_state_store().unwrap().append(key, value),
         other => panic!("{other:?} is not an endpoint kind"),
     }
@@ -2009,7 +2042,7 @@ fn every_kind_is_stored_in_the_column_family_its_store_reads() {
     let db = crate::storage::Database::open(dir.path(), &crate::storage::DbOptions::default())
         .expect("open the database");
     for (index, kind) in ACCEPTED_KINDS.into_iter().enumerate() {
-        let event = empty_event(kind);
+        let event = sample_event(kind);
         let key = u64::try_from(index).unwrap().to_be_bytes();
         append_through_kind_store(&db, event.kind(), &key);
         assert_eq!(
@@ -2024,7 +2057,7 @@ fn every_kind_is_stored_in_the_column_family_its_store_reads() {
 fn the_record_column_families_are_those_of_the_accepted_kinds() {
     let families: std::collections::BTreeSet<&str> = ACCEPTED_KINDS
         .into_iter()
-        .map(|kind| empty_event(kind).column_family())
+        .map(|kind| sample_event(kind).column_family())
         .collect();
     let listed: std::collections::BTreeSet<&str> = RECORD_COLUMN_FAMILIES.into_iter().collect();
     assert_eq!(families, listed);
@@ -2069,6 +2102,13 @@ fn decode_like(like: &EndpointEvent, bytes: &[u8]) -> EndpointEvent {
         EndpointEvent::WindowsEventLog(_) => EndpointEvent::WindowsEventLog(de(bytes)),
         EndpointEvent::Journald(_) => EndpointEvent::Journald(de(bytes)),
         EndpointEvent::Auditd(_) => EndpointEvent::Auditd(de(bytes)),
+        EndpointEvent::SysmonServiceStateChange(_) => {
+            EndpointEvent::SysmonServiceStateChange(de(bytes))
+        }
+        EndpointEvent::SysmonConfigChange(_) => EndpointEvent::SysmonConfigChange(de(bytes)),
+        EndpointEvent::SysmonError(_) => EndpointEvent::SysmonError(de(bytes)),
+        EndpointEvent::Amsi(_) => EndpointEvent::Amsi(de(bytes)),
+        EndpointEvent::Etw(_) => EndpointEvent::Etw(de(bytes)),
         EndpointEvent::HostState(_) => EndpointEvent::HostState(de(bytes)),
     }
 }
@@ -2076,7 +2116,7 @@ fn decode_like(like: &EndpointEvent, bytes: &[u8]) -> EndpointEvent {
 #[test]
 fn every_kind_is_stored_as_the_bincode_of_its_struct() {
     for kind in ACCEPTED_KINDS {
-        let event = empty_event(kind);
+        let event = sample_event(kind);
         let bytes = event
             .to_bincode()
             .unwrap_or_else(|e| panic!("kind {kind}: {e}"));
@@ -2085,9 +2125,13 @@ fn every_kind_is_stored_as_the_bincode_of_its_struct() {
 }
 
 /// The receiver permits a full envelope without sender-only fields.
-fn empty_body(kind: u16) -> RecordBody {
+fn sample_body(kind: u16) -> RecordBody {
     if (1300..=1313).contains(&kind) {
         host_body(serde_json::json!({"snapshot": 1, "state": "full", "part": 1, "parts": 1}))
+    } else if kind == kind::AMSI_SCAN {
+        RecordBody::encode(&amsi_body()).unwrap()
+    } else if kind == kind::WINDOWS_ETW {
+        etw_body().to_body().unwrap()
     } else {
         RecordBody::default()
     }
@@ -2105,7 +2149,7 @@ fn host_event(kind: u16, value: serde_json::Value) -> HostState {
 }
 
 fn empty_host(kind: u16) -> HostState {
-    match empty_event(kind) {
+    match sample_event(kind) {
         EndpointEvent::HostState(event) => *event,
         other => panic!("not a HostState: {other:?}"),
     }
@@ -2306,8 +2350,412 @@ fn host_state_rejects_invalid_values_and_envelope_fields() {
     }
     for kind in 1314..=1399 {
         assert_eq!(
-            convert(record(kind, empty_body(1300))),
+            convert(record(kind, sample_body(1300))),
             Err(ConvertError::UnsupportedKind(kind))
         );
     }
+}
+
+#[test]
+fn sysmon_service_state_change_converts_every_field() {
+    assert_eq!(
+        convert_ok(
+            sysmon_record(sysmon::ServiceStateChange {
+                state: s("Started"),
+                version: s("15.15"),
+                schema_version: s("4.90"),
+            }),
+            RawEventKind::SysmonServiceStateChange,
+        ),
+        EndpointEvent::SysmonServiceStateChange(Box::new(SysmonServiceStateChange {
+            agent_name: agent_name(),
+            agent_id: agent_id(),
+            state: "Started".to_owned(),
+            version: "15.15".to_owned(),
+            schema_version: "4.90".to_owned(),
+            endpoint: Some(expected_header()),
+        }))
+    );
+}
+
+#[test]
+fn sysmon_config_change_converts_every_field() {
+    assert_eq!(
+        convert_ok(
+            sysmon_record(sysmon::ConfigChange {
+                configuration: s("config.xml"),
+                configuration_file_hash: s("SHA256=abCd"),
+            }),
+            RawEventKind::SysmonConfigChange,
+        ),
+        EndpointEvent::SysmonConfigChange(Box::new(SysmonConfigChange {
+            agent_name: agent_name(),
+            agent_id: agent_id(),
+            configuration: "config.xml".to_owned(),
+            configuration_file_hash: "SHA256=abCd".to_owned(),
+            endpoint: Some(expected_header()),
+        }))
+    );
+}
+
+#[test]
+fn sysmon_error_converts_every_field() {
+    assert_eq!(
+        convert_ok(
+            sysmon_record(sysmon::ErrorReport {
+                id: s("ID7"),
+                description: s("Error description\n\0"),
+            }),
+            RawEventKind::SysmonError,
+        ),
+        EndpointEvent::SysmonError(Box::new(SysmonError {
+            agent_name: agent_name(),
+            agent_id: agent_id(),
+            id: "ID7".to_owned(),
+            description: "Error description\n\0".to_owned(),
+            endpoint: Some(expected_header()),
+        }))
+    );
+}
+
+fn amsi_body() -> AmsiScanBody {
+    AmsiScanBody {
+        app_name: "PowerShell".to_owned(),
+        app_family: "powershell".to_owned(),
+        content_name: None,
+        session: None,
+        process_id: None,
+        process_start_time: None,
+        process_image: None,
+        user_sid: None,
+        content_state: "suppressed".to_owned(),
+        content_text: None,
+        content_bytes: None,
+        original_size: 1234,
+        truncated: true,
+        content_sha256: [0xab; 32],
+        stored_sha256: None,
+        suppressed_count: None,
+        provider_dropped: 5,
+    }
+}
+
+fn expected_amsi() -> Amsi {
+    Amsi {
+        app_name: "PowerShell".to_owned(),
+        app_family: "powershell".to_owned(),
+        content_name: None,
+        session: None,
+        process_id: None,
+        process_start_time: None,
+        process_image: None,
+        user_sid: None,
+        content_state: "suppressed".to_owned(),
+        content_text: None,
+        content_bytes: None,
+        original_size: 1234,
+        truncated: true,
+        content_sha256: "ab".repeat(32),
+        stored_sha256: None,
+        suppressed_count: None,
+        provider_dropped: 5,
+        endpoint: expected_header(),
+    }
+}
+
+fn converted_amsi(body: &AmsiScanBody) -> Amsi {
+    // Receiver-side encoding deliberately permits bodies that violate sender rules.
+    match convert_ok(
+        record(kind::AMSI_SCAN, RecordBody::encode(body).unwrap()),
+        RawEventKind::Amsi,
+    ) {
+        EndpointEvent::Amsi(event) => *event,
+        other => panic!("not Amsi: {other:?}"),
+    }
+}
+
+#[test]
+fn amsi_suppressed_preserves_absent_optionals() {
+    for suppressed_count in [None, Some(u64::MAX)] {
+        assert_eq!(
+            converted_amsi(&AmsiScanBody {
+                suppressed_count,
+                ..amsi_body()
+            }),
+            Amsi {
+                suppressed_count,
+                ..expected_amsi()
+            }
+        );
+    }
+}
+
+#[test]
+fn amsi_full_text_and_bytes_convert_every_field() {
+    for binary in [false, true] {
+        let text = (!binary).then(|| "Write-Host '한글'\r\n\0".to_owned());
+        let bytes = binary.then(|| vec![0, 0xff, 0xc0, 0x80, 0x0a]);
+        let body = AmsiScanBody {
+            content_name: s("file:///a.ps1"),
+            session: Some(u64::MAX),
+            process_id: Some(0),
+            process_start_time: Some(ts(TIME_A)),
+            process_image: s("powershell.exe"),
+            user_sid: s("unvalidated SID"),
+            content_state: "full".to_owned(),
+            content_text: text.clone(),
+            content_bytes: bytes.clone(),
+            stored_sha256: Some([0x0f; 32]),
+            ..amsi_body()
+        };
+        assert_eq!(
+            converted_amsi(&body),
+            Amsi {
+                content_name: s("file:///a.ps1"),
+                session: Some(u64::MAX),
+                process_id: Some(0),
+                process_start_time: Some(TIME_A),
+                process_image: s("powershell.exe"),
+                user_sid: s("unvalidated SID"),
+                content_state: "full".to_owned(),
+                content_text: text,
+                content_bytes: bytes,
+                stored_sha256: Some("0f".repeat(32)),
+                ..expected_amsi()
+            }
+        );
+    }
+}
+
+#[test]
+fn amsi_keeps_unknown_text_values_and_conflicting_content() {
+    for state in ["future state", "full"] {
+        let body = AmsiScanBody {
+            app_family: "Future FAMILY".to_owned(),
+            content_state: state.to_owned(),
+            content_text: s("\0text\r\n"),
+            content_bytes: Some(vec![0, 0xff]),
+            ..amsi_body()
+        };
+        assert_eq!(
+            converted_amsi(&body),
+            Amsi {
+                app_family: "Future FAMILY".to_owned(),
+                content_state: state.to_owned(),
+                content_text: s("\0text\r\n"),
+                content_bytes: Some(vec![0, 0xff]),
+                ..expected_amsi()
+            }
+        );
+    }
+}
+
+#[test]
+fn amsi_preserves_present_empty_and_zero_optionals() {
+    let body = AmsiScanBody {
+        content_name: s(""),
+        session: Some(0),
+        process_id: Some(0),
+        process_start_time: Some(ts(0)),
+        process_image: s(""),
+        user_sid: s(""),
+        content_text: s(""),
+        content_bytes: Some(Vec::new()),
+        stored_sha256: Some([0; 32]),
+        suppressed_count: Some(0),
+        ..amsi_body()
+    };
+    assert_eq!(
+        converted_amsi(&body),
+        Amsi {
+            content_name: s(""),
+            session: Some(0),
+            process_id: Some(0),
+            process_start_time: Some(0),
+            process_image: s(""),
+            user_sid: s(""),
+            content_text: s(""),
+            content_bytes: Some(Vec::new()),
+            stored_sha256: Some("00".repeat(32)),
+            suppressed_count: Some(0),
+            ..expected_amsi()
+        }
+    );
+}
+
+#[test]
+fn amsi_conversion_does_not_enforce_sender_content_size_limits() {
+    let content = vec![0xff; 131_073];
+    let body = AmsiScanBody {
+        content_state: "full".to_owned(),
+        content_bytes: Some(content.clone()),
+        original_size: 131_073,
+        truncated: false,
+        stored_sha256: Some([0x0f; 32]),
+        ..amsi_body()
+    };
+    assert!(body.to_body().is_err(), "the sender rejects this body");
+    assert_eq!(
+        converted_amsi(&body),
+        Amsi {
+            content_state: "full".to_owned(),
+            content_bytes: Some(content),
+            original_size: 131_073,
+            truncated: false,
+            stored_sha256: Some("0f".repeat(32)),
+            ..expected_amsi()
+        }
+    );
+}
+
+fn etw_body() -> WindowsEtwBody {
+    WindowsEtwBody {
+        provider: "Provider".to_owned(),
+        provider_guid: GUID_A,
+        event_id: u16::MAX,
+        version: u8::MAX,
+        level: 2,
+        opcode: 3,
+        task: u16::MAX,
+        keywords: u64::MAX,
+        process_id: u32::MAX,
+        thread_id: u32::MAX,
+        process_start_time: None,
+        process_image: None,
+        properties: Vec::new(),
+    }
+}
+
+fn expected_etw() -> Etw {
+    Etw {
+        provider: "Provider".to_owned(),
+        provider_guid: GUID_A,
+        event_id: u16::MAX,
+        version: u8::MAX,
+        level: 2,
+        opcode: 3,
+        task: u16::MAX,
+        keywords: u64::MAX,
+        process_id: u32::MAX,
+        thread_id: u32::MAX,
+        process_start_time: None,
+        process_image: None,
+        properties: Vec::new(),
+        endpoint: expected_header(),
+    }
+}
+
+#[test]
+fn etw_converts_every_field_and_keeps_property_order_and_duplicates() {
+    let body = WindowsEtwBody {
+        process_start_time: Some(ts(TIME_B)),
+        process_image: s("a.exe"),
+        properties: vec![
+            logs::LogField {
+                name: "same".to_owned(),
+                value: logs::LogValue::Text("한글\0\n".to_owned()),
+            },
+            logs::LogField {
+                name: "same".to_owned(),
+                value: logs::LogValue::Bytes(vec![0xff, 0, 1]),
+            },
+            logs::LogField {
+                name: "other".to_owned(),
+                value: logs::LogValue::Text(String::new()),
+            },
+        ],
+        ..etw_body()
+    };
+    assert_eq!(
+        convert_ok(
+            record(kind::WINDOWS_ETW, body.to_body().unwrap()),
+            RawEventKind::Etw
+        ),
+        EndpointEvent::Etw(Box::new(Etw {
+            process_start_time: Some(TIME_B),
+            process_image: s("a.exe"),
+            properties: vec![
+                LogField {
+                    name: "same".to_owned(),
+                    value: LogValue::Text("한글\0\n".to_owned())
+                },
+                LogField {
+                    name: "same".to_owned(),
+                    value: LogValue::Bytes(vec![0xff, 0, 1])
+                },
+                LogField {
+                    name: "other".to_owned(),
+                    value: LogValue::Text(String::new())
+                },
+            ],
+            ..expected_etw()
+        }))
+    );
+}
+
+#[test]
+fn etw_keeps_empty_properties_and_absent_process_fields() {
+    assert_eq!(
+        convert_ok(
+            record(kind::WINDOWS_ETW, etw_body().to_body().unwrap()),
+            RawEventKind::Etw
+        ),
+        EndpointEvent::Etw(Box::new(expected_etw()))
+    );
+}
+
+#[test]
+fn etw_preserves_process_time_boundaries_and_a_present_empty_image() {
+    for nanos in [i64::MIN, -1, 0, i64::MAX] {
+        let body = WindowsEtwBody {
+            process_start_time: Some(ts(nanos)),
+            process_image: s(""),
+            ..etw_body()
+        };
+        assert_eq!(
+            convert_ok(
+                record(kind::WINDOWS_ETW, body.to_body().unwrap()),
+                RawEventKind::Etw
+            ),
+            EndpointEvent::Etw(Box::new(Etw {
+                process_start_time: Some(nanos),
+                process_image: s(""),
+                ..expected_etw()
+            }))
+        );
+    }
+}
+
+#[test]
+fn an_optional_body_time_out_of_range_is_an_error() {
+    for time in [Timestamp::MIN, Timestamp::MAX] {
+        assert_eq!(
+            optional_body_nanos("process_start_time", Some(time)),
+            Err(ConvertError::TimeOutOfRange {
+                field: "process_start_time",
+                time
+            })
+        );
+    }
+    assert_eq!(optional_body_nanos("process_start_time", None), Ok(None));
+    for time in [i64::MIN, -1, 0, i64::MAX] {
+        assert_eq!(
+            optional_body_nanos("process_start_time", Some(ts(time))),
+            Ok(Some(time))
+        );
+    }
+}
+
+#[test]
+fn amsi_and_etw_reject_missing_required_fields_and_bad_hashes() {
+    for kind in [kind::AMSI_SCAN, kind::WINDOWS_ETW] {
+        assert!(
+            matches!(convert(record(kind, RecordBody::default())), Err(ConvertError::Body { kind: k, .. }) if k == kind)
+        );
+    }
+    let bad = crate::comm::endpoint::receiver::tests::invalid_amsi_body();
+    assert!(matches!(
+        convert(record(kind::AMSI_SCAN, bad)),
+        Err(ConvertError::Body { kind: 1001, .. })
+    ));
 }
