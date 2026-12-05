@@ -446,9 +446,12 @@ async fn conn_with_data_giganto_cluster() {
 
 #[tokio::test]
 async fn merged_network_events_include_timestamp_extremes() {
+    // A kind with no record stands at the extreme time the merge sorts last,
+    // so a record at that extreme ties with it. ICMP is the merge's last arm:
+    // every arm before it must give way when its own kind has no record.
     for (timestamp, page) in [(i64::MIN, "last: 1"), (i64::MAX, "first: 1")] {
         let schema = TestSchema::new();
-        insert_dns_raw_event(&schema.db.dns_store().unwrap(), "src1", timestamp);
+        insert_icmp_raw_event(&schema.db.icmp_store().unwrap(), "src1", timestamp);
         let query = format!(
             r#"{{ networkRawEvents(filter: {{sensor: "src1"}}, {page}) {{ edges {{ node {{ __typename }} }} }} }}"#
         );
@@ -9155,4 +9158,117 @@ async fn merged_query_logs_undecodable_records_once() {
     assert!(contents.contains("kind=Conn"), "{contents}");
     assert!(contents.contains("sensor=src 1"), "{contents}");
     assert!(contents.contains("skipped=2"), "{contents}");
+}
+
+/// Reads the `time` of every edge of `networkRawEvents` as nanoseconds,
+/// with the page's end cursor and whether another page follows.
+async fn merged_network_page(
+    schema: &TestSchema,
+    args: &str,
+) -> (Vec<i64>, Option<String>, Option<String>, bool, bool) {
+    let query = format!(
+        r"{{ networkRawEvents({args}) {{
+            pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }}
+            edges {{ node {{
+                ... on ConnRawEvent {{ time }}
+                ... on DnsRawEvent {{ time }}
+                ... on HttpRawEvent {{ time }}
+            }} }}
+        }} }}"
+    );
+    let response = schema.execute(&query).await;
+    assert!(response.errors.is_empty(), "{query}: {:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    let connection = &data["networkRawEvents"];
+    let times = connection["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            let time = edge["node"]["time"]
+                .as_str()
+                .unwrap()
+                .parse::<jiff::Timestamp>()
+                .unwrap();
+            i64::try_from(time.as_nanosecond()).unwrap()
+        })
+        .collect();
+    let page_info = &connection["pageInfo"];
+    (
+        times,
+        page_info["startCursor"].as_str().map(str::to_string),
+        page_info["endCursor"].as_str().map(str::to_string),
+        page_info["hasNextPage"].as_bool().unwrap(),
+        page_info["hasPreviousPage"].as_bool().unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn merged_network_events_cross_epoch_in_order() {
+    let schema = TestSchema::new();
+    let conn_store = schema.db.conn_store().unwrap();
+    let dns_store = schema.db.dns_store().unwrap();
+    let http_store = schema.db.http_store().unwrap();
+    insert_conn_raw_event(&conn_store, "src1", -3);
+    insert_dns_raw_event(&dns_store, "src1", -2);
+    insert_conn_raw_event(&conn_store, "src1", -1);
+    insert_http_raw_event(&http_store, "src1", 0);
+    insert_dns_raw_event(&dns_store, "src1", 1);
+    insert_conn_raw_event(&conn_store, "src1", 2);
+
+    let range =
+        r#"time: {start: "1969-12-31T23:59:59.999999998Z", end: "1970-01-01T00:00:00.000000002Z"}"#;
+    for (filter, expected) in [
+        (String::new(), vec![-3, -2, -1, 0, 1, 2]),
+        (range.to_string(), vec![-2, -1, 0, 1]),
+        (
+            r#"time: {end: "1970-01-01T00:00:00Z"}"#.to_string(),
+            vec![-3, -2, -1],
+        ),
+        (
+            r#"time: {start: "1970-01-01T00:00:00Z"}"#.to_string(),
+            vec![0, 1, 2],
+        ),
+    ] {
+        let args = format!(r#"filter: {{sensor: "src1", {filter}}}"#);
+        let (times, ..) = merged_network_page(&schema, &args).await;
+        assert_eq!(times, expected, "{filter}");
+        let args = format!(r#"filter: {{sensor: "src1", {filter}}}, last: 10"#);
+        let (times, ..) = merged_network_page(&schema, &args).await;
+        assert_eq!(times, expected, "last with {filter}");
+    }
+
+    // Forward pages of one record each, across the epoch.
+    let mut cursor: Option<String> = None;
+    let mut forward = Vec::new();
+    loop {
+        let after = cursor
+            .as_ref()
+            .map_or(String::new(), |c| format!(r#", after: "{c}""#));
+        let args = format!(r#"filter: {{sensor: "src1", {range}}}, first: 1{after}"#);
+        let (times, _, end, has_next, _) = merged_network_page(&schema, &args).await;
+        forward.extend(times);
+        if !has_next {
+            break;
+        }
+        cursor = end;
+    }
+    assert_eq!(forward, [-2, -1, 0, 1]);
+
+    // Backward pages of one record each, across the epoch.
+    let mut cursor: Option<String> = None;
+    let mut backward = Vec::new();
+    loop {
+        let before = cursor
+            .as_ref()
+            .map_or(String::new(), |c| format!(r#", before: "{c}""#));
+        let args = format!(r#"filter: {{sensor: "src1", {range}}}, last: 1{before}"#);
+        let (times, start, _, _, has_previous) = merged_network_page(&schema, &args).await;
+        backward.splice(0..0, times);
+        if !has_previous {
+            break;
+        }
+        cursor = start;
+    }
+    assert_eq!(backward, [-2, -1, 0, 1]);
 }

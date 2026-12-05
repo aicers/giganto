@@ -1425,7 +1425,9 @@ impl<'db, T> RawEventStore<'db, T> {
     /// they are: the range is read as two key ranges, the negative timestamps
     /// and the non-negative ones, in the order `direction` visits them. An
     /// omitted bound is unbounded. With `cursor`, reading resumes strictly
-    /// after that key, or strictly before it in reverse.
+    /// after that key, or strictly before it in reverse. Reading stops after
+    /// the first read error, as it does on a single RocksDB iterator, so an
+    /// error in one key range never lets the other range's records follow.
     // The two key ranges share their bounds and cursor handling, which would
     // be harder to follow split across functions.
     #[allow(clippy::too_many_lines)]
@@ -1521,31 +1523,41 @@ impl<'db, T> RawEventStore<'db, T> {
             };
             iterators.push(self.db.iterator_cf_opt(self.cf, options, mode));
         }
-        iterators.into_iter().flatten().filter(move |item| {
-            let Ok((key, _)) = item else {
-                return true;
-            };
-            let Some(bytes) = key.get(prefix.len()..prefix.len() + TIMESTAMP_SIZE) else {
-                return false;
-            };
-            let timestamp = i64::from_be_bytes(bytes.try_into().expect("timestamp length"));
-            if let Some(cursor) = &cursor {
-                let Some(cursor_bytes) = cursor.get(prefix.len()..prefix.len() + TIMESTAMP_SIZE)
-                else {
+        let mut failed = false;
+        iterators
+            .into_iter()
+            .flatten()
+            .filter(move |item| {
+                let Ok((key, _)) = item else {
+                    return true;
+                };
+                let Some(bytes) = key.get(prefix.len()..prefix.len() + TIMESTAMP_SIZE) else {
                     return false;
                 };
-                let cursor_timestamp =
-                    i64::from_be_bytes(cursor_bytes.try_into().expect("timestamp length"));
-                let order = timestamp
-                    .cmp(&cursor_timestamp)
-                    .then_with(|| key.as_ref().cmp(cursor));
-                return match direction {
-                    Direction::Forward => order.is_gt(),
-                    Direction::Reverse => order.is_lt(),
-                };
-            }
-            true
-        })
+                let timestamp = i64::from_be_bytes(bytes.try_into().expect("timestamp length"));
+                if let Some(cursor) = &cursor {
+                    let Some(cursor_bytes) =
+                        cursor.get(prefix.len()..prefix.len() + TIMESTAMP_SIZE)
+                    else {
+                        return false;
+                    };
+                    let cursor_timestamp =
+                        i64::from_be_bytes(cursor_bytes.try_into().expect("timestamp length"));
+                    let order = timestamp
+                        .cmp(&cursor_timestamp)
+                        .then_with(|| key.as_ref().cmp(cursor));
+                    return match direction {
+                        Direction::Forward => order.is_gt(),
+                        Direction::Reverse => order.is_lt(),
+                    };
+                }
+                true
+            })
+            .take_while(move |item| {
+                let resume = !failed;
+                failed = item.is_err();
+                resume
+            })
     }
 }
 
@@ -2126,30 +2138,6 @@ fn retain_cleanup_iteration(
     let sensors = db.sensors_store()?.names();
     let all_store = db.retain_period_store()?;
 
-    // Handle oplog deletion with timestamp-based range deletion
-    let mut from: Vec<u8> = from_timestamp.to_vec();
-    from.push(0x00);
-    from.extend_from_slice(&1_usize.to_be_bytes());
-
-    let mut to: Vec<u8> = cutoffs.oplog.to_be_bytes().to_vec();
-    to.push(0x00);
-    to.extend_from_slice(&usize::MAX.to_be_bytes());
-
-    let store = &all_store.op_log_cf;
-    if from < to
-        && store
-            .db
-            .delete_file_in_range_cf(store.cf, &from, &to)
-            .is_ok()
-    {
-        store.flush()?;
-        if store.db.delete_range_cf(store.cf, &from, &to).is_ok() {
-            store.db.compact_range_cf(store.cf, Some(&from), Some(&to));
-        }
-    } else if from < to {
-        warn!("Failed to delete file in range for operation log");
-    }
-
     for sensor in sensors {
         let mut from: Vec<u8> = sensor.clone();
         from.push(0x00);
@@ -2204,6 +2192,29 @@ fn retain_cleanup_iteration(
         retention_timestamp,
         warned_malformed_series,
     )?;
+
+    // Handle oplog deletion with timestamp-based range deletion
+    let mut from: Vec<u8> = from_timestamp.to_vec();
+    from.push(0x00);
+    from.extend_from_slice(&1_usize.to_be_bytes());
+
+    let mut to: Vec<u8> = cutoffs.oplog.to_be_bytes().to_vec();
+    to.push(0x00);
+    to.extend_from_slice(&usize::MAX.to_be_bytes());
+
+    let store = &all_store.op_log_cf;
+    if store
+        .db
+        .delete_file_in_range_cf(store.cf, &from, &to)
+        .is_ok()
+    {
+        store.flush()?;
+        if store.db.delete_range_cf(store.cf, &from, &to).is_ok() {
+            store.db.compact_range_cf(store.cf, Some(&from), Some(&to));
+        }
+    } else {
+        warn!("Failed to delete file in range for operation log");
+    }
 
     Ok(())
 }

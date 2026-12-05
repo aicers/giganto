@@ -33,13 +33,21 @@ const FIXED_SYSMON_PAGINATION_BASE_TIMESTAMP_NANOS: i64 = 1_704_067_200_000_000_
 
 #[tokio::test]
 async fn merged_sysmon_events_include_timestamp_extremes() {
+    // A kind with no record stands at the extreme time the merge sorts last,
+    // so a record at that extreme ties with it. Registry object add/delete is
+    // the merge's last arm: every arm before it must give way when its own
+    // kind has no record.
     for (timestamp, page) in [(i64::MIN, "last: 1"), (i64::MAX, "first: 1")] {
         let schema = TestSchema::new();
-        insert_file_delete_detected_event(
-            &schema.db.file_delete_detected_store().unwrap(),
-            "src1",
-            timestamp,
-        );
+        let mut key = b"src1\0".to_vec();
+        key.extend_from_slice(&timestamp.to_be_bytes());
+        let value = crate::graphql::endpoint_header::fixtures::registry_object_add_del(None);
+        schema
+            .db
+            .registry_object_add_del_store()
+            .unwrap()
+            .append(&key, &bincode::serialize(&value).unwrap())
+            .unwrap();
         let query = format!(
             r#"{{ sysmonEvents(filter: {{sensor: "src1"}}, {page}) {{ edges {{ node {{ __typename }} }} }} }}"#
         );

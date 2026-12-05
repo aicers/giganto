@@ -1491,10 +1491,11 @@ pub(crate) mod tests {
                 );
                 let response = schema.execute(&query).await;
                 assert!(response.errors.is_empty(), "{query}: {response:?}");
-                // Negative bounds have a separate key-ordering issue.
-                if populated && !time.contains("1677-") {
+                if populated {
                     let edges = &response.data.into_json().unwrap()["connRawEvents"]["edges"];
-                    let expected = usize::from(!time.contains("start: \"2262-"));
+                    let expected = usize::from(
+                        !time.contains("start: \"2262-") && !time.contains("end: \"1677-"),
+                    );
                     assert_eq!(edges.as_array().unwrap().len(), expected, "{query}");
                     if expected == 1 {
                         assert_eq!(edges[0]["node"]["time"], "1970-01-01T00:00:00.000000001Z");
