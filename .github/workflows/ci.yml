@@ -269,7 +269,8 @@ jobs:
             fi
           fi
           echo "Open-file limits after: soft=$(ulimit -Sn) hard=$(ulimit -Hn)"
-          cargo test ${{ matrix.cargo_flags }} --verbose
+          # Bound peak memory while compiling the large macOS test binaries.
+          cargo test ${{ matrix.cargo_flags }} --verbose ${{ runner.os == 'macOS' && '--jobs=1' || '' }}
 
   coverage:
     runs-on: ubuntu-latest
