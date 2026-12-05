@@ -25,7 +25,7 @@ clap = { version = "4", features = ["derive"] }
 config = { version = "0.15", features = ["toml"], default-features = false }
 darling = "0.24"
 futures-util = "0.3"
-giganto-client = { git = "https://github.com/aicers/giganto-client.git", tag = "0.33.0" }
+giganto-client = { git = "https://github.com/aicers/giganto-client.git", tag = "0.35.0" }
 graphql_client = "0.16"
 humantime-serde = "1"
 libc = "0.2"
@@ -55,12 +55,12 @@ rustls = { version = "0.23.46", default-features = false, features = [
 semver = "1"
 # The endpoint entry's wire protocol, TLS configuration and connection state
 # machine, shared with Clumit Endpoint and REview.
-senta-protocol = { git = "https://github.com/aicers/senta-protocol.git", tag = "0.1.0", features = [
+senta-protocol = { git = "https://github.com/aicers/senta-protocol.git", tag = "0.4.0", features = [
     "auth",
     "telemetry",
 ] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 syn = "3"
 tempfile = "3"
 tokio = { version = "1", features = [
@@ -92,7 +92,7 @@ pretty_assertions = "1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex = "1"
 # `test-util` gives tests senta-protocol's deterministic test keys.
-senta-protocol = { git = "https://github.com/aicers/senta-protocol.git", tag = "0.1.0", features = [
+senta-protocol = { git = "https://github.com/aicers/senta-protocol.git", tag = "0.4.0", features = [
     "auth",
     "telemetry",
     "test-util",

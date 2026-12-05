@@ -71,6 +71,7 @@ use self::receiver::{Delivered, Handled};
 pub(crate) use self::{receiver::EndpointFlows, sensors::EndpointSensors};
 use crate::{
     cancellation::{TaskTracker, drain_with_report},
+    comm::StreamDirectChannels,
     datetime::DateTime,
     server::endpoint_server_config,
     storage::Database,
@@ -165,6 +166,7 @@ impl EndpointTls {
 /// streams and its sensor sets.
 #[derive(Clone)]
 struct Entry {
+    stream_direct_channels: StreamDirectChannels,
     list: Arc<EndpointList>,
     database: Database,
     flows: Arc<EndpointFlows>,
@@ -192,7 +194,9 @@ impl Server {
     /// Creates the entry at `address`, serving `tls_config` until a TLS
     /// reload replaces it through `endpoint_tls`, admitting connections by
     /// `list`, handing their telemetry to `flows`, and adding the endpoints
-    /// whose records are stored to `sensors`.
+    /// whose records are stored to `sensors`, and notifying their subscribers.
+    // These are the independent shared resources of one generation.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         address: SocketAddr,
         tls_config: Arc<rustls::ServerConfig>,
@@ -201,12 +205,14 @@ impl Server {
         database: Database,
         flows: Arc<EndpointFlows>,
         sensors: EndpointSensors,
+        stream_direct_channels: StreamDirectChannels,
     ) -> Self {
         Self {
             address,
             tls_config,
             endpoint_tls,
             entry: Entry {
+                stream_direct_channels,
                 list,
                 database,
                 flows,
@@ -468,6 +474,7 @@ async fn run_admitted_by_list<S: AsyncRead + AsyncWrite + Unpin>(
     let admitted = Arc::new(OnceLock::new());
     let config = server_config(pending, entry.database, Arc::clone(&admitted));
     let mut session = Session {
+        stream_direct_channels: entry.stream_direct_channels,
         flows: entry.flows,
         sensors: Arc::clone(&entry.sensors),
         admitted,
@@ -531,6 +538,7 @@ fn server_config(
 
 /// What a connection's telemetry needs beside its protocol state.
 struct Session {
+    stream_direct_channels: StreamDirectChannels,
     flows: Arc<EndpointFlows>,
     sensors: Arc<EndpointSensors>,
     /// The endpoint id the active list admitted the connection as, set at
@@ -588,9 +596,13 @@ impl Session {
         };
         let endpoint_id = receiver.endpoint_id();
         self.receiver = Some(receiver);
-        let (output, stored_at) = match handled {
+        let (output, stored_at, notifications) = match handled {
             Handled::Stopped => return Next::Stopped,
-            Handled::Done { output, stored_at } => (output, stored_at),
+            Handled::Done {
+                output,
+                stored_at,
+                notifications,
+            } => (output, stored_at, notifications),
         };
         if let Some(received) = stored_at
             && self.sensor.is_none()
@@ -601,6 +613,8 @@ impl Session {
         {
             self.sensor = Some(endpoint_id.to_string());
         }
+        // A subscriber can immediately re-read the record through publish.
+        super::publish::notify_endpoint_stream(&self.stream_direct_channels, notifications).await;
         match output {
             ReceiverOutput::Disconnect => {
                 debug!("Endpoint connection from {remote}: closed by its telemetry stream");
@@ -943,6 +957,7 @@ impl Entry {
     /// of its own.
     fn for_test(list: &Arc<EndpointList>, database: &Database, flows: &Arc<EndpointFlows>) -> Self {
         Self {
+            stream_direct_channels: crate::comm::new_stream_direct_channels(),
             list: Arc::clone(list),
             database: database.clone(),
             flows: Arc::clone(flows),
@@ -964,6 +979,7 @@ impl Session {
         let list = Arc::new(EndpointList::new(Duration::from_secs(60)));
         let entry = Entry::for_test(&list, database, &flows);
         Self {
+            stream_direct_channels: entry.stream_direct_channels,
             flows,
             sensors: entry.sensors,
             admitted: Arc::new(OnceLock::new()),
@@ -972,10 +988,17 @@ impl Session {
             stop: CancellationToken::new(),
         }
     }
+
+    async fn message_for_test(&mut self, message: TelemetryMessage) -> Next {
+        let frame = message.to_frame().unwrap();
+        let envelope = Envelope::parse(frame.payload()).unwrap();
+        self.deliver(&envelope, "127.0.0.1:0".parse().unwrap())
+            .await
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod telemetry;
 
     use std::{
@@ -1024,6 +1047,55 @@ mod tests {
         tls_reload::{load_tls_material, test_tls_watch},
     };
 
+    /// Stores a host state batch through the same delivery path that replies
+    /// to an admitted endpoint connection.
+    pub(crate) async fn deliver_host_state(
+        database: &Database,
+        channels: StreamDirectChannels,
+        endpoint_id: Uuid,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        use senta_protocol::telemetry::{OpenStream, RecordBatch};
+
+        use super::receiver::tests::{header, host_state_body, host_state_record, stored_value};
+        let db = database.clone();
+        tokio::task::spawn_blocking(move || {
+            if db.endpoint_entry_id().unwrap().is_none() {
+                db.replace_endpoint_entry_id(ENTRY_ID, None).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let stream = Uuid::from_u128(0x5a);
+        let mut session = Session::for_test(database);
+        session.stream_direct_channels = channels;
+        session.receiver = Some(ReceiverConnection::new(
+            endpoint_id,
+            convert::accepted_kinds(),
+        ));
+        assert!(matches!(
+            session
+                .message_for_test(TelemetryMessage::OpenStream(OpenStream { stream }))
+                .await,
+            Next::Reply(_)
+        ));
+        let record = host_state_record(
+            header(endpoint_id, stream, 1, timestamp),
+            1300,
+            host_state_body(1),
+        );
+        let value = stored_value(&record);
+        assert!(matches!(
+            session
+                .message_for_test(TelemetryMessage::RecordBatch(
+                    RecordBatch::new(stream, vec![record]).unwrap()
+                ))
+                .await,
+            Next::Reply(_)
+        ));
+        value
+    }
+
     const NODE: &str = "001.giganto.node1.example.test";
     const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1057,6 +1129,7 @@ mod tests {
 
     /// An endpoint entry served by a task of the test.
     struct Running {
+        stream_direct_channels: StreamDirectChannels,
         addr: SocketAddr,
         token: CancellationToken,
         handle: JoinHandle<Result<()>>,
@@ -1121,6 +1194,7 @@ mod tests {
             let flows = Arc::new(EndpointFlows::new(db.clone()));
             let runtime_ingest_sensors = crate::comm::new_runtime_ingest_sensors();
             let sensor_change = Arc::new(Notify::new());
+            let stream_direct_channels = crate::comm::new_stream_direct_channels();
             let server = Server::new(
                 SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
                 tls_config,
@@ -1134,6 +1208,7 @@ mod tests {
                     runtime_ingest_sensors.clone(),
                     Some(Arc::clone(&sensor_change)),
                 ),
+                stream_direct_channels.clone(),
             )
             .bind()
             .await
@@ -1142,6 +1217,7 @@ mod tests {
             let token = CancellationToken::new();
             let handle = tokio::spawn(server.run(tls_watch, token.clone(), Duration::from_secs(5)));
             Self {
+                stream_direct_channels,
                 addr,
                 token,
                 handle,
@@ -1493,7 +1569,9 @@ mod tests {
         let mut stream = running.connect(node.ca.root.pem()).await;
         let (_endpoint, entry) = handshake(&mut stream).await;
         let expected_kinds: Vec<AcceptedKind> = [
-            1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 22, 23, 25, 26, 1000, 1100, 1101,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 23, 25, 26, 255, 1000,
+            1001, 1002, 1100, 1101, 1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309,
+            1310, 1311, 1312, 1313,
         ]
         .into_iter()
         .map(|kind| AcceptedKind {

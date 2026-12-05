@@ -293,7 +293,7 @@ pub(crate) fn unconvertible(endpoint_id: Uuid, stream: Uuid, seq: u64) -> Vec<u8
 /// Returns the bytes of a record of a kind the entry does not accept.
 pub(crate) fn unaccepted(endpoint_id: Uuid, stream: Uuid, seq: u64) -> Vec<u8> {
     Record {
-        kind: 4,
+        kind: 18,
         ..process_create_record(header(endpoint_id, stream, seq, BASE), "x.exe")
     }
     .to_bytes()
@@ -428,7 +428,9 @@ impl Node {
             connection,
             Delivered::Message(message),
         ) {
-            Handled::Done { output, stored_at } => (output, stored_at),
+            Handled::Done {
+                output, stored_at, ..
+            } => (output, stored_at),
             Handled::Stopped => panic!("an open connection is not stopped"),
         }
     }
@@ -1464,7 +1466,9 @@ fn an_oversize_batch_is_answered_too_large() {
         Delivered::BatchTooLarge(STREAM),
     );
     match handled {
-        Handled::Done { output, stored_at } => {
+        Handled::Done {
+            output, stored_at, ..
+        } => {
             assert_eq!(output, reply(vec![error(STREAM, TelemetryError::TooLarge)]));
             assert_eq!(stored_at, None);
         }
@@ -1611,5 +1615,508 @@ fn write_until_killed(dir: &std::path::Path) {
         send(batch(STREAM, records));
         seq += 5;
         println!("{WRITTEN_MARK} {seq}");
+    }
+}
+
+/// Builds a host-state record without enforcing sender-only envelope rules.
+pub(crate) fn host_state_record(header: RecordHeader, kind: u16, body: RecordBody) -> Vec<u8> {
+    Record {
+        header,
+        kind,
+        schema: 1,
+        body,
+    }
+    .to_bytes()
+    .unwrap()
+}
+
+pub(crate) fn host_state_body(part: u16) -> RecordBody {
+    RecordBody::encode(
+        &serde_json::json!({"snapshot": 7, "state": "full", "part": part, "parts": 3,
+        "content_hash": "ab".repeat(32), "rows": [{"name": "host"}]}),
+    )
+    .unwrap()
+}
+
+/// Values rejected by the host-state decoder, carried in otherwise valid envelopes.
+pub(crate) fn invalid_host_state_bodies() -> Vec<RecordBody> {
+    struct Bytes([u8; 2]);
+    impl serde::Serialize for Bytes {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_bytes(&self.0)
+        }
+    }
+    #[derive(serde::Serialize)]
+    struct Envelope<T> {
+        snapshot: u64,
+        state: &'static str,
+        part: u16,
+        parts: u16,
+        rows: [std::collections::BTreeMap<&'static str, T>; 1],
+    }
+
+    fn body(value: impl serde::Serialize) -> RecordBody {
+        RecordBody::encode(&Envelope {
+            snapshot: 1,
+            state: "full",
+            part: 1,
+            parts: 1,
+            rows: [std::collections::BTreeMap::from([("value", value)])],
+        })
+        .unwrap()
+    }
+
+    let invalid_scalars = [
+        serde_json::json!(1.5),
+        serde_json::Value::Null,
+        serde_json::json!(u64::MAX),
+    ]
+    .into_iter()
+    .flat_map(|value| {
+        [
+            value.clone(),
+            serde_json::json!([value.clone()]),
+            serde_json::json!({"nested": value}),
+        ]
+    });
+    let mut bodies: Vec<_> = [
+        serde_json::json!([[1]]),
+        serde_json::json!({"nested": {"v": true}}),
+        serde_json::json!([{"v": 1}]),
+        serde_json::json!({"nested": [1]}),
+    ]
+    .into_iter()
+    .chain(invalid_scalars)
+    .map(body)
+    .collect();
+    bodies.extend([
+        body(Bytes([1, 2])),
+        body([Bytes([1, 2])]),
+        body(std::collections::BTreeMap::from([(
+            "nested",
+            Bytes([1, 2]),
+        )])),
+    ]);
+    let below_min = i128::from(i64::MIN) - 1;
+    bodies.extend([
+        body(below_min),
+        body([below_min]),
+        body(std::collections::BTreeMap::from([("nested", below_min)])),
+    ]);
+    bodies
+}
+
+#[test]
+fn all_host_state_kinds_are_stored_and_acknowledged() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let records: Vec<_> = (1300..=1313)
+        .enumerate()
+        .map(|(i, kind)| {
+            host_state_record(
+                header(ENDPOINT, STREAM, u64::try_from(i).unwrap() + 1, BASE),
+                kind,
+                host_state_body(1),
+            )
+        })
+        .collect();
+    assert_eq!(
+        node.send(&mut conn, batch(STREAM, records.clone())),
+        reply(vec![ack(STREAM, 14)])
+    );
+    let rows = node.db.entries_for_test("endpoint host state").unwrap();
+    assert_eq!(rows.len(), 14);
+    for (i, (key, value)) in rows.into_iter().enumerate() {
+        assert_eq!(
+            key,
+            record_key(&ENDPOINT.to_string(), BASE + i64::try_from(i).unwrap())
+        );
+        assert_eq!(value, stored_value(&records[i]));
+        let stored: giganto_client::ingest::host_state::HostState =
+            bincode::deserialize(&value).unwrap();
+        assert_eq!(stored.kind, 1300 + u16::try_from(i).unwrap());
+        assert_eq!(stored.endpoint.event_time, BASE);
+    }
+}
+
+#[test]
+fn host_state_parts_at_the_same_time_take_distinct_keys() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let records: Vec<_> = (1..=2)
+        .map(|part| {
+            host_state_record(
+                header(ENDPOINT, STREAM, u64::from(part), BASE),
+                1300,
+                host_state_body(part),
+            )
+        })
+        .collect();
+    assert_eq!(
+        node.send(&mut conn, batch(STREAM, records.clone())),
+        reply(vec![ack(STREAM, 2)])
+    );
+    let rows = node.db.entries_for_test("endpoint host state").unwrap();
+    assert_eq!(rows.len(), 2);
+    for (i, (key, value)) in rows.into_iter().enumerate() {
+        assert_eq!(
+            key,
+            record_key(&ENDPOINT.to_string(), BASE + i64::try_from(i).unwrap())
+        );
+        assert_eq!(value, stored_value(&records[i]));
+        let stored: giganto_client::ingest::host_state::HostState =
+            bincode::deserialize(&value).unwrap();
+        assert_eq!(stored.part, u16::try_from(i).unwrap() + 1);
+        assert_eq!(stored.snapshot, 7);
+        assert_eq!(stored.endpoint.event_time, BASE);
+    }
+}
+
+#[test]
+fn host_state_receiver_accepts_only_schema_one() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    for (i, kind) in (1300..=1313).enumerate() {
+        let seq = u64::try_from(i).unwrap() + 1;
+        let mut record = Record {
+            header: header(ENDPOINT, STREAM, seq, BASE),
+            kind,
+            schema: 1,
+            body: host_state_body(1),
+        };
+        for schema in [0, 2, u16::MAX] {
+            record.schema = schema;
+            assert_eq!(
+                node.send(&mut conn, batch(STREAM, vec![record.to_bytes().unwrap()])),
+                reply(vec![
+                    ack(STREAM, seq - 1),
+                    error(STREAM, TelemetryError::UnsupportedKind)
+                ]),
+                "kind {kind}, schema {schema}"
+            );
+            assert_eq!(
+                node.db
+                    .entries_for_test("endpoint host state")
+                    .unwrap()
+                    .len(),
+                i,
+                "an unsupported schema stores nothing"
+            );
+            assert_eq!(node.losses(), Vec::<(Vec<u8>, Vec<u8>)>::new());
+        }
+        record.schema = 1;
+        let bytes = record.to_bytes().unwrap();
+        assert_eq!(
+            node.send(&mut conn, batch(STREAM, vec![bytes.clone()])),
+            reply(vec![ack(STREAM, seq)])
+        );
+        let rows = node.db.entries_for_test("endpoint host state").unwrap();
+        assert_eq!(rows.len(), i + 1);
+        assert_eq!(rows.last().unwrap().1, stored_value(&bytes));
+    }
+}
+
+/// A body with all required fields but an invalid SHA-256 byte-string length.
+pub(crate) fn invalid_amsi_body() -> RecordBody {
+    struct BadHash;
+    impl serde::Serialize for BadHash {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_bytes(&[0xab; 31])
+        }
+    }
+    #[derive(serde::Serialize)]
+    struct Body {
+        app_name: &'static str,
+        app_family: &'static str,
+        content_state: &'static str,
+        original_size: u64,
+        truncated: bool,
+        content_sha256: BadHash,
+        provider_dropped: u64,
+    }
+    RecordBody::encode(&Body {
+        app_name: "PowerShell",
+        app_family: "powershell",
+        content_state: "suppressed",
+        original_size: 0,
+        truncated: false,
+        content_sha256: BadHash,
+        provider_dropped: 0,
+    })
+    .unwrap()
+}
+
+pub(crate) fn amsi_body(content_bytes: Option<Vec<u8>>) -> RecordBody {
+    use senta_protocol::telemetry::amsi::AmsiScanBody;
+    let full = content_bytes.is_some();
+    let original_size = content_bytes
+        .as_ref()
+        .map_or(0, |bytes| u64::try_from(bytes.len()).unwrap());
+    AmsiScanBody {
+        app_name: "PowerShell".to_owned(),
+        app_family: "powershell".to_owned(),
+        content_name: None,
+        session: None,
+        process_id: None,
+        process_start_time: None,
+        process_image: None,
+        user_sid: None,
+        content_state: if full { "full" } else { "suppressed" }.to_owned(),
+        content_text: None,
+        content_bytes,
+        original_size,
+        truncated: false,
+        content_sha256: [0xab; 32],
+        stored_sha256: full.then_some([0xcd; 32]),
+        suppressed_count: (!full).then_some(3),
+        provider_dropped: 0,
+    }
+    .to_body()
+    .unwrap()
+}
+
+/// A record of each newly accepted kind, without a process key.
+pub(crate) fn depth_records(endpoint_id: Uuid, stream: Uuid) -> Vec<Vec<u8>> {
+    use senta_protocol::telemetry::etw::WindowsEtwBody;
+    let bodies = [
+        (
+            kind::SYSMON_SERVICE_STATE_CHANGE,
+            sysmon::Body::from(sysmon::ServiceStateChange {
+                state: Some("Started".to_owned()),
+                version: Some("15".to_owned()),
+                schema_version: Some("4.9".to_owned()),
+            })
+            .to_record_body()
+            .unwrap(),
+        ),
+        (
+            kind::SYSMON_CONFIG_CHANGE,
+            sysmon::Body::from(sysmon::ConfigChange {
+                configuration: Some("config.xml".to_owned()),
+                configuration_file_hash: Some("SHA256=abCD".to_owned()),
+            })
+            .to_record_body()
+            .unwrap(),
+        ),
+        (
+            kind::SYSMON_ERROR,
+            sysmon::Body::from(sysmon::ErrorReport {
+                id: Some("1".to_owned()),
+                description: Some("error".to_owned()),
+            })
+            .to_record_body()
+            .unwrap(),
+        ),
+        (kind::AMSI_SCAN, amsi_body(None)),
+        (
+            kind::WINDOWS_ETW,
+            WindowsEtwBody {
+                provider: "Provider".to_owned(),
+                provider_guid: Uuid::from_u128(0x1234),
+                event_id: 42,
+                version: 1,
+                level: 2,
+                opcode: 3,
+                task: 4,
+                keywords: 5,
+                process_id: 6,
+                thread_id: 7,
+                process_start_time: None,
+                process_image: None,
+                properties: Vec::new(),
+            }
+            .to_body()
+            .unwrap(),
+        ),
+    ];
+    bodies
+        .into_iter()
+        .enumerate()
+        .map(|(i, (kind, body))| {
+            Record {
+                header: RecordHeader {
+                    process_key: None,
+                    ..header(endpoint_id, stream, u64::try_from(i).unwrap() + 1, BASE)
+                },
+                kind,
+                schema: 1,
+                body,
+            }
+            .to_bytes()
+            .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn the_five_depth_kinds_are_stored_and_acknowledged() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let records = depth_records(ENDPOINT, STREAM);
+    assert_eq!(
+        node.send(&mut conn, batch(STREAM, records.clone())),
+        reply(vec![ack(STREAM, 5)])
+    );
+    for (bytes, family) in records.iter().zip([
+        "sysmon service state change",
+        "sysmon config change",
+        "sysmon error",
+        "endpoint amsi",
+        "endpoint etw",
+    ]) {
+        let rows = node.db.entries_for_test(family).unwrap();
+        assert_eq!(
+            rows,
+            vec![(record_key(&ENDPOINT.to_string(), BASE), stored_value(bytes))],
+            "{family}"
+        );
+    }
+    assert_eq!(node.losses(), Vec::new());
+}
+
+#[test]
+fn the_five_depth_kinds_accept_only_schema_one() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    for bytes in depth_records(ENDPOINT, STREAM) {
+        let mut record = Record::from_bytes(&bytes).unwrap();
+        let seq = record.header.seq;
+        let family = convert::convert(record.clone())
+            .unwrap()
+            .event
+            .column_family();
+        for schema in [0, 2, u16::MAX] {
+            record.schema = schema;
+            assert_eq!(
+                node.send(&mut conn, batch(STREAM, vec![record.to_bytes().unwrap()])),
+                reply(vec![
+                    ack(STREAM, seq - 1),
+                    error(STREAM, TelemetryError::UnsupportedKind)
+                ]),
+                "kind {}, schema {schema}",
+                record.kind
+            );
+            assert_eq!(node.db.entries_for_test(family).unwrap(), Vec::new());
+            assert_eq!(node.losses(), Vec::new());
+        }
+        assert_eq!(
+            node.send(&mut conn, batch(STREAM, vec![bytes.clone()])),
+            reply(vec![ack(STREAM, seq)])
+        );
+        assert_eq!(
+            node.db.entries_for_test(family).unwrap(),
+            vec![(
+                record_key(&ENDPOINT.to_string(), BASE),
+                stored_value(&bytes)
+            )]
+        );
+    }
+}
+
+#[test]
+fn an_amsi_bad_hash_is_a_conversion_loss_and_the_next_record_is_stored() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let bad = host_state_record(
+        header(ENDPOINT, STREAM, 1, BASE),
+        kind::AMSI_SCAN,
+        invalid_amsi_body(),
+    );
+    let next = host_state_record(
+        header(ENDPOINT, STREAM, 2, BASE + 1),
+        kind::AMSI_SCAN,
+        amsi_body(None),
+    );
+    assert_eq!(
+        node.send(&mut conn, batch(STREAM, vec![bad.clone(), next.clone()])),
+        reply(vec![ack(STREAM, 2)])
+    );
+    assert_eq!(
+        node.db.entries_for_test("endpoint amsi").unwrap(),
+        vec![(
+            record_key(&ENDPOINT.to_string(), BASE + 1),
+            stored_value(&next)
+        )]
+    );
+    let losses = node.losses();
+    assert_eq!(losses.len(), 1);
+    let mut prefix = endpoint_stream_key(ENTRY, ENDPOINT, STREAM).to_vec();
+    prefix.extend_from_slice(&1_u64.to_be_bytes());
+    prefix.extend_from_slice(&1_u64.to_be_bytes());
+    prefix.push(LossReason::ConversionFailure.code());
+    assert!(losses[0].0.starts_with(&prefix));
+    assert_eq!(losses[0].1, convert_error(&bad).as_bytes());
+    assert!(convert_error(&bad).contains("does not decode"));
+}
+
+#[test]
+fn a_128_kib_amsi_content_is_stored_whole() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let content: Vec<_> = (0..131_072)
+        .map(|i| u8::try_from(i % 256).unwrap())
+        .collect();
+    let bytes = host_state_record(
+        header(ENDPOINT, STREAM, 1, BASE),
+        kind::AMSI_SCAN,
+        amsi_body(Some(content.clone())),
+    );
+    assert_eq!(
+        node.send(&mut conn, batch(STREAM, vec![bytes.clone()])),
+        reply(vec![ack(STREAM, 1)])
+    );
+    let rows = node.db.entries_for_test("endpoint amsi").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, stored_value(&bytes));
+    let stored: giganto_client::ingest::log::Amsi = bincode::deserialize(&rows[0].1).unwrap();
+    assert_eq!(stored.content_bytes, Some(content));
+    assert_eq!(node.losses(), Vec::new());
+}
+
+#[test]
+fn notifications_accumulate_successful_writes_and_exclude_a_failed_change_set() {
+    use senta_protocol::telemetry::{ReceiverRecord, ReceiverStore};
+
+    let node = Node::open(tempfile::tempdir().unwrap(), Some(1));
+    let mut store = node.flows.store();
+    let change = |seq, time| {
+        ReceiverChange::AppendRecord(ReceiverRecord {
+            endpoint_id: ENDPOINT,
+            stream: STREAM,
+            seq,
+            bytes: host_state_record(
+                header(ENDPOINT, STREAM, seq, time),
+                1300,
+                host_state_body(1),
+            ),
+        })
+    };
+    store.write(ENTRY, vec![change(1, BASE)]).unwrap();
+    store.write(ENTRY, vec![change(2, BASE + 1)]).unwrap();
+    store.write(ENTRY, Vec::new()).unwrap();
+    // The first record of this batch finds a key, but the second exhausts
+    // the probe limit. Neither is committed or collected.
+    assert!(
+        store
+            .write(ENTRY, vec![change(3, BASE + 2), change(4, BASE)])
+            .is_err()
+    );
+    let notifications = store.notifications.take();
+    assert_eq!(notifications.len(), 2);
+    let rows = node.db.entries_for_test("endpoint host state").unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, notification) in rows.iter().zip(notifications) {
+        assert_eq!(
+            row.0,
+            record_key(&notification.sensor, notification.timestamp)
+        );
+        assert_eq!(*row.1, notification.value);
     }
 }

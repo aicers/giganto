@@ -43,3 +43,108 @@ MAC strings, and explicit `null` values. In both formats, the time metadata
 uses the storage key, while the payload retains the original receipt time:
 JSON writes `start_time` as integer nanoseconds, and TSV uses the client's
 formatted date and time.
+
+## Endpoint host state
+
+The endpoint entry accepts senta-protocol host-state kinds 1300–1313 at schema
+version 1 and stores all fourteen in `endpoint host state`. Endpoint customer
+data deletion also removes these records. Bodies rejected by the host-state
+decoder are recorded as conversion-failure losses, and subsequent valid records
+can still be stored.
+
+Use `endpointHostStateRawEvents` with an `EndpointHostStateFilter` containing
+`sensor` (the endpoint ID), optional storage-key `time`, senta `kind` number,
+and `state` (`FULL`, `UNCHANGED`, or `FAILED`). The query supports
+`first`/`last`/`after`/`before` pagination and cluster forwarding. Kind and state
+filters apply before pagination; a kind outside 0–65535 matches no records.
+
+Nodes expose `time`, `kind`, `snapshot`, `state`, `part`, `parts`, `contentHash`,
+`sameAs`, `partial`, `error { code message }`, `rows`, and `endpoint`.
+`snapshot` and `sameAs` are decimal strings. Each `rows` element is a JSON
+object encoded as a string, preserving stored field order and value types.
+Records without rows return `[]`; absent optional values are `null`.
+
+For exports, select `protocol: "endpoint host state"` and `exportType: "csv"`
+or `"json"`. Only `sensorId` and `time` filters are accepted. CSV produces
+tab-separated storage time, sensor, snapshot envelope and endpoint header
+columns without row contents. JSON uses snake_case envelope fields, lowercase
+states, explicit `null` values and an endpoint header object. Its `rows` is an
+array of JSON objects, retaining field order and repeated names.
+
+The `statistics` query accepts `protocols: ["endpoint_host_state"]` and
+includes `HostState` counts when no protocol filter is given. It reports only
+counts present in statistics records; endpoints currently send no statistics,
+and the query does not derive counts from stored host-state snapshots.
+
+Publish consumers can subscribe to `RequestStreamRecord::EndpointHostState`
+with a semi-supervised stream, targeting an endpoint ID or the all-sensors
+value. The stream sends a start message and then newly stored records, with
+no replay. Notifications contain the stored-key timestamp, endpoint ID and
+stored `HostState` bytes, and are queued before the endpoint's acknowledgement.
+Colliding timestamps advance by 1 ns without changing the payload's event
+time. Time series generator subscriptions for this record type are refused.
+
+Publish range and re-read requests use kind `endpoint_host_state` and endpoint
+IDs as sensors, including forwarding to cluster peers. `ReqRange` reads
+`[start, end)` in stored-key order up to `count`; `RawData` re-reads exact
+stored-key times. `MultiSourceRange` and `RawDataWithStatus` also return each
+source's status. Responses use the client's `HostState` CSV line followed by
+a JSON column containing all rows. The endpoint entry sends real-time
+notifications only for host state.
+
+The new column family changes the stored format and requires a minor release.
+Earlier releases of the same minor cannot open a database containing it.
+
+## Sysmon service, configuration and error events
+
+The endpoint entry accepts senta-protocol kinds 4, 16 and 255 at schema version
+1 and stores their endpoint headers with the records. Missing body fields
+become empty strings. Endpoint customer data deletion also removes these records.
+
+Use `sysmonServiceStateChangeEvents`, `sysmonConfigChangeEvents` and
+`sysmonErrorEvents` with `SysmonEventFilter` to filter by endpoint ID (`sensor`),
+storage-key time and `agentId`, with forward or backward connection paging.
+The corresponding `searchSysmonServiceStateChangeEvents`,
+`searchSysmonConfigChangeEvents` and `searchSysmonErrorEvents` queries take
+`SearchFilter` and return matching stored times. `sysmonEvents` includes all
+three types in time order. Cluster peers return the same fields, including
+`endpoint`, which is `null` for records without a header.
+
+Export protocols are `sysmon service state change`, `sysmon config change` and
+`sysmon error`, with `exportType: "csv"` or `exportType: "json"` and the usual
+Sysmon filters. CSV uses tab-separated time, sensor and client record fields.
+JSON includes `time`, `sensor`, `agent_name`, `agent_id`, the body fields in
+snake_case and `endpoint` (an object or `null`).
+
+These column families change the stored format: earlier releases of the same
+minor cannot open a database containing them.
+
+## Endpoint AMSI and ETW records
+
+The endpoint entry accepts senta-protocol kinds 1001 (AMSI) and 1002 (ETW) at
+schema version 1. It preserves decoded content, optional fields and ETW property
+order without enforcing sender content rules. Bodies rejected by the decoder
+become conversion-failure losses; subsequent valid records can still be stored.
+Endpoint customer data deletion also removes these records.
+
+Use `endpointAmsiRawEvents` with required `sensor` (the endpoint ID), optional
+storage-key `time`, `appFamily`, `contentSha256` and `contentState` filters.
+Use `endpointEtwRawEvents` with `sensor`, optional `time`, `provider` and
+`eventId`. Filters combine with AND before `first`/`last`/`after`/`before`
+pagination. SHA-256 matching ignores ASCII case; family, state and provider
+matching is exact. Both queries forward to the cluster peer holding the endpoint.
+
+AMSI nodes include the stored text or lowercase hexadecimal bytes and preserve
+unknown family and state strings. ETW nodes include ordered
+`properties { name text bytes }`, with bytes in lowercase hexadecimal and an
+empty list when no properties exist. Absent optional values are `null`.
+
+Export protocols are `endpoint amsi` and `endpoint etw`, with
+`exportType: "csv"` or `"json"`. Only `sensorId` and `time` filters are accepted.
+CSV uses tab-separated storage time, sensor and client record fields; AMSI
+content is represented only by byte lengths. JSON includes every stored field
+in snake_case, AMSI bodies, hexadecimal bytes, explicit `null` values and the
+endpoint header. Process start times use the header event-time string format.
+
+These column families change the stored format: earlier releases of the same
+minor cannot open a database containing them.

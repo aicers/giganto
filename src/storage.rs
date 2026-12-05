@@ -22,7 +22,8 @@ use anyhow::{Context, Result, anyhow, bail};
 pub use giganto_client::ingest::network::{Conn, Http, Ntlm, Smtp, Ssh, Tls};
 use giganto_client::ingest::{
     Packet,
-    log::{Auditd, Journald, Log, OpLog, SecuLog, WindowsEventLog},
+    host_state::HostState,
+    log::{Amsi, Auditd, Etw, Journald, Log, OpLog, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
         Arp, Bootp, DceRpc, Dhcp, Dns, Ftp, Icmp, Kerberos, Ldap,
@@ -34,6 +35,7 @@ use giganto_client::ingest::{
         FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded, NetworkConnection,
         PipeEvent, ProcessAccess, ProcessCreate, ProcessTampering, ProcessTerminated,
         RawAccessRead, RegistryKeyValueRename, RegistryObjectAddDel, RegistryValueSet,
+        SysmonConfigChange, SysmonError, SysmonServiceStateChange,
     },
     timeseries::PeriodicTimeSeries,
 };
@@ -59,7 +61,7 @@ use crate::{
     graphql::{RawEventFilter, TIMESTAMP_SIZE},
 };
 
-pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 51] = [
+pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 57] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -102,6 +104,9 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 51] = [
     "netflow5",
     "netflow9",
     "seculog",
+    "sysmon service state change",
+    "sysmon config change",
+    "sysmon error",
     "driver load",
     "create remote thread",
     "raw access read",
@@ -111,6 +116,9 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 51] = [
     "endpoint journald",
     "endpoint auditd",
     "arp",
+    "endpoint host state",
+    "endpoint amsi",
+    "endpoint etw",
 ];
 /// The column family naming every sensor whose events are stored, with the
 /// time it was last active; retention walks these names.
@@ -1003,6 +1011,40 @@ impl Database {
         ))
     }
 
+    /// Returns the store for sysmon event `SysmonServiceStateChange`.
+    pub(crate) fn sysmon_service_state_change_store(
+        &self,
+    ) -> Result<RawEventStore<'_, SysmonServiceStateChange>> {
+        let cf = self.get_cf_handle("sysmon service state change")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for sysmon event `SysmonConfigChange`.
+    pub(crate) fn sysmon_config_change_store(
+        &self,
+    ) -> Result<RawEventStore<'_, SysmonConfigChange>> {
+        let cf = self.get_cf_handle("sysmon config change")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for sysmon event `SysmonError`.
+    pub(crate) fn sysmon_error_store(&self) -> Result<RawEventStore<'_, SysmonError>> {
+        let cf = self.get_cf_handle("sysmon error")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
     /// Returns the store for sysmon event `CreateRemoteThread` (#8).
     pub fn create_remote_thread_store(&self) -> Result<RawEventStore<'_, CreateRemoteThread>> {
         let cf = self.get_cf_handle("create remote thread")?;
@@ -1066,6 +1108,48 @@ impl Database {
     /// Returns the store for endpoint auditd records.
     pub fn endpoint_auditd_store(&self) -> Result<RawEventStore<'_, Auditd>> {
         let cf = self.get_cf_handle("endpoint auditd")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for endpoint Amsi records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint Amsi column family is unavailable.
+    pub(crate) fn endpoint_amsi_store(&self) -> Result<RawEventStore<'_, Amsi>> {
+        let cf = self.get_cf_handle("endpoint amsi")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for endpoint Etw records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint Etw column family is unavailable.
+    pub(crate) fn endpoint_etw_store(&self) -> Result<RawEventStore<'_, Etw>> {
+        let cf = self.get_cf_handle("endpoint etw")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for endpoint host state snapshots.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint host state column family is unavailable.
+    pub(crate) fn endpoint_host_state_store(&self) -> Result<RawEventStore<'_, HostState>> {
+        let cf = self.get_cf_handle("endpoint host state")?;
         Ok(RawEventStore::new(
             &self.db,
             cf,
@@ -1331,21 +1415,28 @@ impl<'db, T> RawEventStore<'db, T> {
     }
 }
 
-impl<'db, T: DeserializeOwned> RawEventStore<'db, T> {
-    /// Iterate the legacy signed timestamp encoding in chronological order.
+impl<'db, T> RawEventStore<'db, T> {
+    /// Returns the undecoded records under `prefix` whose timestamp, the
+    /// eight bytes right after `prefix`, is in `[start, end)`, in timestamp
+    /// order.
     ///
-    /// Negative and non-negative timestamps form two individually ordered
-    /// ranges in RocksDB. Keep the stored keys unchanged and visit those
-    /// ranges in signed order instead.
+    /// A key holds its timestamp as a big-endian `i64`, so every negative
+    /// timestamp sorts after every non-negative one. The stored keys stay as
+    /// they are: the range is read as two key ranges, the negative timestamps
+    /// and the non-negative ones, in the order `direction` visits them. An
+    /// omitted bound is unbounded. With `cursor`, reading resumes strictly
+    /// after that key, or strictly before it in reverse.
+    // The two key ranges share their bounds and cursor handling, which would
+    // be harder to follow split across functions.
     #[allow(clippy::too_many_lines)]
-    pub fn timestamp_range_iter(
+    pub(crate) fn timestamp_range_raw_iter(
         &self,
         prefix: &[u8],
         start: Option<DateTime>,
         end: Option<DateTime>,
         cursor: Option<&[u8]>,
         direction: Direction,
-    ) -> impl Iterator<Item = Result<KeyValue<T>>> + 'db + use<'db, T>
+    ) -> impl Iterator<Item = Result<RawValue, rocksdb::Error>> + 'db + use<'db, T>
     where
         T: 'db,
     {
@@ -1428,9 +1519,7 @@ impl<'db, T: DeserializeOwned> RawEventStore<'db, T> {
                         }),
                 }
             };
-            iterators.push(BoundaryIter::new(
-                self.db.iterator_cf_opt(self.cf, options, mode),
-            ));
+            iterators.push(self.db.iterator_cf_opt(self.cf, options, mode));
         }
         iterators.into_iter().flatten().filter(move |item| {
             let Ok((key, _)) = item else {
@@ -1457,6 +1546,32 @@ impl<'db, T: DeserializeOwned> RawEventStore<'db, T> {
             }
             true
         })
+    }
+}
+
+impl<'db, T: DeserializeOwned> RawEventStore<'db, T> {
+    /// Returns the records under `prefix` whose timestamp is in
+    /// `[start, end)`, decoded, in timestamp order.
+    ///
+    /// See [`Self::timestamp_range_raw_iter`] for how the range, `cursor` and
+    /// `direction` are read. A record that fails to decode is an error item;
+    /// reading continues past it.
+    pub(crate) fn timestamp_range_iter(
+        &self,
+        prefix: &[u8],
+        start: Option<DateTime>,
+        end: Option<DateTime>,
+        cursor: Option<&[u8]>,
+        direction: Direction,
+    ) -> impl Iterator<Item = Result<KeyValue<T>>> + 'db + use<'db, T>
+    where
+        T: 'db,
+    {
+        self.timestamp_range_raw_iter(prefix, start, end, cursor, direction)
+            .map(|item| {
+                let (key, value) = item?;
+                Ok((key, bincode::deserialize::<T>(&value)?))
+            })
     }
 
     #[cfg(test)]
@@ -1804,16 +1919,66 @@ pub type KeyValue<T> = (Box<[u8]>, T);
 pub type CheckedValue = Result<Option<Vec<u8>>, rocksdb::Error>;
 pub type RawValue = (Box<[u8]>, Box<[u8]>);
 
+#[cfg(test)]
+thread_local! {
+    static FILTERED_ITER_ERROR: std::cell::RefCell<Option<(rocksdb::Error, bool, Option<&'static str>)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn inject_filtered_iter_error(error: rocksdb::Error) {
+    FILTERED_ITER_ERROR.with(|slot| *slot.borrow_mut() = Some((error, false, None)));
+}
+
+#[cfg(test)]
+pub(crate) fn inject_filtered_iter_error_after_record(error: rocksdb::Error) {
+    FILTERED_ITER_ERROR.with(|slot| *slot.borrow_mut() = Some((error, true, None)));
+}
+
+#[cfg(test)]
+pub(crate) fn inject_filtered_iter_error_for<T>(error: rocksdb::Error, after_record: bool) {
+    FILTERED_ITER_ERROR.with(|slot| {
+        *slot.borrow_mut() = Some((error, after_record, Some(std::any::type_name::<T>())));
+    });
+}
+
 pub struct FilteredIter<'d, T, F: RawEventFilter = crate::graphql::NetworkFilter> {
-    inner: Box<dyn Iterator<Item = Result<KeyValue<T>>> + 'd>,
+    inner: Box<dyn Iterator<Item = Result<RawValue, rocksdb::Error>> + 'd>,
     filter: &'d F,
+    /// The number of records skipped because they failed to deserialize,
+    /// reported once when the iterator is dropped.
+    skipped: usize,
+    /// The sensor in the key of the first skipped record, reported with
+    /// `skipped`.
+    skipped_sensor: Option<String>,
+    #[cfg(test)]
+    returned_record: bool,
+    kind: PhantomData<fn() -> T>,
 }
 
 impl<'d, T, F: RawEventFilter> FilteredIter<'d, T, F> {
-    pub fn new(inner: impl Iterator<Item = Result<KeyValue<T>>> + 'd, filter: &'d F) -> Self {
+    pub fn new(
+        inner: impl Iterator<Item = Result<RawValue, rocksdb::Error>> + 'd,
+        filter: &'d F,
+    ) -> Self {
         Self {
             inner: Box::new(inner),
             filter,
+            skipped: 0,
+            skipped_sensor: None,
+            #[cfg(test)]
+            returned_record: false,
+            kind: PhantomData,
+        }
+    }
+}
+
+impl<T, F: RawEventFilter> Drop for FilteredIter<'_, T, F> {
+    fn drop(&mut self) {
+        if self.skipped > 0 {
+            let kind = std::any::type_name::<T>();
+            let kind = kind.rsplit("::").next().unwrap_or(kind);
+            let sensor = self.skipped_sensor.as_deref().unwrap_or_default();
+            warn!(kind = %kind, %sensor, skipped = self.skipped, "Failed to decode events");
         }
     }
 }
@@ -1822,10 +1987,42 @@ impl<T, F: RawEventFilter> Iterator for FilteredIter<'_, T, F>
 where
     T: DeserializeOwned + EventFilter,
 {
-    type Item = KeyValue<T>;
+    type Item = Result<KeyValue<T>, rocksdb::Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some(Ok(elem)) = self.inner.next() {
+        loop {
+            #[cfg(test)]
+            let injected = FILTERED_ITER_ERROR.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.as_ref().is_some_and(|(_, after_record, target)| {
+                    target.is_none_or(|target| target == std::any::type_name::<T>())
+                        && (!after_record || self.returned_record)
+                }) {
+                    slot.take().map(|(error, _, _)| error)
+                } else {
+                    None
+                }
+            });
+            #[cfg(not(test))]
+            let injected: Option<rocksdb::Error> = None;
+            let item = if let Some(error) = injected {
+                Err(error)
+            } else {
+                self.inner.next()?
+            };
+            let (key, value) = match item {
+                Ok(item) => item,
+                Err(error) => return Some(Err(error)),
+            };
+            let Ok(value) = bincode::deserialize::<T>(&value) else {
+                self.skipped += 1;
+                if self.skipped_sensor.is_none() {
+                    let sensor = key.split(|&byte| byte == 0).next().unwrap_or_default();
+                    self.skipped_sensor = Some(String::from_utf8_lossy(sensor).into_owned());
+                }
+                continue;
+            };
+            let elem = (key, value);
             if let Ok(true) = self.filter.check(
                 elem.1.orig_addr(),
                 elem.1.resp_addr(),
@@ -1838,10 +2035,13 @@ where
                 elem.1.agent_id(),
                 elem.1.service_name(),
             ) {
-                return Some(elem);
+                #[cfg(test)]
+                {
+                    self.returned_record = true;
+                }
+                return Some(Ok(elem));
             }
         }
-        None
     }
 }
 
@@ -2646,6 +2846,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use anyhow::anyhow;
+    use giganto_client::ingest::host_state::HostState;
     use giganto_client::ingest::network::Conn;
     use rocksdb::WriteBatch;
     use tempfile::TempDir;
@@ -4276,7 +4477,7 @@ mod tests {
     }
 
     /// The record column families of the endpoint record kinds.
-    const ENDPOINT_RECORD_CFS: [&str; 8] = [
+    const ENDPOINT_RECORD_CFS: [&str; 9] = [
         "driver load",
         "create remote thread",
         "raw access read",
@@ -4285,6 +4486,7 @@ mod tests {
         "endpoint windows event log",
         "endpoint journald",
         "endpoint auditd",
+        "endpoint host state",
     ];
 
     #[test]
@@ -4303,6 +4505,7 @@ mod tests {
         assert!(db.endpoint_windows_event_log_store().is_ok());
         assert!(db.endpoint_journald_store().is_ok());
         assert!(db.endpoint_auditd_store().is_ok());
+        assert!(db.endpoint_host_state_store().is_ok());
     }
 
     #[tokio::test]
@@ -5284,5 +5487,326 @@ mod tests {
         assert_eq!(records[0].0.as_ref(), conn_key("sensor", 100));
         assert_eq!(records[1].0.as_ref(), conn_key("sensor", 101));
         assert!(records.iter().all(|(_, value)| value.as_ref() == bytes));
+    }
+    #[test]
+    fn amsi_roundtrip_reopen_and_retention() {
+        use crate::graphql::endpoint_content::tests::amsi_records;
+        let (dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        assert!(RAW_DATA_COLUMN_FAMILY_NAMES.contains(&"endpoint amsi"));
+        let store = db.endpoint_amsi_store().unwrap();
+        let record = amsi_records().into_iter().next().unwrap();
+        let bytes = bincode::serialize(&record).unwrap();
+        for at in [99, 100, 101] {
+            store.append(&conn_key("endpoint", at), &bytes).unwrap();
+        }
+        for (_, read) in store.iter_forward().map(Result::unwrap) {
+            assert_eq!(
+                bincode::deserialize::<giganto_client::ingest::log::Amsi>(&read).unwrap(),
+                record
+            );
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let kept = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(kept[1].0.as_ref(), conn_key("endpoint", 101));
+        assert!(kept.iter().all(|(_, value)| value.as_ref() == bytes));
+        db.conn_store()
+            .unwrap()
+            .append(b"existing", b"unchanged")
+            .unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("endpoint amsi").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(
+            db.endpoint_amsi_store()
+                .unwrap()
+                .iter_forward()
+                .next()
+                .is_none()
+        );
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), b"existing")
+                .unwrap()
+                .unwrap(),
+            b"unchanged"
+        );
+    }
+
+    #[test]
+    fn etw_roundtrip_reopen_and_retention() {
+        use crate::graphql::endpoint_content::tests::etw_records;
+        let (dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        assert!(RAW_DATA_COLUMN_FAMILY_NAMES.contains(&"endpoint etw"));
+        let store = db.endpoint_etw_store().unwrap();
+        let record = etw_records().into_iter().next().unwrap();
+        let bytes = bincode::serialize(&record).unwrap();
+        for at in [99, 100, 101] {
+            store.append(&conn_key("endpoint", at), &bytes).unwrap();
+        }
+        for (_, read) in store.iter_forward().map(Result::unwrap) {
+            assert_eq!(
+                bincode::deserialize::<giganto_client::ingest::log::Etw>(&read).unwrap(),
+                record
+            );
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let kept = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(kept[1].0.as_ref(), conn_key("endpoint", 101));
+        assert!(kept.iter().all(|(_, value)| value.as_ref() == bytes));
+        db.conn_store()
+            .unwrap()
+            .append(b"existing", b"unchanged")
+            .unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("endpoint etw").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(
+            db.endpoint_etw_store()
+                .unwrap()
+                .iter_forward()
+                .next()
+                .is_none()
+        );
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), b"existing")
+                .unwrap()
+                .unwrap(),
+            b"unchanged"
+        );
+    }
+
+    #[test]
+    fn host_state_column_family_reopens_without_changing_existing_records() {
+        let (dir, db) = setup_db();
+        let key = conn_key("endpoint", 10);
+        let record = crate::graphql::endpoint_host_state::tests::records()
+            .into_iter()
+            .next()
+            .unwrap();
+        let store = db.endpoint_host_state_store().unwrap();
+        store
+            .append(&key, &bincode::serialize(&record).unwrap())
+            .unwrap();
+        let (_, read) = store.iter_forward().next().unwrap().unwrap();
+        assert_eq!(bincode::deserialize::<HostState>(&read).unwrap(), record);
+        db.conn_store().unwrap().append(&key, b"existing").unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("endpoint host state").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(db.endpoint_host_state_store().is_ok());
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), &key)
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn host_state_retention_uses_the_storage_key_cutoff() {
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        let store = db.endpoint_host_state_store().unwrap();
+        let records = crate::graphql::endpoint_host_state::tests::records();
+        for (timestamp, record) in [99, 100, 101].into_iter().zip(&records) {
+            store
+                .append(
+                    &conn_key("endpoint", timestamp),
+                    &bincode::serialize(record).unwrap(),
+                )
+                .unwrap();
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let kept = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(kept[1].0.as_ref(), conn_key("endpoint", 101));
+        assert_eq!(
+            bincode::deserialize::<HostState>(&kept[0].1).unwrap(),
+            records[1]
+        );
+        assert_eq!(
+            bincode::deserialize::<HostState>(&kept[1].1).unwrap(),
+            records[2]
+        );
+    }
+    #[test]
+    fn sysmon_service_state_change_roundtrip_reopen_and_retention() {
+        use crate::graphql::endpoint_header::fixtures::{full_header, sysmon_service_state_change};
+        let (dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        assert!(RAW_DATA_COLUMN_FAMILY_NAMES.contains(&"sysmon service state change"));
+        let store = db.sysmon_service_state_change_store().unwrap();
+        for timestamp in [99, 100, 101] {
+            let record = sysmon_service_state_change(if timestamp == 100 {
+                None
+            } else {
+                Some(full_header())
+            });
+            store
+                .append(
+                    &conn_key("endpoint", timestamp),
+                    &bincode::serialize(&record).unwrap(),
+                )
+                .unwrap();
+        }
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        for ((key, bytes), timestamp) in records.iter().zip([99, 100, 101]) {
+            assert_eq!(key.as_ref(), conn_key("endpoint", timestamp));
+            assert_eq!(
+                bincode::deserialize::<giganto_client::ingest::sysmon::SysmonServiceStateChange>(
+                    bytes
+                )
+                .unwrap(),
+                sysmon_service_state_change(if timestamp == 100 {
+                    None
+                } else {
+                    Some(full_header())
+                })
+            );
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("endpoint", 101));
+        db.conn_store()
+            .unwrap()
+            .append(&conn_key("endpoint", 100), b"existing")
+            .unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("sysmon service state change").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(db.sysmon_service_state_change_store().is_ok());
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), conn_key("endpoint", 100))
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn sysmon_config_change_roundtrip_reopen_and_retention() {
+        use crate::graphql::endpoint_header::fixtures::{full_header, sysmon_config_change};
+        let (dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        assert!(RAW_DATA_COLUMN_FAMILY_NAMES.contains(&"sysmon config change"));
+        let store = db.sysmon_config_change_store().unwrap();
+        for timestamp in [99, 100, 101] {
+            let record = sysmon_config_change(if timestamp == 100 {
+                None
+            } else {
+                Some(full_header())
+            });
+            store
+                .append(
+                    &conn_key("endpoint", timestamp),
+                    &bincode::serialize(&record).unwrap(),
+                )
+                .unwrap();
+        }
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        for ((key, bytes), timestamp) in records.iter().zip([99, 100, 101]) {
+            assert_eq!(key.as_ref(), conn_key("endpoint", timestamp));
+            assert_eq!(
+                bincode::deserialize::<giganto_client::ingest::sysmon::SysmonConfigChange>(bytes)
+                    .unwrap(),
+                sysmon_config_change(if timestamp == 100 {
+                    None
+                } else {
+                    Some(full_header())
+                })
+            );
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("endpoint", 101));
+        db.conn_store()
+            .unwrap()
+            .append(&conn_key("endpoint", 100), b"existing")
+            .unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("sysmon config change").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(db.sysmon_config_change_store().is_ok());
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), conn_key("endpoint", 100))
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn sysmon_error_roundtrip_reopen_and_retention() {
+        use crate::graphql::endpoint_header::fixtures::{full_header, sysmon_error};
+        let (dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        assert!(RAW_DATA_COLUMN_FAMILY_NAMES.contains(&"sysmon error"));
+        let store = db.sysmon_error_store().unwrap();
+        for timestamp in [99, 100, 101] {
+            let record = sysmon_error(if timestamp == 100 {
+                None
+            } else {
+                Some(full_header())
+            });
+            store
+                .append(
+                    &conn_key("endpoint", timestamp),
+                    &bincode::serialize(&record).unwrap(),
+                )
+                .unwrap();
+        }
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        for ((key, bytes), timestamp) in records.iter().zip([99, 100, 101]) {
+            assert_eq!(key.as_ref(), conn_key("endpoint", timestamp));
+            assert_eq!(
+                bincode::deserialize::<giganto_client::ingest::sysmon::SysmonError>(bytes).unwrap(),
+                sysmon_error(if timestamp == 100 {
+                    None
+                } else {
+                    Some(full_header())
+                })
+            );
+        }
+        db.retain_older_than_for_test(100).unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("endpoint", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("endpoint", 101));
+        db.conn_store()
+            .unwrap()
+            .append(&conn_key("endpoint", 100), b"existing")
+            .unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("sysmon error").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(db.sysmon_error_store().is_ok());
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), conn_key("endpoint", 100))
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
     }
 }

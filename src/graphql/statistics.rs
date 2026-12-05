@@ -40,7 +40,7 @@ use crate::{
 
 pub const MAX_CORE_SIZE: u32 = 16; // Number of queues on the collect device's NIC
 const BYTE_TO_BIT: u128 = 8;
-const STATS_ALLOWED_KINDS: [RawEventKind; 22] = [
+const STATS_ALLOWED_KINDS: [RawEventKind; 23] = [
     RawEventKind::Conn,
     RawEventKind::Dns,
     RawEventKind::MalformedDns,
@@ -63,6 +63,7 @@ const STATS_ALLOWED_KINDS: [RawEventKind; 22] = [
     RawEventKind::Icmp,
     RawEventKind::Statistics,
     RawEventKind::Arp,
+    RawEventKind::HostState,
 ];
 
 #[derive(SimpleObject, Debug)]
@@ -224,7 +225,7 @@ impl StatisticsQuery {
     /// When provided, `protocols` must contain only the following `RawEventKind`
     /// strings supported by the statistics API: `conn`, `dns`, `malformed_dns`,
     /// `radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
-    /// `ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, or `statistics`.
+    /// `ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `endpoint_host_state`, or `statistics`.
     /// Invalid values are rejected at runtime.
     async fn statistics(
         &self,
@@ -814,6 +815,87 @@ mod tests {
         assert_eq!(detail["eps"], 2.0);
         assert_eq!(detail["count"].as_str().unwrap(), "120");
         assert_eq!(detail["size"].as_str().unwrap(), "0");
+    }
+
+    #[tokio::test]
+    async fn statistics_with_host_state_counts() {
+        let schema = TestSchema::new();
+        let store = schema.db.statistics_store().unwrap();
+        let timestamp = FIXED_STATISTICS_TIMESTAMP_NANOS;
+        insert_statistics_raw_event_kind(
+            &store,
+            timestamp,
+            "src1",
+            0,
+            60,
+            RawEventKind::HostState,
+            120,
+            600,
+        );
+
+        let query = r#"
+        {
+            statistics(
+                sensors: ["src1"]
+                time: { start: "2024-03-04T05:06:00Z", end: "2024-03-04T05:06:10Z" }
+                protocols: ["endpoint_host_state"]
+            ) {
+                stats {
+                    detail {
+                        protocol
+                        bps
+                        pps
+                        eps
+                        count
+                        size
+                    }
+                }
+            }
+        }"#;
+        let res = schema.execute(query).await;
+        assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
+        let res_json = res.data.clone().into_json().unwrap();
+        let detail = &res_json["statistics"][0]["stats"][0]["detail"][0];
+        assert_eq!(detail["protocol"].as_str().unwrap(), "HostState");
+        assert!(detail["bps"].is_null());
+        assert!(detail["pps"].is_null());
+        assert_eq!(detail["eps"], 2.0);
+        assert_eq!(detail["count"].as_str().unwrap(), "120");
+        assert_eq!(detail["size"].as_str().unwrap(), "600");
+        let unfiltered = schema
+            .execute(&query.replace("protocols: [\"endpoint_host_state\"]", ""))
+            .await;
+        assert!(unfiltered.errors.is_empty(), "{:?}", unfiltered.errors);
+        assert_eq!(unfiltered.data, res.data);
+    }
+
+    #[tokio::test]
+    async fn host_state_statistics_without_counts_matches_arp() {
+        let schema = TestSchema::new();
+        // A statistics record with only another kind must not synthesize counts.
+        let store = schema.db.statistics_store().unwrap();
+        insert_statistics_raw_event_kind(
+            &store,
+            FIXED_STATISTICS_TIMESTAMP_NANOS,
+            "src1",
+            0,
+            60,
+            RawEventKind::Dns,
+            120,
+            0,
+        );
+        for sensor in ["src1", "unknown"] {
+            let query = |protocol| {
+                format!(
+                    "{{ statistics(sensors: [\"{sensor}\"], protocols: [\"{protocol}\"]) {{ sensor stats {{ detail {{ protocol count size eps }} }} }} }}"
+                )
+            };
+            let host = schema.execute(&query("endpoint_host_state")).await;
+            let arp = schema.execute(&query("arp")).await;
+            assert!(host.errors.is_empty(), "{:?}", host.errors);
+            assert!(arp.errors.is_empty(), "{:?}", arp.errors);
+            assert_eq!(host.data, arp.data);
+        }
     }
 
     #[tokio::test]

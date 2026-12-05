@@ -8,7 +8,8 @@ use giganto_client::ingest::sysmon::{
     CreateRemoteThread, DnsEvent, DriverLoad, FileCreate, FileCreateStreamHash,
     FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded, NetworkConnection,
     PipeEvent, ProcessAccess, ProcessCreate, ProcessTampering, ProcessTerminated, RawAccessRead,
-    RegistryKeyValueRename, RegistryObjectAddDel, RegistryValueSet,
+    RegistryKeyValueRename, RegistryObjectAddDel, RegistryValueSet, SysmonConfigChange,
+    SysmonError, SysmonServiceStateChange,
 };
 #[cfg(feature = "cluster")]
 use giganto_proc_macro::ConvertGraphQLEdgesNode;
@@ -43,21 +44,27 @@ use crate::graphql::client::{
         SearchProcessAccessEvents, SearchProcessCreateEvents, SearchProcessTamperEvents,
         SearchProcessTerminateEvents, SearchRawAccessReadEvents, SearchRegistryKeyRenameEvents,
         SearchRegistryObjectAddDelEvents, SearchRegistryValueSetEvents,
-        SysmonEvents as SysmonEventsDerive, create_remote_thread_events, dns_query_events,
-        driver_load_events, file_create_events, file_create_stream_hash_events,
-        file_create_time_events, file_delete_detected_events, file_delete_events,
-        image_load_events, network_connect_events, pipe_event_events, process_access_events,
-        process_create_events, process_tamper_events, process_terminate_events,
-        raw_access_read_events, registry_key_rename_events, registry_object_add_del_events,
-        registry_value_set_events, search_create_remote_thread_events, search_dns_query_events,
-        search_driver_load_events, search_file_create_events,
-        search_file_create_stream_hash_events, search_file_create_time_events,
-        search_file_delete_detected_events, search_file_delete_events, search_image_load_events,
-        search_network_connect_events, search_pipe_event_events, search_process_access_events,
-        search_process_create_events, search_process_tamper_events,
-        search_process_terminate_events, search_raw_access_read_events,
-        search_registry_key_rename_events, search_registry_object_add_del_events,
-        search_registry_value_set_events, sysmon_events as sysmon_events_module,
+        SearchSysmonConfigChangeEvents, SearchSysmonErrorEvents,
+        SearchSysmonServiceStateChangeEvents, SysmonConfigChangeEvents, SysmonErrorEvents,
+        SysmonEvents as SysmonEventsDerive, SysmonServiceStateChangeEvents,
+        create_remote_thread_events, dns_query_events, driver_load_events, file_create_events,
+        file_create_stream_hash_events, file_create_time_events, file_delete_detected_events,
+        file_delete_events, image_load_events, network_connect_events, pipe_event_events,
+        process_access_events, process_create_events, process_tamper_events,
+        process_terminate_events, raw_access_read_events, registry_key_rename_events,
+        registry_object_add_del_events, registry_value_set_events,
+        search_create_remote_thread_events, search_dns_query_events, search_driver_load_events,
+        search_file_create_events, search_file_create_stream_hash_events,
+        search_file_create_time_events, search_file_delete_detected_events,
+        search_file_delete_events, search_image_load_events, search_network_connect_events,
+        search_pipe_event_events, search_process_access_events, search_process_create_events,
+        search_process_tamper_events, search_process_terminate_events,
+        search_raw_access_read_events, search_registry_key_rename_events,
+        search_registry_object_add_del_events, search_registry_value_set_events,
+        search_sysmon_config_change_events, search_sysmon_error_events,
+        search_sysmon_service_state_change_events, sysmon_config_change_events,
+        sysmon_error_events, sysmon_events as sysmon_events_module,
+        sysmon_service_state_change_events,
     },
 };
 use crate::graphql::{StringNumberU32, StringNumberU64};
@@ -497,6 +504,58 @@ struct DriverLoadEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    sysmon_error_events::SysmonErrorEventsSysmonErrorEventsEdgesNode,
+    sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnSysmonErrorEvent
+]))]
+struct SysmonErrorEvent {
+    time: DateTime,
+    agent_name: String,
+    agent_id: String,
+    id: String,
+    description: String,
+    /// The endpoint header, or `null` when the record has none.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    endpoint: Option<EndpointHeader>,
+}
+
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    sysmon_config_change_events::SysmonConfigChangeEventsSysmonConfigChangeEventsEdgesNode,
+    sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnSysmonConfigChangeEvent
+]))]
+struct SysmonConfigChangeEvent {
+    time: DateTime,
+    agent_name: String,
+    agent_id: String,
+    configuration: String,
+    configuration_file_hash: String,
+    /// The endpoint header, or `null` when the record has none.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    endpoint: Option<EndpointHeader>,
+}
+
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    sysmon_service_state_change_events::SysmonServiceStateChangeEventsSysmonServiceStateChangeEventsEdgesNode,
+    sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnSysmonServiceStateChangeEvent
+]))]
+struct SysmonServiceStateChangeEvent {
+    time: DateTime,
+    agent_name: String,
+    agent_id: String,
+    state: String,
+    version: String,
+    schema_version: String,
+    /// The endpoint header, or `null` when the record has none.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    endpoint: Option<EndpointHeader>,
+}
+
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
     create_remote_thread_events::CreateRemoteThreadEventsCreateRemoteThreadEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnCreateRemoteThreadEvent
 ]))]
@@ -614,6 +673,9 @@ enum SysmonEvents {
     ProcessTamperingEvent(ProcessTamperingEvent),
     FileDeleteDetectedEvent(FileDeleteDetectedEvent),
     DriverLoadEvent(DriverLoadEvent),
+    SysmonErrorEvent(SysmonErrorEvent),
+    SysmonConfigChangeEvent(SysmonConfigChangeEvent),
+    SysmonServiceStateChangeEvent(SysmonServiceStateChangeEvent),
     CreateRemoteThreadEvent(CreateRemoteThreadEvent),
     RawAccessReadEvent(RawAccessReadEvent),
     ProcessAccessEvent(ProcessAccessEvent),
@@ -639,6 +701,9 @@ impl From<sysmon_events_module::SysmonEventsSysmonEventsEdgesNode> for SysmonEve
             sysmon_events_module::SysmonEventsSysmonEventsEdgesNode::ProcessTamperingEvent(event) => SysmonEvents::ProcessTamperingEvent(event.into()),
             sysmon_events_module::SysmonEventsSysmonEventsEdgesNode::FileDeleteDetectedEvent(event) => SysmonEvents::FileDeleteDetectedEvent(event.into()),
             sysmon_events_module::SysmonEventsSysmonEventsEdgesNode::DriverLoadEvent(event) => SysmonEvents::DriverLoadEvent(event.into()),
+            sysmon_events_module::SysmonEventsSysmonEventsEdgesNode::SysmonErrorEvent(event) => SysmonEvents::SysmonErrorEvent(event.into()),
+            sysmon_events_module::SysmonEventsSysmonEventsEdgesNode::SysmonConfigChangeEvent(event) => SysmonEvents::SysmonConfigChangeEvent(event.into()),
+            sysmon_events_module::SysmonEventsSysmonEventsEdgesNode::SysmonServiceStateChangeEvent(event) => SysmonEvents::SysmonServiceStateChangeEvent(event.into()),
             sysmon_events_module::SysmonEventsSysmonEventsEdgesNode::CreateRemoteThreadEvent(event) => SysmonEvents::CreateRemoteThreadEvent(event.into()),
             sysmon_events_module::SysmonEventsSysmonEventsEdgesNode::RawAccessReadEvent(event) => SysmonEvents::RawAccessReadEvent(event.into()),
             sysmon_events_module::SysmonEventsSysmonEventsEdgesNode::ProcessAccessEvent(event) => SysmonEvents::ProcessAccessEvent(event.into()),
@@ -891,6 +956,46 @@ impl FromKeyValue<DriverLoad> for DriverLoadEvent {
             signed: val.signed,
             signature: val.signature,
             signature_status: val.signature_status,
+            endpoint: val.endpoint.map(Into::into),
+        })
+    }
+}
+
+impl FromKeyValue<SysmonError> for SysmonErrorEvent {
+    fn from_key_value(key: &[u8], val: SysmonError) -> Result<Self> {
+        Ok(Self {
+            time: get_time_from_key(key)?,
+            agent_name: val.agent_name,
+            agent_id: val.agent_id,
+            id: val.id,
+            description: val.description,
+            endpoint: val.endpoint.map(Into::into),
+        })
+    }
+}
+
+impl FromKeyValue<SysmonConfigChange> for SysmonConfigChangeEvent {
+    fn from_key_value(key: &[u8], val: SysmonConfigChange) -> Result<Self> {
+        Ok(Self {
+            time: get_time_from_key(key)?,
+            agent_name: val.agent_name,
+            agent_id: val.agent_id,
+            configuration: val.configuration,
+            configuration_file_hash: val.configuration_file_hash,
+            endpoint: val.endpoint.map(Into::into),
+        })
+    }
+}
+
+impl FromKeyValue<SysmonServiceStateChange> for SysmonServiceStateChangeEvent {
+    fn from_key_value(key: &[u8], val: SysmonServiceStateChange) -> Result<Self> {
+        Ok(Self {
+            time: get_time_from_key(key)?,
+            agent_name: val.agent_name,
+            agent_id: val.agent_id,
+            state: val.state,
+            version: val.version,
+            schema_version: val.schema_version,
             endpoint: val.endpoint.map(Into::into),
         })
     }
@@ -1180,6 +1285,48 @@ async fn handle_driver_load_events(
 ) -> Result<Connection<String, DriverLoadEvent>> {
     let db = ctx.data::<Database>()?;
     let store = db.driver_load_store()?;
+
+    handle_paged_events(store, filter, after, before, first, last).await
+}
+
+async fn handle_sysmon_error_events(
+    ctx: &Context<'_>,
+    filter: SysmonEventFilter,
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+) -> Result<Connection<String, SysmonErrorEvent>> {
+    let db = ctx.data::<Database>()?;
+    let store = db.sysmon_error_store()?;
+
+    handle_paged_events(store, filter, after, before, first, last).await
+}
+
+async fn handle_sysmon_config_change_events(
+    ctx: &Context<'_>,
+    filter: SysmonEventFilter,
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+) -> Result<Connection<String, SysmonConfigChangeEvent>> {
+    let db = ctx.data::<Database>()?;
+    let store = db.sysmon_config_change_store()?;
+
+    handle_paged_events(store, filter, after, before, first, last).await
+}
+
+async fn handle_sysmon_service_state_change_events(
+    ctx: &Context<'_>,
+    filter: SysmonEventFilter,
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+) -> Result<Connection<String, SysmonServiceStateChangeEvent>> {
+    let db = ctx.data::<Database>()?;
+    let store = db.sysmon_service_state_change_store()?;
 
     handle_paged_events(store, filter, after, before, first, last).await
 }
@@ -2029,6 +2176,87 @@ impl SysmonQuery {
         )
     }
 
+    async fn sysmon_error_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SysmonEventFilter,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<String, SysmonErrorEvent>> {
+        let handler = handle_sysmon_error_events;
+
+        paged_events_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            after,
+            before,
+            first,
+            last,
+            handler,
+            SysmonErrorEvents,
+            sysmon_error_events::Variables,
+            sysmon_error_events::ResponseData,
+            sysmon_error_events
+        )
+    }
+
+    async fn sysmon_config_change_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SysmonEventFilter,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<String, SysmonConfigChangeEvent>> {
+        let handler = handle_sysmon_config_change_events;
+
+        paged_events_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            after,
+            before,
+            first,
+            last,
+            handler,
+            SysmonConfigChangeEvents,
+            sysmon_config_change_events::Variables,
+            sysmon_config_change_events::ResponseData,
+            sysmon_config_change_events
+        )
+    }
+
+    async fn sysmon_service_state_change_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SysmonEventFilter,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<String, SysmonServiceStateChangeEvent>> {
+        let handler = handle_sysmon_service_state_change_events;
+
+        paged_events_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            after,
+            before,
+            first,
+            last,
+            handler,
+            SysmonServiceStateChangeEvents,
+            sysmon_service_state_change_events::Variables,
+            sysmon_service_state_change_events::ResponseData,
+            sysmon_service_state_change_events
+        )
+    }
+
     async fn create_remote_thread_events(
         &self,
         ctx: &Context<'_>,
@@ -2160,6 +2388,90 @@ impl SysmonQuery {
             search_driver_load_events::Variables,
             search_driver_load_events::ResponseData,
             search_driver_load_events
+        )
+    }
+
+    async fn search_sysmon_error_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SearchFilter,
+    ) -> Result<Vec<DateTime>> {
+        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+            let db = ctx.data::<Database>()?;
+            let store = db.sysmon_error_store()?;
+            let exist_data = store
+                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
+                .into_iter()
+                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
+            Ok(collect_exist_times::<SysmonError>(&exist_data, filter))
+        };
+        events_vec_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            handler,
+            SearchSysmonErrorEvents,
+            search_sysmon_error_events::Variables,
+            search_sysmon_error_events::ResponseData,
+            search_sysmon_error_events
+        )
+    }
+
+    async fn search_sysmon_config_change_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SearchFilter,
+    ) -> Result<Vec<DateTime>> {
+        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+            let db = ctx.data::<Database>()?;
+            let store = db.sysmon_config_change_store()?;
+            let exist_data = store
+                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
+                .into_iter()
+                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
+            Ok(collect_exist_times::<SysmonConfigChange>(
+                &exist_data,
+                filter,
+            ))
+        };
+        events_vec_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            handler,
+            SearchSysmonConfigChangeEvents,
+            search_sysmon_config_change_events::Variables,
+            search_sysmon_config_change_events::ResponseData,
+            search_sysmon_config_change_events
+        )
+    }
+
+    async fn search_sysmon_service_state_change_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SearchFilter,
+    ) -> Result<Vec<DateTime>> {
+        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+            let db = ctx.data::<Database>()?;
+            let store = db.sysmon_service_state_change_store()?;
+            let exist_data = store
+                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
+                .into_iter()
+                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
+            Ok(collect_exist_times::<SysmonServiceStateChange>(
+                &exist_data,
+                filter,
+            ))
+        };
+        events_vec_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            handler,
+            SearchSysmonServiceStateChangeEvents,
+            search_sysmon_service_state_change_events::Variables,
+            search_sysmon_service_state_change_events::ResponseData,
+            search_sysmon_service_state_change_events
         )
     }
 
@@ -2452,6 +2764,33 @@ async fn handle_sysmon_events(
                 last,
             )?;
 
+            let (sysmon_service_state_change_iter, _) = get_peekable_iter(
+                &db.sysmon_service_state_change_store()?,
+                &filter,
+                after.as_deref(),
+                before.as_deref(),
+                first,
+                last,
+            )?;
+
+            let (sysmon_config_change_iter, _) = get_peekable_iter(
+                &db.sysmon_config_change_store()?,
+                &filter,
+                after.as_deref(),
+                before.as_deref(),
+                first,
+                last,
+            )?;
+
+            let (sysmon_error_iter, _) = get_peekable_iter(
+                &db.sysmon_error_store()?,
+                &filter,
+                after.as_deref(),
+                before.as_deref(),
+                first,
+                last,
+            )?;
+
             let (create_remote_thread_iter, _) = get_peekable_iter(
                 &db.create_remote_thread_store()?,
                 &filter,
@@ -2509,6 +2848,9 @@ async fn handle_sysmon_events(
                 process_tamper_iter,
                 file_delete_detected_iter,
                 driver_load_iter,
+                sysmon_error_iter,
+                sysmon_config_change_iter,
+                sysmon_service_state_change_iter,
                 create_remote_thread_iter,
                 raw_access_read_iter,
                 process_access_iter,
@@ -2521,6 +2863,11 @@ async fn handle_sysmon_events(
         },
     )
     .await
+}
+
+fn merged_read_error(error: &rocksdb::Error) -> async_graphql::Error {
+    tracing::error!(%error, "Failed to read sysmon events");
+    async_graphql::Error::new("failed to read sysmon events")
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -2542,6 +2889,11 @@ fn sysmon_connection(
     mut process_tamper_iter: Peekable<FilteredIter<ProcessTampering, SysmonEventFilter>>,
     mut file_delete_detected_iter: Peekable<FilteredIter<FileDeleteDetected, SysmonEventFilter>>,
     mut driver_load_iter: Peekable<FilteredIter<DriverLoad, SysmonEventFilter>>,
+    mut sysmon_error_iter: Peekable<FilteredIter<SysmonError, SysmonEventFilter>>,
+    mut sysmon_config_change_iter: Peekable<FilteredIter<SysmonConfigChange, SysmonEventFilter>>,
+    mut sysmon_service_state_change_iter: Peekable<
+        FilteredIter<SysmonServiceStateChange, SysmonEventFilter>,
+    >,
     mut create_remote_thread_iter: Peekable<FilteredIter<CreateRemoteThread, SysmonEventFilter>>,
     mut raw_access_read_iter: Peekable<FilteredIter<RawAccessRead, SysmonEventFilter>>,
     mut process_access_iter: Peekable<FilteredIter<ProcessAccess, SysmonEventFilter>>,
@@ -2559,25 +2911,94 @@ fn sysmon_connection(
     let mut has_next_page: bool = false;
     let mut has_next_value: bool = false;
 
-    let mut process_create_data = process_create_iter.next();
-    let mut file_create_time_data = file_create_time_iter.next();
-    let mut network_connect_data = network_connect_iter.next();
-    let mut process_terminate_data = process_terminate_iter.next();
-    let mut image_load_data = image_load_iter.next();
-    let mut file_create_data = file_create_iter.next();
-    let mut registry_value_set_data = registry_value_set_iter.next();
-    let mut registry_key_rename_data = registry_key_rename_iter.next();
-    let mut file_create_stream_hash_data = file_create_stream_hash_iter.next();
-    let mut pipe_event_data = pipe_event_iter.next();
-    let mut dns_query_data = dns_query_iter.next();
-    let mut file_delete_data = file_delete_iter.next();
-    let mut process_tamper_data = process_tamper_iter.next();
-    let mut file_delete_detected_data = file_delete_detected_iter.next();
-    let mut driver_load_data = driver_load_iter.next();
-    let mut create_remote_thread_data = create_remote_thread_iter.next();
-    let mut raw_access_read_data = raw_access_read_iter.next();
-    let mut process_access_data = process_access_iter.next();
-    let mut registry_object_add_del_data = registry_object_add_del_iter.next();
+    let mut process_create_data = process_create_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut file_create_time_data = file_create_time_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut network_connect_data = network_connect_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut process_terminate_data = process_terminate_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut image_load_data = image_load_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut file_create_data = file_create_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut registry_value_set_data = registry_value_set_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut registry_key_rename_data = registry_key_rename_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut file_create_stream_hash_data = file_create_stream_hash_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut pipe_event_data = pipe_event_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut dns_query_data = dns_query_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut file_delete_data = file_delete_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut process_tamper_data = process_tamper_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut file_delete_detected_data = file_delete_detected_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut driver_load_data = driver_load_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut sysmon_error_data = sysmon_error_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut sysmon_config_change_data = sysmon_config_change_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut sysmon_service_state_change_data = sysmon_service_state_change_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut create_remote_thread_data = create_remote_thread_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut raw_access_read_data = raw_access_read_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut process_access_data = process_access_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut registry_object_add_del_data = registry_object_add_del_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
 
     loop {
         if (result_vec.len() >= size)
@@ -2596,6 +3017,9 @@ fn sysmon_connection(
                 && process_tamper_data.is_none()
                 && file_delete_detected_data.is_none()
                 && driver_load_data.is_none()
+                && sysmon_error_data.is_none()
+                && sysmon_config_change_data.is_none()
+                && sysmon_service_state_change_data.is_none()
                 && create_remote_thread_data.is_none()
                 && raw_access_read_data.is_none()
                 && process_access_data.is_none()
@@ -2616,6 +3040,9 @@ fn sysmon_connection(
                 || process_tamper_data.is_some()
                 || file_delete_detected_data.is_some()
                 || driver_load_data.is_some()
+                || sysmon_error_data.is_some()
+                || sysmon_config_change_data.is_some()
+                || sysmon_service_state_change_data.is_some()
                 || create_remote_thread_data.is_some()
                 || raw_access_read_data.is_some()
                 || process_access_data.is_some()
@@ -2722,6 +3149,25 @@ fn sysmon_connection(
             min_max_time(is_forward)
         };
 
+        let sysmon_service_state_change_ts =
+            if let Some((ref key, _)) = sysmon_service_state_change_data {
+                get_time_from_key(key)?
+            } else {
+                min_max_time(is_forward)
+            };
+
+        let sysmon_config_change_ts = if let Some((ref key, _)) = sysmon_config_change_data {
+            get_time_from_key(key)?
+        } else {
+            min_max_time(is_forward)
+        };
+
+        let sysmon_error_ts = if let Some((ref key, _)) = sysmon_error_data {
+            get_time_from_key(key)?
+        } else {
+            min_max_time(is_forward)
+        };
+
         let create_remote_thread_ts = if let Some((ref key, _)) = create_remote_thread_data {
             get_time_from_key(key)?
         } else {
@@ -2762,6 +3208,9 @@ fn sysmon_connection(
                 .min(process_tamper_ts)
                 .min(file_delete_detected_ts)
                 .min(driver_load_ts)
+                .min(sysmon_error_ts)
+                .min(sysmon_config_change_ts)
+                .min(sysmon_service_state_change_ts)
                 .min(create_remote_thread_ts)
                 .min(raw_access_read_ts)
                 .min(process_access_ts)
@@ -2782,6 +3231,9 @@ fn sysmon_connection(
                 .max(process_tamper_ts)
                 .max(file_delete_detected_ts)
                 .max(driver_load_ts)
+                .max(sysmon_error_ts)
+                .max(sysmon_config_change_ts)
+                .max(sysmon_service_state_change_ts)
                 .max(create_remote_thread_ts)
                 .max(raw_access_read_ts)
                 .max(process_access_ts)
@@ -2797,7 +3249,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    process_create_data = process_create_iter.next();
+                    process_create_data = process_create_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == file_create_time_ts && file_create_time_data.is_some() => {
@@ -2808,7 +3263,10 @@ fn sysmon_connection(
                             FileCreationTimeChangedEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    file_create_time_data = file_create_time_iter.next();
+                    file_create_time_data = file_create_time_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == network_connect_ts && network_connect_data.is_some() => {
@@ -2819,7 +3277,10 @@ fn sysmon_connection(
                             NetworkConnectionEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    network_connect_data = network_connect_iter.next();
+                    network_connect_data = network_connect_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == process_terminate_ts && process_terminate_data.is_some() => {
@@ -2830,7 +3291,10 @@ fn sysmon_connection(
                             ProcessTerminatedEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    process_terminate_data = process_terminate_iter.next();
+                    process_terminate_data = process_terminate_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == image_load_ts && image_load_data.is_some() => {
@@ -2841,7 +3305,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    image_load_data = image_load_iter.next();
+                    image_load_data = image_load_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == file_create_ts && file_create_data.is_some() => {
@@ -2852,7 +3319,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    file_create_data = file_create_iter.next();
+                    file_create_data = file_create_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == registry_value_set_ts && registry_value_set_data.is_some() => {
@@ -2863,7 +3333,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    registry_value_set_data = registry_value_set_iter.next();
+                    registry_value_set_data = registry_value_set_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == registry_key_rename_ts && registry_key_rename_data.is_some() => {
@@ -2874,7 +3347,10 @@ fn sysmon_connection(
                             RegistryKeyValueRenameEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    registry_key_rename_data = registry_key_rename_iter.next();
+                    registry_key_rename_data = registry_key_rename_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == file_create_stream_hash_ts
@@ -2887,7 +3363,10 @@ fn sysmon_connection(
                             FileCreateStreamHashEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    file_create_stream_hash_data = file_create_stream_hash_iter.next();
+                    file_create_stream_hash_data = file_create_stream_hash_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == pipe_event_ts && pipe_event_data.is_some() => {
@@ -2896,7 +3375,10 @@ fn sysmon_connection(
                         base64_engine.encode(&key),
                         SysmonEvents::PipeEventEvent(PipeEventEvent::from_key_value(&key, value)?),
                     ));
-                    pipe_event_data = pipe_event_iter.next();
+                    pipe_event_data = pipe_event_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == dns_query_ts && dns_query_data.is_some() => {
@@ -2905,7 +3387,10 @@ fn sysmon_connection(
                         base64_engine.encode(&key),
                         SysmonEvents::DnsEventEvent(DnsEventEvent::from_key_value(&key, value)?),
                     ));
-                    dns_query_data = dns_query_iter.next();
+                    dns_query_data = dns_query_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == file_delete_ts && file_delete_data.is_some() => {
@@ -2916,7 +3401,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    file_delete_data = file_delete_iter.next();
+                    file_delete_data = file_delete_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == process_tamper_ts && process_tamper_data.is_some() => {
@@ -2927,7 +3415,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    process_tamper_data = process_tamper_iter.next();
+                    process_tamper_data = process_tamper_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == file_delete_detected_ts && file_delete_detected_data.is_some() => {
@@ -2938,7 +3429,10 @@ fn sysmon_connection(
                             FileDeleteDetectedEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    file_delete_detected_data = file_delete_detected_iter.next();
+                    file_delete_detected_data = file_delete_detected_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == driver_load_ts => {
@@ -2949,7 +3443,52 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    driver_load_data = driver_load_iter.next();
+                    driver_load_data = driver_load_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
+                }
+            }
+            _ if selected == sysmon_service_state_change_ts => {
+                if let Some((key, value)) = sysmon_service_state_change_data {
+                    result_vec.push(Edge::new(
+                        base64_engine.encode(&key),
+                        SysmonEvents::SysmonServiceStateChangeEvent(
+                            SysmonServiceStateChangeEvent::from_key_value(&key, value)?,
+                        ),
+                    ));
+                    sysmon_service_state_change_data = sysmon_service_state_change_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
+                }
+            }
+            _ if selected == sysmon_config_change_ts => {
+                if let Some((key, value)) = sysmon_config_change_data {
+                    result_vec.push(Edge::new(
+                        base64_engine.encode(&key),
+                        SysmonEvents::SysmonConfigChangeEvent(
+                            SysmonConfigChangeEvent::from_key_value(&key, value)?,
+                        ),
+                    ));
+                    sysmon_config_change_data = sysmon_config_change_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
+                }
+            }
+            _ if selected == sysmon_error_ts => {
+                if let Some((key, value)) = sysmon_error_data {
+                    result_vec.push(Edge::new(
+                        base64_engine.encode(&key),
+                        SysmonEvents::SysmonErrorEvent(SysmonErrorEvent::from_key_value(
+                            &key, value,
+                        )?),
+                    ));
+                    sysmon_error_data = sysmon_error_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == create_remote_thread_ts => {
@@ -2960,7 +3499,10 @@ fn sysmon_connection(
                             CreateRemoteThreadEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    create_remote_thread_data = create_remote_thread_iter.next();
+                    create_remote_thread_data = create_remote_thread_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == raw_access_read_ts => {
@@ -2971,7 +3513,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    raw_access_read_data = raw_access_read_iter.next();
+                    raw_access_read_data = raw_access_read_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == process_access_ts => {
@@ -2982,7 +3527,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    process_access_data = process_access_iter.next();
+                    process_access_data = process_access_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == registry_object_add_del_ts => {
@@ -2993,7 +3541,10 @@ fn sysmon_connection(
                             RegistryObjectAddDelEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    registry_object_add_del_data = registry_object_add_del_iter.next();
+                    registry_object_add_del_data = registry_object_add_del_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ => {}
@@ -3030,6 +3581,9 @@ impl_from_giganto_time_range_struct_for_graphql_client!(
     registry_key_rename_events,
     registry_value_set_events,
     driver_load_events,
+    sysmon_error_events,
+    sysmon_config_change_events,
+    sysmon_service_state_change_events,
     create_remote_thread_events,
     raw_access_read_events,
     process_access_events,
@@ -3053,6 +3607,9 @@ impl_from_giganto_range_structs_for_graphql_client!(
     search_registry_key_rename_events,
     search_registry_value_set_events,
     search_driver_load_events,
+    search_sysmon_error_events,
+    search_sysmon_config_change_events,
+    search_sysmon_service_state_change_events,
     search_create_remote_thread_events,
     search_raw_access_read_events,
     search_process_access_events,
@@ -3077,6 +3634,9 @@ impl_from_giganto_sysmon_event_filter_for_graphql_client!(
     registry_key_rename_events,
     registry_value_set_events,
     driver_load_events,
+    sysmon_error_events,
+    sysmon_config_change_events,
+    sysmon_service_state_change_events,
     create_remote_thread_events,
     raw_access_read_events,
     process_access_events,
@@ -3100,6 +3660,9 @@ impl_from_giganto_search_filter_for_graphql_client!(
     search_registry_key_rename_events,
     search_registry_value_set_events,
     search_driver_load_events,
+    search_sysmon_error_events,
+    search_sysmon_config_change_events,
+    search_sysmon_service_state_change_events,
     search_create_remote_thread_events,
     search_raw_access_read_events,
     search_process_access_events,

@@ -1045,6 +1045,71 @@ type EndpointActiveListState {
 }
 
 """
+A stored endpoint AMSI record.
+"""
+type EndpointAmsiEvent {
+	time: DateTime!
+	appName: String!
+	appFamily: String!
+	contentName: String
+	session: StringNumberU64
+	processId: StringNumberU32
+	processStartTime: DateTime
+	processImage: String
+	userSid: String
+	contentState: String!
+	contentText: String
+	contentBytes: String
+	originalSize: StringNumberU64!
+	truncated: Boolean!
+	contentSha256: String!
+	storedSha256: String
+	suppressedCount: StringNumberU64
+	providerDropped: StringNumberU64!
+	endpoint: EndpointHeader!
+}
+
+type EndpointAmsiEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointAmsiEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointAmsiEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointAmsiEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointAmsiEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Filters stored endpoint AMSI records before pagination.
+"""
+input EndpointAmsiFilter {
+	sensor: String!
+	time: TimeRange
+	appFamily: String
+	contentSha256: String
+	contentState: String
+}
+
+"""
 One record of an auditd event.
 """
 type EndpointAuditRecord {
@@ -1165,6 +1230,66 @@ type EndpointDuplicateKeyEvent {
 }
 
 """
+A stored endpoint ETW record.
+"""
+type EndpointEtwEvent {
+	time: DateTime!
+	provider: String!
+	providerGuid: String!
+	eventId: Int!
+	version: Int!
+	level: Int!
+	opcode: Int!
+	task: Int!
+	keywords: StringNumberU64!
+	processId: StringNumberU32!
+	threadId: StringNumberU32!
+	processStartTime: DateTime
+	processImage: String
+	properties: [EndpointLogField!]!
+	endpoint: EndpointHeader!
+}
+
+type EndpointEtwEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointEtwEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointEtwEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointEtwEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointEtwEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Filters stored endpoint ETW records before pagination.
+"""
+input EndpointEtwFilter {
+	sensor: String!
+	time: TimeRange
+	provider: String
+	eventId: Int
+}
+
+"""
 An `EventData` element of a Windows event log record.
 """
 type EndpointEventData {
@@ -1263,6 +1388,83 @@ type EndpointHeader {
 	Schema Version
 	"""
 	schema: Int!
+}
+
+"""
+An endpoint's collection failure.
+"""
+type EndpointHostStateError {
+	code: String!
+	message: String!
+}
+
+"""
+A stored endpoint host state snapshot.
+"""
+type EndpointHostStateEvent {
+	time: DateTime!
+	kind: Int!
+	snapshot: StringNumberU64!
+	state: EndpointHostStateKind!
+	part: Int!
+	parts: Int!
+	contentHash: String
+	sameAs: StringNumberU64
+	partial: Boolean!
+	error: EndpointHostStateError
+	"""
+	One JSON object per row, retaining the stored field order.
+	"""
+	rows: [String!]!
+	endpoint: EndpointHeader!
+}
+
+type EndpointHostStateEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointHostStateEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointHostStateEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointHostStateEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointHostStateEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Filters host snapshots by their storage key and envelope.
+"""
+input EndpointHostStateFilter {
+	sensor: String!
+	time: TimeRange
+	kind: Int
+	state: EndpointHostStateKind
+}
+
+"""
+The collection state of a host snapshot.
+"""
+enum EndpointHostStateKind {
+	FULL
+	UNCHANGED
+	FAILED
 }
 
 """
@@ -3917,7 +4119,7 @@ type Query {
 	When provided, `protocols` must contain only the following `RawEventKind`
 	strings supported by the statistics API: `conn`, `dns`, `malformed_dns`,
 	`radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
-	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, or `statistics`.
+	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `endpoint_host_state`, or `statistics`.
 	Invalid values are rejected at runtime.
 	"""
 	statistics(sensors: [String!]!, time: TimeRange, protocols: [String!], requestFromPeer: Boolean): [StatisticsRawEvent!]!
@@ -3950,11 +4152,17 @@ type Query {
 	searchProcessTamperEvents(filter: SearchFilter!): [DateTime!]!
 	searchFileDeleteDetectedEvents(filter: SearchFilter!): [DateTime!]!
 	driverLoadEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): DriverLoadEventConnection!
+	sysmonErrorEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): SysmonErrorEventConnection!
+	sysmonConfigChangeEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): SysmonConfigChangeEventConnection!
+	sysmonServiceStateChangeEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): SysmonServiceStateChangeEventConnection!
 	createRemoteThreadEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): CreateRemoteThreadEventConnection!
 	rawAccessReadEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): RawAccessReadEventConnection!
 	processAccessEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): ProcessAccessEventConnection!
 	registryObjectAddDelEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): RegistryObjectAddDelEventConnection!
 	searchDriverLoadEvents(filter: SearchFilter!): [DateTime!]!
+	searchSysmonErrorEvents(filter: SearchFilter!): [DateTime!]!
+	searchSysmonConfigChangeEvents(filter: SearchFilter!): [DateTime!]!
+	searchSysmonServiceStateChangeEvents(filter: SearchFilter!): [DateTime!]!
 	searchCreateRemoteThreadEvents(filter: SearchFilter!): [DateTime!]!
 	searchRawAccessReadEvents(filter: SearchFilter!): [DateTime!]!
 	searchProcessAccessEvents(filter: SearchFilter!): [DateTime!]!
@@ -3979,6 +4187,18 @@ type Query {
 	Returns the auditd events an endpoint sent.
 	"""
 	endpointAuditdEvents(filter: EndpointLogFilter!, after: String, before: String, first: Int, last: Int): EndpointAuditdEventConnection!
+	"""
+	Returns the AMSI records stored for an endpoint.
+	"""
+	endpointAmsiRawEvents(filter: EndpointAmsiFilter!, after: String, before: String, first: Int, last: Int): EndpointAmsiEventConnection!
+	"""
+	Returns the ETW records stored for an endpoint.
+	"""
+	endpointEtwRawEvents(filter: EndpointEtwFilter!, after: String, before: String, first: Int, last: Int): EndpointEtwEventConnection!
+	"""
+	Returns the host state snapshots an endpoint sent.
+	"""
+	endpointHostStateRawEvents(filter: EndpointHostStateFilter!, after: String, before: String, first: Int, last: Int): EndpointHostStateEventConnection!
 	"""
 	Returns the endpoint active list's state: the entry ID stored, whether
 	the node is ready, and the version applied.
@@ -4948,6 +5168,88 @@ scalar StringNumberU64
 
 scalar StringNumberUsize
 
+type SysmonConfigChangeEvent {
+	time: DateTime!
+	agentName: String!
+	agentId: String!
+	configuration: String!
+	configurationFileHash: String!
+	"""
+	The endpoint header, or `null` when the record has none.
+	"""
+	endpoint: EndpointHeader
+}
+
+type SysmonConfigChangeEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [SysmonConfigChangeEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [SysmonConfigChangeEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type SysmonConfigChangeEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: SysmonConfigChangeEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+type SysmonErrorEvent {
+	time: DateTime!
+	agentName: String!
+	agentId: String!
+	id: String!
+	description: String!
+	"""
+	The endpoint header, or `null` when the record has none.
+	"""
+	endpoint: EndpointHeader
+}
+
+type SysmonErrorEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [SysmonErrorEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [SysmonErrorEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type SysmonErrorEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: SysmonErrorEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
 """
 Filter options for Sysmon event queries.
 """
@@ -4957,7 +5259,7 @@ input SysmonEventFilter {
 	agentId: String
 }
 
-union SysmonEvents = ProcessCreateEvent | FileCreationTimeChangedEvent | NetworkConnectionEvent | ProcessTerminatedEvent | ImageLoadedEvent | FileCreateEvent | RegistryValueSetEvent | RegistryKeyValueRenameEvent | FileCreateStreamHashEvent | PipeEventEvent | DnsEventEvent | FileDeleteEvent | ProcessTamperingEvent | FileDeleteDetectedEvent | DriverLoadEvent | CreateRemoteThreadEvent | RawAccessReadEvent | ProcessAccessEvent | RegistryObjectAddDelEvent
+union SysmonEvents = ProcessCreateEvent | FileCreationTimeChangedEvent | NetworkConnectionEvent | ProcessTerminatedEvent | ImageLoadedEvent | FileCreateEvent | RegistryValueSetEvent | RegistryKeyValueRenameEvent | FileCreateStreamHashEvent | PipeEventEvent | DnsEventEvent | FileDeleteEvent | ProcessTamperingEvent | FileDeleteDetectedEvent | DriverLoadEvent | SysmonErrorEvent | SysmonConfigChangeEvent | SysmonServiceStateChangeEvent | CreateRemoteThreadEvent | RawAccessReadEvent | ProcessAccessEvent | RegistryObjectAddDelEvent
 
 type SysmonEventsConnection {
 	"""
@@ -4982,6 +5284,48 @@ type SysmonEventsEdge {
 	The item at the end of the edge
 	"""
 	node: SysmonEvents!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+type SysmonServiceStateChangeEvent {
+	time: DateTime!
+	agentName: String!
+	agentId: String!
+	state: String!
+	version: String!
+	schemaVersion: String!
+	"""
+	The endpoint header, or `null` when the record has none.
+	"""
+	endpoint: EndpointHeader
+}
+
+type SysmonServiceStateChangeEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [SysmonServiceStateChangeEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [SysmonServiceStateChangeEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type SysmonServiceStateChangeEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: SysmonServiceStateChangeEvent!
 	"""
 	A cursor for use in pagination
 	"""

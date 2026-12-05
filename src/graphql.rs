@@ -2,7 +2,9 @@ pub(crate) mod caller;
 #[cfg(feature = "cluster")]
 mod client;
 pub(crate) mod customer_deletion;
+pub(crate) mod endpoint_content;
 pub(crate) mod endpoint_header;
+pub(crate) mod endpoint_host_state;
 mod endpoint_list;
 mod endpoint_log;
 mod endpoint_status;
@@ -94,6 +96,8 @@ pub struct Query(
     netflow::NetflowQuery,
     customer_deletion::CustomerDeletionQuery,
     endpoint_log::EndpointLogQuery,
+    endpoint_content::EndpointContentQuery,
+    endpoint_host_state::EndpointHostStateQuery,
     endpoint_list::EndpointListQuery,
     endpoint_status::EndpointStatusQuery,
 );
@@ -199,6 +203,12 @@ pub struct SearchFilter {
 }
 
 pub trait RawEventFilter {
+    /// Checks record-specific fields before pagination.
+    #[must_use]
+    fn check_record<T: EventFilter>(&self, _record: &T) -> bool {
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check(
         &self,
@@ -631,7 +641,7 @@ where
 }
 
 fn collect_records<I, T>(
-    mut iter: I,
+    iter: I,
     size: usize,
     filter: &impl RawEventFilter,
 ) -> (Vec<KeyValue<T>>, bool)
@@ -639,6 +649,10 @@ where
     I: Iterator<Item = anyhow::Result<(Box<[u8]>, T)>>,
     T: EventFilter,
 {
+    let mut iter = iter.filter(|item| {
+        item.as_ref()
+            .map_or(true, |(_, record)| filter.check_record(record))
+    });
     let mut records = Vec::with_capacity(size);
     let mut has_more = false;
     let mut invalid_data_cnt: u32 = 0;
@@ -713,7 +727,7 @@ where
         get_filtered_iter(store, filter, after, before, first, last)?;
     let mut filtered_iter = filtered_iter.peekable();
     if let Some(cursor) = cursor
-        && let Some((key, _)) = filtered_iter.peek()
+        && let Some(Ok((key, _))) = filtered_iter.peek()
         && key.as_ref() == cursor
     {
         filtered_iter.next();
@@ -773,7 +787,7 @@ where
     } else {
         Direction::Forward
     };
-    let iter = store.timestamp_range_iter(&prefix, start, end, cursor.as_deref(), direction);
+    let iter = store.timestamp_range_raw_iter(&prefix, start, end, cursor.as_deref(), direction);
     let iter = FilteredIter::new(iter, filter);
 
     Ok((iter, cursor, size))

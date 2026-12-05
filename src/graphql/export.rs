@@ -25,9 +25,10 @@ use giganto_client::{
     RawEventKind,
     ingest::{
         endpoint::EndpointHeader,
+        host_state::{HostState, HostStateError, HostStateKind, rows_to_json},
         log::{
-            AuditRecord, Auditd, EventData, Journald, Log, LogField, LogValue, OpLog, SecuLog,
-            WindowsEventLog,
+            Amsi, AuditRecord, Auditd, Etw, EventData, Journald, Log, LogField, LogValue, OpLog,
+            SecuLog, WindowsEventLog,
         },
         netflow::{Netflow5, Netflow9},
         network::{
@@ -40,7 +41,7 @@ use giganto_client::{
             FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded,
             NetworkConnection, PipeEvent, ProcessAccess, ProcessCreate, ProcessTampering,
             ProcessTerminated, RawAccessRead, RegistryKeyValueRename, RegistryObjectAddDel,
-            RegistryValueSet,
+            RegistryValueSet, SysmonConfigChange, SysmonError, SysmonServiceStateChange,
         },
         timeseries::PeriodicTimeSeries,
     },
@@ -99,7 +100,7 @@ const ADDRESS_PROTOCOL: [&str; 22] = [
     "icmp",
     "network connect",
 ];
-const SYSMON_EVENT_TYPES: [&str; 19] = [
+const SYSMON_EVENT_TYPES: [&str; 22] = [
     "process create",
     "file create time",
     "process terminate",
@@ -115,6 +116,9 @@ const SYSMON_EVENT_TYPES: [&str; 19] = [
     "process tamper",
     "file delete detected",
     "driver load",
+    "sysmon service state change",
+    "sysmon config change",
+    "sysmon error",
     "create remote thread",
     "raw access read",
     "process access",
@@ -1151,6 +1155,40 @@ struct DriverLoadJsonOutput {
 }
 
 #[derive(Serialize, Debug)]
+struct SysmonErrorJsonOutput {
+    time: String,
+    sensor: String,
+    agent_name: String,
+    agent_id: String,
+    id: String,
+    description: String,
+    endpoint: Option<EndpointJsonOutput>,
+}
+
+#[derive(Serialize, Debug)]
+struct SysmonConfigChangeJsonOutput {
+    time: String,
+    sensor: String,
+    agent_name: String,
+    agent_id: String,
+    configuration: String,
+    configuration_file_hash: String,
+    endpoint: Option<EndpointJsonOutput>,
+}
+
+#[derive(Serialize, Debug)]
+struct SysmonServiceStateChangeJsonOutput {
+    time: String,
+    sensor: String,
+    agent_name: String,
+    agent_id: String,
+    state: String,
+    version: String,
+    schema_version: String,
+    endpoint: Option<EndpointJsonOutput>,
+}
+
+#[derive(Serialize, Debug)]
 struct CreateRemoteThreadJsonOutput {
     time: String,
     sensor: String,
@@ -1294,6 +1332,50 @@ struct WindowsEventLogJsonOutput {
 }
 
 #[derive(Serialize, Debug)]
+struct AmsiJsonOutput {
+    time: String,
+    sensor: String,
+    app_name: String,
+    app_family: String,
+    content_name: Option<String>,
+    session: Option<u64>,
+    process_id: Option<u32>,
+    process_start_time: Option<String>,
+    process_image: Option<String>,
+    user_sid: Option<String>,
+    content_state: String,
+    content_text: Option<String>,
+    content_bytes: Option<String>,
+    original_size: u64,
+    truncated: bool,
+    content_sha256: String,
+    stored_sha256: Option<String>,
+    suppressed_count: Option<u64>,
+    provider_dropped: u64,
+    endpoint: EndpointJsonOutput,
+}
+
+#[derive(Serialize, Debug)]
+struct EtwJsonOutput {
+    time: String,
+    sensor: String,
+    provider: String,
+    provider_guid: String,
+    event_id: u16,
+    version: u8,
+    level: u8,
+    opcode: u8,
+    task: u16,
+    keywords: u64,
+    process_id: u32,
+    thread_id: u32,
+    process_start_time: Option<String>,
+    process_image: Option<String>,
+    properties: Vec<LogFieldJsonOutput>,
+    endpoint: EndpointJsonOutput,
+}
+
+#[derive(Serialize, Debug)]
 struct JournaldJsonOutput {
     time: String,
     sensor: String,
@@ -1308,6 +1390,55 @@ struct AuditdJsonOutput {
     serial: Option<u64>,
     records: Option<Vec<AuditRecordJsonOutput>>,
     endpoint: EndpointJsonOutput,
+}
+
+#[derive(Serialize, Debug)]
+struct HostStateJsonOutput {
+    time: String,
+    sensor: String,
+    kind: u16,
+    snapshot: u64,
+    #[serde(serialize_with = "serialize_host_state_kind")]
+    state: HostStateKind,
+    part: u16,
+    parts: u16,
+    content_hash: Option<String>,
+    same_as: Option<u64>,
+    partial: bool,
+    error: Option<HostStateError>,
+    rows: Box<serde_json::value::RawValue>,
+    endpoint: EndpointJsonOutput,
+}
+
+fn serialize_host_state_kind<S: serde::Serializer>(
+    state: &HostStateKind,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_str(state)
+}
+
+impl JsonOutput<HostStateJsonOutput> for HostState {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<HostStateJsonOutput> {
+        let rows = rows_to_json(&self.rows)
+            .with_context(|| format!("rendering host state rows for sensor {sensor}"))?;
+        let rows = serde_json::value::RawValue::from_string(rows)
+            .context("embedding host state rows as JSON")?;
+        Ok(HostStateJsonOutput {
+            time,
+            sensor,
+            kind: self.kind,
+            snapshot: self.snapshot,
+            state: self.state.clone(),
+            part: self.part,
+            parts: self.parts,
+            content_hash: self.content_hash.clone(),
+            same_as: self.same_as,
+            partial: self.partial,
+            error: self.error.clone(),
+            rows,
+            endpoint: (&self.endpoint).into(),
+        })
+    }
 }
 
 #[derive(Serialize, Debug)]
@@ -2276,6 +2407,57 @@ impl JsonOutput<DriverLoadJsonOutput> for DriverLoad {
     }
 }
 
+impl JsonOutput<SysmonErrorJsonOutput> for SysmonError {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<SysmonErrorJsonOutput> {
+        Ok(SysmonErrorJsonOutput {
+            time,
+            sensor,
+            agent_name: self.agent_name.clone(),
+            agent_id: self.agent_id.clone(),
+            id: self.id.clone(),
+            description: self.description.clone(),
+            endpoint: self.endpoint.as_ref().map(EndpointJsonOutput::from),
+        })
+    }
+}
+
+impl JsonOutput<SysmonConfigChangeJsonOutput> for SysmonConfigChange {
+    fn convert_json_output(
+        &self,
+        time: String,
+        sensor: String,
+    ) -> Result<SysmonConfigChangeJsonOutput> {
+        Ok(SysmonConfigChangeJsonOutput {
+            time,
+            sensor,
+            agent_name: self.agent_name.clone(),
+            agent_id: self.agent_id.clone(),
+            configuration: self.configuration.clone(),
+            configuration_file_hash: self.configuration_file_hash.clone(),
+            endpoint: self.endpoint.as_ref().map(EndpointJsonOutput::from),
+        })
+    }
+}
+
+impl JsonOutput<SysmonServiceStateChangeJsonOutput> for SysmonServiceStateChange {
+    fn convert_json_output(
+        &self,
+        time: String,
+        sensor: String,
+    ) -> Result<SysmonServiceStateChangeJsonOutput> {
+        Ok(SysmonServiceStateChangeJsonOutput {
+            time,
+            sensor,
+            agent_name: self.agent_name.clone(),
+            agent_id: self.agent_id.clone(),
+            state: self.state.clone(),
+            version: self.version.clone(),
+            schema_version: self.schema_version.clone(),
+            endpoint: self.endpoint.as_ref().map(EndpointJsonOutput::from),
+        })
+    }
+}
+
 impl JsonOutput<CreateRemoteThreadJsonOutput> for CreateRemoteThread {
     fn convert_json_output(
         &self,
@@ -2391,6 +2573,56 @@ impl JsonOutput<WindowsEventLogJsonOutput> for WindowsEventLog {
                 .as_ref()
                 .map(|data| data.iter().map(Into::into).collect()),
             user_data_xml: self.user_data_xml.clone(),
+            endpoint: (&self.endpoint).into(),
+        })
+    }
+}
+
+impl JsonOutput<AmsiJsonOutput> for Amsi {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<AmsiJsonOutput> {
+        Ok(AmsiJsonOutput {
+            time,
+            sensor,
+            app_name: self.app_name.clone(),
+            app_family: self.app_family.clone(),
+            content_name: self.content_name.clone(),
+            session: self.session,
+            process_id: self.process_id,
+            process_start_time: self.process_start_time.map(format_nanos),
+            process_image: self.process_image.clone(),
+            user_sid: self.user_sid.clone(),
+            content_state: self.content_state.clone(),
+            content_text: self.content_text.clone(),
+            content_bytes: self.content_bytes.as_deref().map(to_hex),
+            original_size: self.original_size,
+            truncated: self.truncated,
+            content_sha256: self.content_sha256.clone(),
+            stored_sha256: self.stored_sha256.clone(),
+            suppressed_count: self.suppressed_count,
+            provider_dropped: self.provider_dropped,
+            endpoint: (&self.endpoint).into(),
+        })
+    }
+}
+
+impl JsonOutput<EtwJsonOutput> for Etw {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<EtwJsonOutput> {
+        Ok(EtwJsonOutput {
+            time,
+            sensor,
+            provider: self.provider.clone(),
+            provider_guid: self.provider_guid.to_string(),
+            event_id: self.event_id,
+            version: self.version,
+            level: self.level,
+            opcode: self.opcode,
+            task: self.task,
+            keywords: self.keywords,
+            process_id: self.process_id,
+            thread_id: self.thread_id,
+            process_start_time: self.process_start_time.map(format_nanos),
+            process_image: self.process_image.clone(),
+            properties: self.properties.iter().map(Into::into).collect(),
             endpoint: (&self.endpoint).into(),
         })
     }
@@ -2797,6 +3029,8 @@ impl ExportQuery {
 /// requests, not because this path refuses them; a `SpawnError` here therefore
 /// only happens in the narrow window where the tracker is already closed, and
 /// it is reported through the same logging path as an export failure.
+// Keep all protocol dispatches together so their stores and export formats are visible.
+#[allow(clippy::too_many_lines)]
 fn export_by_protocol(
     tracker: &TaskTracker,
     db: Database,
@@ -2892,6 +3126,11 @@ fn export_by_protocol(
         "netflow9" => spawn_export!(netflow9_store, process_export),
         "secu log" => spawn_export!(secu_log_store, process_export),
         "driver load" => spawn_export!(driver_load_store, process_export),
+        "sysmon error" => spawn_export!(sysmon_error_store, process_export),
+        "sysmon config change" => spawn_export!(sysmon_config_change_store, process_export),
+        "sysmon service state change" => {
+            spawn_export!(sysmon_service_state_change_store, process_export)
+        }
         "create remote thread" => spawn_export!(create_remote_thread_store, process_export),
         "raw access read" => spawn_export!(raw_access_read_store, process_export),
         "process access" => spawn_export!(process_access_store, process_export),
@@ -2901,6 +3140,9 @@ fn export_by_protocol(
         }
         "endpoint journald" => spawn_export!(endpoint_journald_store, process_export),
         "endpoint auditd" => spawn_export!(endpoint_auditd_store, process_export),
+        "endpoint amsi" => spawn_export!(endpoint_amsi_store, process_export),
+        "endpoint etw" => spawn_export!(endpoint_etw_store, process_export),
+        "endpoint host state" => spawn_export!(endpoint_host_state_store, process_export),
         none => return Err(anyhow!("{none}: Unknown protocol").into()),
     };
 

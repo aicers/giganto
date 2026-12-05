@@ -20,6 +20,7 @@ use crate::{
             network_connection, pipe_event, process_access, process_create, process_tampering,
             process_terminated, raw_access_read, registry_key_value_rename,
             registry_object_add_del, registry_value_set, sparse_header, sparse_header_graphql,
+            sysmon_config_change, sysmon_error, sysmon_service_state_change,
         },
         tests::TestSchema,
     },
@@ -56,8 +57,11 @@ impl Kind {
     }
 }
 
-const NEW_TYPES: [&str; 5] = [
+const NEW_TYPES: [&str; 8] = [
     "DriverLoadEvent",
+    "SysmonServiceStateChangeEvent",
+    "SysmonConfigChangeEvent",
+    "SysmonErrorEvent",
     "CreateRemoteThreadEvent",
     "RawAccessReadEvent",
     "ProcessAccessEvent",
@@ -114,6 +118,14 @@ fn kinds() -> Vec<Kind> {
             process_create_store,
             |endpoint| process_create(endpoint, None),
             2
+        ),
+        kind!(
+            "sysmonServiceStateChangeEvents",
+            "SysmonServiceStateChangeEvent",
+            "sysmon_service_state_change_events",
+            sysmon_service_state_change_store,
+            sysmon_service_state_change,
+            1
         ),
         kind!(
             "driverLoadEvents",
@@ -196,6 +208,14 @@ fn kinds() -> Vec<Kind> {
             1
         ),
         kind!(
+            "sysmonConfigChangeEvents",
+            "SysmonConfigChangeEvent",
+            "sysmon_config_change_events",
+            sysmon_config_change_store,
+            sysmon_config_change,
+            1
+        ),
+        kind!(
             "registryValueSetEvents",
             "RegistryValueSetEvent",
             "registry_value_set_events",
@@ -257,6 +277,14 @@ fn kinds() -> Vec<Kind> {
             "file_delete_detected_events",
             file_delete_detected_store,
             file_delete_detected,
+            1
+        ),
+        kind!(
+            "sysmonErrorEvents",
+            "SysmonErrorEvent",
+            "sysmon_error_events",
+            sysmon_error_store,
+            sysmon_error,
             1
         ),
     ]
@@ -566,8 +594,8 @@ async fn new_sysmon_search_queries_find_stored_times() {
 }
 
 /// A record stored in the shape a Sysmon kind had before the header was added
-/// fails to deserialize, and each query handles it as it handled such a record
-/// before: no made-up values and no error.
+/// fails to deserialize, and every query skips it: no made-up values and no
+/// error.
 #[tokio::test]
 async fn old_shape_sysmon_records_are_never_presented() {
     let driver_load_time = BASE + 3_000;
@@ -607,8 +635,7 @@ async fn old_shape_sysmon_records_are_never_presented() {
             kind.search_query()
         );
 
-        // `sysmonEvents` ends that kind's records at it, as before, and
-        // continues with the other kinds.
+        // `sysmonEvents` skips it and continues with all readable records.
         let query = format!(
             "{{ sysmonEvents(filter: {{ sensor: \"{SENSOR}\" }}, first: 10) \
              {{ edges {{ node {{ __typename ... on {} {{ time }} \
@@ -620,6 +647,7 @@ async fn old_shape_sysmon_records_are_never_presented() {
             nodes(&data, "sysmonEvents"),
             vec![
                 json!({"__typename": kind.type_name, "time": time(BASE)}),
+                json!({"__typename": kind.type_name, "time": time(BASE + 2_000)}),
                 json!({"__typename": "DriverLoadEvent", "time": time(driver_load_time)}),
             ],
             "{}",
@@ -732,5 +760,260 @@ async fn results_relayed_from_a_peer_carry_headers_and_new_fields() {
             .find(|node| node["__typename"] == type_name && node["time"] == sparse_time.as_str())
             .unwrap_or_else(|| panic!("{type_name} at {sparse_time} is relayed"));
         assert_eq!(node["endpoint"], sparse_header_graphql(), "{type_name}");
+    }
+}
+
+async fn assert_state_event_filters_and_paging(
+    schema: &TestSchema,
+    query: &str,
+    search_query: &str,
+) {
+    for (agent, timestamps) in [
+        ("agent_id", vec![BASE, BASE + 1, BASE + 2]),
+        ("other_agent", vec![BASE + 3]),
+        ("missing_agent", vec![]),
+    ] {
+        let query_text = format!(
+            "{{ {query}(filter: {{ sensor: \"{SENSOR}\", agentId: \"{agent}\" }}) {{ edges {{ node {{ time }} }} }} }}"
+        );
+        let expected = timestamps
+            .into_iter()
+            .map(|timestamp| json!({"time": time(timestamp)}))
+            .collect::<Vec<_>>();
+        assert_eq!(nodes(&execute(schema, &query_text).await, query), expected);
+    }
+    let filter = format!(
+        "sensor: \"{SENSOR}\", agentId: \"agent_id\", time: {{ start: \"{}\", end: \"{}\" }}",
+        time(BASE),
+        time(BASE + 3)
+    );
+    let page = |arguments: &str| {
+        format!(
+            "{{ {query}(filter: {{ {filter} }}, {arguments}) {{ pageInfo {{ hasPreviousPage hasNextPage startCursor endCursor }} edges {{ node {{ time }} }} }} }}"
+        )
+    };
+    let first = execute(schema, &page("first: 1")).await;
+    assert_eq!(nodes(&first, query), vec![json!({"time": time(BASE)})]);
+    assert_eq!(first[query]["pageInfo"]["hasNextPage"], true);
+    let cursor = first[query]["pageInfo"]["endCursor"].as_str().unwrap();
+    let after = execute(schema, &page(&format!("first: 1, after: \"{cursor}\""))).await;
+    assert_eq!(nodes(&after, query), vec![json!({"time": time(BASE + 1)})]);
+    let last = execute(schema, &page("last: 1")).await;
+    assert_eq!(nodes(&last, query), vec![json!({"time": time(BASE + 2)})]);
+    assert_eq!(last[query]["pageInfo"]["hasPreviousPage"], true);
+    let cursor = last[query]["pageInfo"]["startCursor"].as_str().unwrap();
+    let before = execute(schema, &page(&format!("last: 1, before: \"{cursor}\""))).await;
+    assert_eq!(nodes(&before, query), vec![json!({"time": time(BASE + 1)})]);
+    let narrowed = format!(
+        "{{ {query}(filter: {{ sensor: \"{SENSOR}\", time: {{ start: \"{}\", end: \"{}\" }} }}) {{ edges {{ node {{ time }} }} }} }}",
+        time(BASE + 1),
+        time(BASE + 2)
+    );
+    assert_eq!(
+        nodes(&execute(schema, &narrowed).await, query),
+        vec![json!({"time": time(BASE + 1)})]
+    );
+    let search = format!(
+        "{{ {search_query}(filter: {{ sensor: \"{SENSOR}\", times: [\"{}\", \"{}\", \"{}\"], agentId: \"agent_id\" }}) }}",
+        time(BASE),
+        time(BASE + 3),
+        time(BASE + 4)
+    );
+    assert_eq!(
+        execute(schema, &search).await[search_query],
+        json!([time(BASE)])
+    );
+}
+
+#[tokio::test]
+async fn sysmon_service_state_change_fields_filters_and_paging() {
+    let schema = TestSchema::new();
+    let store = schema.db.sysmon_service_state_change_store().unwrap();
+    for (offset, endpoint) in [(0, Some(full_header())), (1, None), (2, None)] {
+        put(
+            &store,
+            BASE + offset,
+            &sysmon_service_state_change(endpoint),
+        );
+    }
+    let mut other_agent = sysmon_service_state_change(None);
+    other_agent.agent_id = "other_agent".to_string();
+    put(&store, BASE + 3, &other_agent);
+    store
+        .append(
+            &sensor_timestamp_key("other_endpoint", BASE),
+            &bincode::serialize(&sysmon_service_state_change(None)).unwrap(),
+        )
+        .unwrap();
+    let data = execute(
+        &schema,
+        &connection_query(
+            "sysmonServiceStateChangeEvents",
+            &format!("time agentName agentId state version schemaVersion {HEADER_SELECTION}"),
+        ),
+    )
+    .await;
+    let result = nodes(&data, "sysmonServiceStateChangeEvents");
+    for (offset, endpoint) in [(0, full_header_graphql()), (1, Value::Null)] {
+        let expected = json!({
+            "time": time(BASE + offset),
+            "agentName": "agent_name",
+            "agentId": "agent_id",
+            "state": "state",
+            "version": "version",
+            "schemaVersion": "schema_version",
+            "endpoint": endpoint,
+        });
+        assert_eq!(
+            result.get(usize::try_from(offset).unwrap()),
+            Some(&expected)
+        );
+    }
+    assert_eq!(result.len(), 4);
+    assert_state_event_filters_and_paging(
+        &schema,
+        "sysmonServiceStateChangeEvents",
+        "searchSysmonServiceStateChangeEvents",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn sysmon_config_change_fields_filters_and_paging() {
+    let schema = TestSchema::new();
+    let store = schema.db.sysmon_config_change_store().unwrap();
+    for (offset, endpoint) in [(0, Some(full_header())), (1, None), (2, None)] {
+        put(&store, BASE + offset, &sysmon_config_change(endpoint));
+    }
+    let mut other_agent = sysmon_config_change(None);
+    other_agent.agent_id = "other_agent".to_string();
+    put(&store, BASE + 3, &other_agent);
+    store
+        .append(
+            &sensor_timestamp_key("other_endpoint", BASE),
+            &bincode::serialize(&sysmon_config_change(None)).unwrap(),
+        )
+        .unwrap();
+    let data = execute(
+        &schema,
+        &connection_query(
+            "sysmonConfigChangeEvents",
+            &format!(
+                "time agentName agentId configuration configurationFileHash {HEADER_SELECTION}"
+            ),
+        ),
+    )
+    .await;
+    let result = nodes(&data, "sysmonConfigChangeEvents");
+    for (offset, endpoint) in [(0, full_header_graphql()), (1, Value::Null)] {
+        let expected = json!({
+            "time": time(BASE + offset),
+            "agentName": "agent_name",
+            "agentId": "agent_id",
+            "configuration": "configuration",
+            "configurationFileHash": "configuration_file_hash",
+            "endpoint": endpoint,
+        });
+        assert_eq!(
+            result.get(usize::try_from(offset).unwrap()),
+            Some(&expected)
+        );
+    }
+    assert_eq!(result.len(), 4);
+    assert_state_event_filters_and_paging(
+        &schema,
+        "sysmonConfigChangeEvents",
+        "searchSysmonConfigChangeEvents",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn sysmon_error_fields_filters_and_paging() {
+    let schema = TestSchema::new();
+    let store = schema.db.sysmon_error_store().unwrap();
+    for (offset, endpoint) in [(0, Some(full_header())), (1, None), (2, None)] {
+        put(&store, BASE + offset, &sysmon_error(endpoint));
+    }
+    let mut other_agent = sysmon_error(None);
+    other_agent.agent_id = "other_agent".to_string();
+    put(&store, BASE + 3, &other_agent);
+    store
+        .append(
+            &sensor_timestamp_key("other_endpoint", BASE),
+            &bincode::serialize(&sysmon_error(None)).unwrap(),
+        )
+        .unwrap();
+    let data = execute(
+        &schema,
+        &connection_query(
+            "sysmonErrorEvents",
+            &format!("time agentName agentId id description {HEADER_SELECTION}"),
+        ),
+    )
+    .await;
+    let result = nodes(&data, "sysmonErrorEvents");
+    for (offset, endpoint) in [(0, full_header_graphql()), (1, Value::Null)] {
+        let expected = json!({
+            "time": time(BASE + offset),
+            "agentName": "agent_name",
+            "agentId": "agent_id",
+            "id": "id",
+            "description": "description",
+            "endpoint": endpoint,
+        });
+        assert_eq!(
+            result.get(usize::try_from(offset).unwrap()),
+            Some(&expected)
+        );
+    }
+    assert_eq!(result.len(), 4);
+    assert_state_event_filters_and_paging(&schema, "sysmonErrorEvents", "searchSysmonErrorEvents")
+        .await;
+}
+
+#[tokio::test]
+async fn sysmon_state_searches_relay_filters_and_times_from_peer() {
+    for kind in kinds().into_iter().filter(|kind| {
+        [
+            "SysmonServiceStateChangeEvent",
+            "SysmonConfigChangeEvent",
+            "SysmonErrorEvent",
+        ]
+        .contains(&kind.type_name)
+    }) {
+        let mut peer_server = mockito::Server::new_async().await;
+        let query_name = kind.search_query();
+        let mock = peer_server
+            .mock("POST", "/graphql")
+            .match_body(mockito::Matcher::PartialJson(json!({
+                "variables": {
+                    "filter": {
+                        "sensor": PEER_SENSOR,
+                        "times": [time(BASE), time(BASE + 1)],
+                        "agentId": "agent_id",
+                    },
+                },
+            })))
+            .with_status(200)
+            .with_body(json!({"data": {&query_name: [time(BASE)]}}).to_string())
+            .create_async()
+            .await;
+        let peer_port = peer_server
+            .host_with_port()
+            .parse::<SocketAddr>()
+            .unwrap()
+            .port();
+        let schema = TestSchema::new_with_graphql_peer(peer_port);
+        let query = format!(
+            "{{ {query_name}(filter: {{ sensor: \"{PEER_SENSOR}\", times: [\"{}\", \"{}\"], agentId: \"agent_id\" }}) }}",
+            time(BASE),
+            time(BASE + 1)
+        );
+        assert_eq!(
+            execute(&schema, &query).await[&query_name],
+            json!([time(BASE)])
+        );
+        mock.assert_async().await;
     }
 }

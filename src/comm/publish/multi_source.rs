@@ -25,6 +25,7 @@ use giganto_client::{
     RawEventKind,
     frame::{self, send_raw},
     ingest::{
+        host_state::HostState,
         log::Log,
         netflow::{Netflow5, Netflow9},
         network::{
@@ -254,6 +255,9 @@ fn open_kind_store<'db>(db: &'db Database, kind: &str) -> Result<KindStore<'db>,
         RawEventKind::Nfs => open::<Nfs>(db.nfs_store(), "nfs", Event),
         RawEventKind::Bootp => open::<Bootp>(db.bootp_store(), "bootp", Event),
         RawEventKind::Dhcp => open::<Dhcp>(db.dhcp_store(), "dhcp", Event),
+        RawEventKind::HostState => {
+            open::<HostState>(db.endpoint_host_state_store(), "endpoint host state", Event)
+        }
         RawEventKind::Arp => open::<Arp>(db.arp_store(), "arp", Event),
         RawEventKind::Radius => open::<Radius>(db.radius_store(), "radius", Event),
         RawEventKind::Icmp => open::<Icmp>(db.icmp_store(), "icmp", Event),
@@ -1273,5 +1277,40 @@ mod tests {
         );
         // A one-byte payload is too short for an `f64`.
         assert!(decode_event_header(&event, KindLayout::TimeSeries).is_err());
+    }
+    #[test]
+    fn amsi_and_etw_range_reads_are_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::storage::Database::open(dir.path(), &crate::storage::DbOptions::default())
+            .unwrap();
+        assert!(db.endpoint_amsi_store().is_ok());
+        assert!(db.endpoint_etw_store().is_ok());
+        for (kind, expected) in [
+            ("endpoint_amsi", giganto_client::RawEventKind::Amsi),
+            ("endpoint_etw", giganto_client::RawEventKind::Etw),
+        ] {
+            assert_eq!(
+                kind.parse::<giganto_client::RawEventKind>().unwrap(),
+                expected
+            );
+            let error = super::open_kind_store(&db, kind)
+                .err()
+                .expect("AMSI and ETW are not served");
+            assert_eq!(error, format!("kind {kind} is not served by range reads"));
+        }
+    }
+
+    #[test]
+    fn host_state_range_reads_are_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::storage::Database::open(dir.path(), &crate::storage::DbOptions::default())
+            .unwrap();
+        assert!(db.endpoint_host_state_store().is_ok());
+        let kind = "endpoint_host_state";
+        assert_eq!(
+            kind.parse::<giganto_client::RawEventKind>().unwrap(),
+            giganto_client::RawEventKind::HostState
+        );
+        assert!(super::open_kind_store(&db, kind).is_ok());
     }
 }

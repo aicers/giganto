@@ -16,11 +16,12 @@ use crate::{
             file_creation_time_changed, file_delete, file_delete_detected, full_header,
             image_loaded, journald, network_connection, pipe_event, process_access, process_create,
             process_tampering, process_terminated, raw_access_read, registry_key_value_rename,
-            registry_object_add_del, registry_value_set, sparse_header, windows_event_log,
+            registry_object_add_del, registry_value_set, sparse_header, sysmon_config_change,
+            sysmon_error, sysmon_service_state_change, windows_event_log,
         },
         tests::TestSchema,
     },
-    storage::RawEventStore,
+    storage::{RawEventStore, StorageKey},
 };
 
 const SENSOR: &str = "src1";
@@ -560,17 +561,23 @@ fn export_query(protocol: &str, extra_filter: &str) -> String {
     )
 }
 
-const NEW_SYSMON_PROTOCOLS: [&str; 5] = [
+const NEW_SYSMON_PROTOCOLS: [&str; 8] = [
     "driver load",
+    "sysmon service state change",
+    "sysmon config change",
+    "sysmon error",
     "create remote thread",
     "raw access read",
     "process access",
     "registry object add del",
 ];
-const ENDPOINT_LOG_PROTOCOLS: [&str; 3] = [
+const ENDPOINT_LOG_PROTOCOLS: [&str; 6] = [
     "endpoint windows event log",
     "endpoint journald",
     "endpoint auditd",
+    "endpoint host state",
+    "endpoint amsi",
+    "endpoint etw",
 ];
 const ADDRESS_FILTER: &str = r#"origAddr: { start: "192.0.2.1", end: "192.0.2.9" }"#;
 const PORT_FILTER: &str = "respPort: { start: 1, end: 2 }";
@@ -651,4 +658,407 @@ async fn new_sysmon_exports_apply_the_agent_filter() {
     let other = super::read_export_file_with_retry(&other).await;
     assert_eq!(matching.lines().count(), 1);
     assert_eq!(other.lines().count(), 0);
+}
+
+#[tokio::test]
+async fn export_host_state_csv_and_json_preserve_all_envelopes_and_raw_rows() {
+    use giganto_client::ingest::host_state::{HostStateValue, rows_to_json};
+
+    use crate::graphql::endpoint_host_state::tests::{ROW, records};
+
+    let schema = TestSchema::new();
+    let store = schema.db.endpoint_host_state_store().unwrap();
+    let mut records = records();
+    // Repeated names must survive at both the row and nested-object levels.
+    records[0].rows.push(vec![
+        ("z".to_string(), HostStateValue::Int(1)),
+        ("z".to_string(), HostStateValue::Int(2)),
+        (
+            "nested".to_string(),
+            HostStateValue::Fields(vec![
+                ("x".to_string(), HostStateValue::Bool(true)),
+                ("x".to_string(), HostStateValue::Bool(false)),
+            ]),
+        ),
+    ]);
+    for (offset, record) in (0..).zip(&records) {
+        put(&store, TIMESTAMP + offset, record);
+    }
+    put(&store, TIMESTAMP - 1, &records[0]);
+    put(&store, TIMESTAMP + 86_400_000_000_000, &records[0]);
+    let other_key = crate::storage::StorageKey::builder()
+        .start_key("other")
+        .end_key(TIMESTAMP)
+        .build();
+    store
+        .append(&other_key.key(), &bincode::serialize(&records[0]).unwrap())
+        .unwrap();
+    let csv = export_identification_lines(&schema, "endpoint host state", "csv").await;
+    let expected_csv: Vec<_> = (0..)
+        .zip(&records)
+        .map(|(offset, record)| format!("1767225600.{offset:09}\t{SENSOR}\t{record}"))
+        .collect();
+    assert_eq!(csv, expected_csv);
+    assert!(
+        csv.iter()
+            .all(|line| !line.contains("row") && !line.contains("nested"))
+    );
+
+    let lines = export_identification_lines(&schema, "endpoint host state", "json").await;
+    assert_eq!(lines.len(), records.len());
+    let expected_rows = format!(r#"[{ROW},{{}},{{"z":1,"z":2,"nested":{{"x":true,"x":false}}}}]"#);
+    assert_eq!(rows_to_json(&records[0].rows).unwrap(), expected_rows);
+    for (index, (line, record)) in lines.iter().zip(&records).enumerate() {
+        let rows = rows_to_json(&record.rows).unwrap();
+        // Compare the entire line, including JSON text order and duplicate names.
+        let expected = format!(
+            r#"{{"time":"1767225600.{index:09}","sensor":"{SENSOR}","kind":{},"snapshot":{},"state":"{}","part":{},"parts":{},"content_hash":{},"same_as":{},"partial":{},"error":{},"rows":{rows},"endpoint":{}}}"#,
+            record.kind,
+            record.snapshot,
+            record.state,
+            record.part,
+            record.parts,
+            serde_json::to_string(&record.content_hash).unwrap(),
+            serde_json::to_string(&record.same_as).unwrap(),
+            record.partial,
+            serde_json::to_string(&record.error).unwrap(),
+            // The endpoint header already has independent exact-field assertions.
+            serde_json::to_string(&super::super::EndpointJsonOutput::from(&record.endpoint))
+                .unwrap(),
+        );
+        assert_eq!(*line, expected);
+        assert_eq!(
+            serde_json::from_str::<Value>(line).unwrap()["endpoint"],
+            full_header_json()
+        );
+    }
+    assert!(lines[1].contains(r#""rows":[]"#));
+    assert!(lines[2].contains(r#""content_hash":null,"same_as":null"#));
+}
+
+#[tokio::test]
+async fn export_sysmon_service_state_change() {
+    let schema = TestSchema::new();
+    assert_new_kind(
+        &schema,
+        "sysmon service state change",
+        &schema.db.sysmon_service_state_change_store().unwrap(),
+        [
+            sysmon_service_state_change(Some(full_header())),
+            sysmon_service_state_change(None),
+        ],
+        [true, false].map(|with_header| {
+            json!({
+                "time": if with_header { TIME } else { NEXT_TIME },
+                "sensor": SENSOR,
+                "agent_name": "agent_name",
+                "agent_id": "agent_id",
+                "state": "state",
+                "version": "version",
+                "schema_version": "schema_version",
+                "endpoint": if with_header { full_header_json() } else { Value::Null },
+            })
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn export_sysmon_config_change() {
+    let schema = TestSchema::new();
+    assert_new_kind(
+        &schema,
+        "sysmon config change",
+        &schema.db.sysmon_config_change_store().unwrap(),
+        [
+            sysmon_config_change(Some(full_header())),
+            sysmon_config_change(None),
+        ],
+        [true, false].map(|with_header| {
+            json!({
+                "time": if with_header { TIME } else { NEXT_TIME },
+                "sensor": SENSOR,
+                "agent_name": "agent_name",
+                "agent_id": "agent_id",
+                "configuration": "configuration",
+                "configuration_file_hash": "configuration_file_hash",
+                "endpoint": if with_header { full_header_json() } else { Value::Null },
+            })
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn export_sysmon_error() {
+    let schema = TestSchema::new();
+    assert_new_kind(
+        &schema,
+        "sysmon error",
+        &schema.db.sysmon_error_store().unwrap(),
+        [sysmon_error(Some(full_header())), sysmon_error(None)],
+        [true, false].map(|with_header| {
+            json!({
+                "time": if with_header { TIME } else { NEXT_TIME },
+                "sensor": SENSOR,
+                "agent_name": "agent_name",
+                "agent_id": "agent_id",
+                "id": "id",
+                "description": "description",
+                "endpoint": if with_header { full_header_json() } else { Value::Null },
+            })
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn sysmon_state_exports_apply_agent_filters() {
+    let schema = TestSchema::new();
+    put(
+        &schema.db.sysmon_service_state_change_store().unwrap(),
+        TIMESTAMP,
+        &sysmon_service_state_change(None),
+    );
+    put(
+        &schema.db.sysmon_config_change_store().unwrap(),
+        TIMESTAMP,
+        &sysmon_config_change(None),
+    );
+    put(
+        &schema.db.sysmon_error_store().unwrap(),
+        TIMESTAMP,
+        &sysmon_error(None),
+    );
+    for protocol in [
+        "sysmon service state change",
+        "sysmon config change",
+        "sysmon error",
+    ] {
+        for (agent, expected) in [("agent_id", 1), ("other", 0)] {
+            let response = schema
+                .execute(&export_query(
+                    protocol,
+                    &format!(r#"agentId: "{agent}", time: {{ start: "2026-01-01T00:00:00Z" }}"#),
+                ))
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let token = response.data.into_json().unwrap()["export"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let output = super::read_export_file_with_retry(&token).await;
+            assert_eq!(output.lines().count(), expected, "{protocol}, {agent}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn sysmon_state_exports_filter_sensor_time_and_agent_id() {
+    let schema = TestSchema::new();
+    let records = [
+        (
+            "sysmon service state change",
+            bincode::serialize(&sysmon_service_state_change(None)).unwrap(),
+        ),
+        (
+            "sysmon config change",
+            bincode::serialize(&sysmon_config_change(None)).unwrap(),
+        ),
+        (
+            "sysmon error",
+            bincode::serialize(&sysmon_error(None)).unwrap(),
+        ),
+    ];
+    for (protocol, record) in records {
+        for (sensor, timestamp) in [
+            (SENSOR, TIMESTAMP - 1),
+            (SENSOR, TIMESTAMP),
+            (SENSOR, TIMESTAMP + 1),
+            ("other_endpoint", TIMESTAMP),
+        ] {
+            let key = StorageKey::builder()
+                .start_key(sensor)
+                .end_key(timestamp)
+                .build()
+                .key();
+            schema.db.put_cf_for_test(protocol, &key, &record).unwrap();
+        }
+        for export_type in ["csv", "json"] {
+            for (agent, expected_count) in [("agent_id", 1), ("other_agent", 0)] {
+                let filter = format!(
+                    r#"agentId: "{agent}", time: {{ start: "2026-01-01T00:00:00Z", end: "2026-01-01T00:00:00.000000001Z" }}"#,
+                );
+                let query = export_query(protocol, &filter).replace(
+                    r#"exportType: "json""#,
+                    &format!(r#"exportType: "{export_type}""#),
+                );
+                let response = schema.execute(&query).await;
+                assert!(response.errors.is_empty(), "{:?}", response.errors);
+                let token = response.data.into_json().unwrap()["export"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                let output = super::read_export_file_with_retry(&token).await;
+                assert_eq!(
+                    output.lines().count(),
+                    expected_count,
+                    "{protocol}, {export_type}, {agent}"
+                );
+                if expected_count == 1 {
+                    if export_type == "json" {
+                        let record: Value = serde_json::from_str(output.trim()).unwrap();
+                        assert_eq!(record["time"], TIME);
+                        assert_eq!(record["sensor"], SENSOR);
+                    } else {
+                        assert!(output.starts_with(&format!("{TIME}\t{SENSOR}\t")));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn export_endpoint_amsi_csv_omits_bodies_and_json_preserves_every_field() {
+    use crate::graphql::endpoint_content::tests::amsi_records;
+
+    let schema = TestSchema::new();
+    let records = amsi_records();
+    let store = schema.db.endpoint_amsi_store().unwrap();
+    for (offset, record) in (0..).zip(&records) {
+        put(&store, TIMESTAMP + offset, record);
+    }
+    // Records outside the requested endpoint or time range must not leak into exports.
+    put(&store, TIMESTAMP - 1, &records[0]);
+    put(&store, TIMESTAMP + 86_400_000_000_000, &records[0]);
+    crate::graphql::endpoint_content::tests::put(&store, "other", TIMESTAMP, &records[0]);
+    let (csv, json) = export(&schema, "endpoint amsi").await;
+    let expected_csv: Vec<_> = (0..)
+        .zip(&records)
+        .map(|(offset, record)| {
+            format!(
+                "{}\t{SENSOR}\t{record}",
+                crate::datetime::DateTime::from_timestamp_nanos(TIMESTAMP + offset)
+                    .format_unix_seconds_with_nanos()
+            )
+        })
+        .collect();
+    assert_eq!(csv, expected_csv);
+    assert!(
+        csv.iter()
+            .all(|line| !line.contains("private body") && !line.contains("000fabff"))
+    );
+    let full = json!({
+        "time": TIME, "sensor": SENSOR, "app_name": "PowerShell", "app_family": "powershell",
+        "content_name": "script.ps1", "session": u64::MAX, "process_id": u32::MAX,
+        "process_start_time": "1700000000.000000001", "process_image": "C:\\Windows\\powershell.exe",
+        "user_sid": "S-1-5-18", "content_state": "full", "content_text": "Write-Host 'private body'",
+        "content_bytes": null, "original_size": u64::MAX, "truncated": true, "content_sha256": "aBcDeF",
+        "stored_sha256": "stored hash", "suppressed_count": u64::MAX, "provider_dropped": u64::MAX,
+        "endpoint": full_header_json(),
+    });
+    let mut bytes = full.clone();
+    bytes["time"] = json!(NEXT_TIME);
+    bytes["content_text"] = Value::Null;
+    bytes["content_bytes"] = json!("000fabff");
+    let suppressed = json!({
+        "time": "1767225600.000000002", "sensor": SENSOR, "app_name": "Excel", "app_family": "office",
+        "content_name": null, "session": null, "process_id": null, "process_start_time": null,
+        "process_image": null, "user_sid": null, "content_state": "suppressed", "content_text": null,
+        "content_bytes": null, "original_size": 0, "truncated": false, "content_sha256": "other hash",
+        "stored_sha256": null, "suppressed_count": null, "provider_dropped": 0, "endpoint": full_header_json(),
+    });
+    let mut unknown = suppressed.clone();
+    unknown["time"] = json!("1767225600.000000003");
+    unknown["app_family"] = json!("future family");
+    unknown["content_state"] = json!("future state");
+    assert_eq!(json, [full, bytes, suppressed, unknown]);
+}
+
+#[tokio::test]
+async fn export_endpoint_etw_csv_and_json_preserve_every_field() {
+    use crate::graphql::endpoint_content::tests::etw_records;
+
+    let schema = TestSchema::new();
+    let records = etw_records();
+    let store = schema.db.endpoint_etw_store().unwrap();
+    for (offset, record) in (0..).zip(&records) {
+        put(&store, TIMESTAMP + offset, record);
+    }
+    // Records outside the requested endpoint or time range must not leak into exports.
+    put(&store, TIMESTAMP - 1, &records[0]);
+    put(&store, TIMESTAMP + 86_400_000_000_000, &records[0]);
+    crate::graphql::endpoint_content::tests::put(&store, "other", TIMESTAMP, &records[0]);
+    let (csv, json) = export(&schema, "endpoint etw").await;
+    let expected_csv: Vec<_> = (0..)
+        .zip(&records)
+        .map(|(offset, record)| {
+            format!(
+                "{}\t{SENSOR}\t{record}",
+                crate::datetime::DateTime::from_timestamp_nanos(TIMESTAMP + offset)
+                    .format_unix_seconds_with_nanos()
+            )
+        })
+        .collect();
+    assert_eq!(csv, expected_csv);
+    let full = json!({
+        "time": TIME, "sensor": SENSOR, "provider": "Microsoft-Windows-DotNETRuntime",
+        "provider_guid": "e13c0d23-ccbc-4e12-931b-d9cc2eee27e4", "event_id": 65535,
+        "version": 255, "level": 4, "opcode": 2, "task": 65535, "keywords": u64::MAX,
+        "process_id": u32::MAX, "thread_id": u32::MAX, "process_start_time": null, "process_image": null,
+        "properties": [ {"name": "Text", "text": "event text", "bytes": null}, {"name": "Binary", "text": null, "bytes": "000fabff"} ],
+        "endpoint": full_header_json(),
+    });
+    let mut empty = full.clone();
+    empty["time"] = json!(NEXT_TIME);
+    empty["event_id"] = json!(0);
+    empty["process_start_time"] = json!("1700000000.000000001");
+    empty["process_image"] = json!("C:\\process.exe");
+    empty["properties"] = json!([]);
+    let mut other_full = full.clone();
+    other_full["time"] = json!("1767225600.000000002");
+    other_full["provider"] = json!("other");
+    let mut other_empty = empty.clone();
+    other_empty["time"] = json!("1767225600.000000003");
+    other_empty["provider"] = json!("other");
+    assert_eq!(json, [full, empty, other_full, other_empty]);
+}
+
+#[tokio::test]
+async fn amsi_and_etw_export_reject_each_unsupported_filter_in_both_formats() {
+    let schema = TestSchema::new();
+    for protocol in ["endpoint amsi", "endpoint etw"] {
+        for export_type in ["csv", "json"] {
+            for (filter, error) in [
+                (
+                    r#"origAddr: { start: "192.0.2.1" }"#,
+                    "Invalid ip/port input",
+                ),
+                (
+                    r#"respAddr: { start: "192.0.2.1" }"#,
+                    "Invalid ip/port input",
+                ),
+                ("origPort: { start: 1 }", "Invalid ip/port input"),
+                ("respPort: { start: 1 }", "Invalid ip/port input"),
+                (
+                    r#"agentName: "agent""#,
+                    "Invalid kind/agent_name/agent_id input",
+                ),
+                (
+                    r#"agentId: "agent""#,
+                    "Invalid kind/agent_name/agent_id input",
+                ),
+                (r#"kind: "kind""#, "Invalid kind/agent_name/agent_id input"),
+            ] {
+                let request = export_query(protocol, filter).replace(
+                    "exportType: \"json\"",
+                    &format!("exportType: \"{export_type}\""),
+                );
+                let response = schema.execute(&request).await;
+                assert_eq!(response.errors.len(), 1, "{request}: {:?}", response.errors);
+                assert_eq!(response.errors[0].message, error, "{request}");
+            }
+        }
+    }
 }

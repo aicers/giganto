@@ -1283,8 +1283,8 @@ dependencies = [
 
 [[package]]
 name = "giganto-client"
-version = "0.33.0"
-source = "git+https://github.com/aicers/giganto-client.git?tag=0.33.0#6ddab343f3fa1f02808ea7c3b2952e73ae402cf3"
+version = "0.35.0"
+source = "git+https://github.com/aicers/giganto-client.git?tag=0.35.0#76d699d31b6c1f399aa06ecbc7cea1f184bf02f9"
 dependencies = [
  "anyhow",
  "bincode",
@@ -1293,6 +1293,7 @@ dependencies = [
  "quinn",
  "semver",
  "serde",
+ "serde_json",
  "strum",
  "strum_macros",
  "thiserror 2.0.21",
@@ -2936,8 +2937,8 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "senta-protocol"
-version = "0.1.0"
-source = "git+https://github.com/aicers/senta-protocol.git?tag=0.1.0#076daf23b7fd9527dd757e3f238eb75b0a7a278f"
+version = "0.4.0"
+source = "git+https://github.com/aicers/senta-protocol.git?tag=0.4.0#59df1127ec2afdf4eaa9630dd37b684737c37f6e"
 dependencies = [
  "base64 0.23.1",
  "ciborium",

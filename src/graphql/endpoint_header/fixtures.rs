@@ -12,6 +12,7 @@ use giganto_client::ingest::{
         FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded, NetworkConnection,
         PipeEvent, ProcessAccess, ProcessCreate, ProcessTampering, ProcessTerminated,
         RawAccessRead, RegistryKeyValueRename, RegistryObjectAddDel, RegistryValueSet,
+        SysmonConfigChange, SysmonError, SysmonServiceStateChange,
     },
 };
 
@@ -595,4 +596,40 @@ pub(crate) fn sparse_header_graphql() -> serde_json::Value {
         "processKey": null,
         "schema": 1,
     })
+}
+
+/// Returns a `SysmonServiceStateChange` record with recognizable field values.
+pub(crate) fn sysmon_service_state_change(
+    endpoint: Option<EndpointHeader>,
+) -> SysmonServiceStateChange {
+    SysmonServiceStateChange {
+        agent_name: "agent_name".to_string(),
+        agent_id: "agent_id".to_string(),
+        state: "state".to_string(),
+        version: "version".to_string(),
+        schema_version: "schema_version".to_string(),
+        endpoint,
+    }
+}
+
+/// Returns a `SysmonConfigChange` record with recognizable field values.
+pub(crate) fn sysmon_config_change(endpoint: Option<EndpointHeader>) -> SysmonConfigChange {
+    SysmonConfigChange {
+        agent_name: "agent_name".to_string(),
+        agent_id: "agent_id".to_string(),
+        configuration: "configuration".to_string(),
+        configuration_file_hash: "configuration_file_hash".to_string(),
+        endpoint,
+    }
+}
+
+/// Returns a `SysmonError` record with recognizable field values.
+pub(crate) fn sysmon_error(endpoint: Option<EndpointHeader>) -> SysmonError {
+    SysmonError {
+        agent_name: "agent_name".to_string(),
+        agent_id: "agent_id".to_string(),
+        id: "id".to_string(),
+        description: "description".to_string(),
+        endpoint,
+    }
 }

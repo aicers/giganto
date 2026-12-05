@@ -39,3 +39,109 @@ JSON의 페이로드 필드명은 snake_case이고, MAC은 콜론으로 구분�
 없는 값은 명시적인 `null`입니다. 두 형식 모두 시각 메타데이터는 저장 키를 사용하고,
 페이로드는 원래 수신 시각을 유지합니다. JSON의 `start_time`은 나노초 단위 정수이고,
 TSV에서는 클라이언트의 날짜와 시각 형식으로 표시합니다.
+
+## 엔드포인트 호스트 상태
+
+엔드포인트 진입점은 senta-protocol 호스트 상태 종류 1300–1313을 스키마 버전
+1로 수신하고, 열네 종류 모두 `endpoint host state`에 저장합니다.
+엔드포인트 고객 데이터 삭제 시 이 레코드도 삭제합니다. 호스트 상태 디코더가
+거부한 본문은 변환 실패 손실로 기록하며, 이후 정상 레코드는 계속 저장할 수
+있습니다.
+
+`endpointHostStateRawEvents`에 `EndpointHostStateFilter`를 전달해 조회합니다.
+필수 `sensor`는 엔드포인트 ID이며, 저장 키 기준 `time`, senta 종류 번호
+`kind`, `state`(`FULL`, `UNCHANGED`, `FAILED`)를 선택적으로 지정합니다.
+`first`/`last`/`after`/`before` 페이지 처리와 클러스터 전달을 지원합니다.
+종류와 상태 필터는 페이지 처리 전에 적용하며, 0–65535 밖의 종류는 일치하지
+않습니다.
+
+노드는 `time`, `kind`, `snapshot`, `state`, `part`, `parts`, `contentHash`,
+`sameAs`, `partial`, `error { code message }`, `rows`, `endpoint`를 제공합니다.
+`snapshot`과 `sameAs`는 십진수 문자열입니다. `rows`의 각 항목은 저장된 필드
+순서와 값의 자료형을 유지하는 JSON 객체 문자열입니다. 행이 없으면 `[]`,
+선택 값이 없으면 `null`을 반환합니다.
+
+내보내기는 `protocol: "endpoint host state"`와 `exportType: "csv"` 또는
+`"json"`을 사용합니다. 필터는 `sensorId`와 `time`만 허용합니다. CSV는 저장
+시각, 센서, 스냅샷 정보와 엔드포인트 헤더를 탭으로 구분하며 행 내용은 넣지
+않습니다. JSON은 snake_case 필드, 소문자 상태, 명시적 `null`과 엔드포인트
+헤더 객체를 사용합니다. `rows`는 필드 순서와 중복 이름을 유지하는 JSON 객체
+배열입니다.
+
+`statistics` 쿼리는 `protocols: ["endpoint_host_state"]`를 허용하며,
+프로토콜 필터가 없을 때도 `HostState` 집계를 포함합니다. 통계 레코드에 담긴
+집계만 보고합니다. 현재 엔드포인트는 통계를 전송하지 않으며, 저장된 호스트
+상태 스냅샷에서 집계를 만들지 않습니다.
+
+Publish 소비자는 준지도 스트림에서 `RequestStreamRecord::EndpointHostState`를
+구독하며 엔드포인트 ID 또는 모든 센서 값을 대상으로 지정할 수 있습니다.
+시작 메시지 다음에는 새로 저장된 레코드만 전달하고 과거 레코드는 재생하지
+않습니다. 알림에는 저장 키 시각, 엔드포인트 ID와 저장된 `HostState` 바이트가
+포함되며, 엔드포인트에 수신 확인을 보내기 전에 채널에 넣습니다. 시각 충돌은
+본문의 이벤트 시각을 유지한 채 저장 키를 1 ns씩 이동하여 처리합니다.
+이 레코드 타입의 시계열 생성기 구독은 거부합니다.
+
+Publish 범위 조회와 재조회는 종류 `endpoint_host_state`와 센서로 지정한
+엔드포인트 ID를 사용하며, 클러스터 피어로도 전달합니다. `ReqRange`는
+`[start, end)`에서 저장 키 순서로 최대 `count`개를 읽고, `RawData`는 정확한
+저장 키 시각으로 다시 읽습니다. `MultiSourceRange`와 `RawDataWithStatus`는
+각 소스의 상태도 반환합니다. 응답은 클라이언트의 `HostState` CSV 행 뒤에
+모든 행을 담은 JSON 열을 붙인 형식입니다. 엔드포인트 진입점은 호스트 상태의
+실시간 알림만 전송합니다.
+
+새 컬럼 패밀리는 저장 형식을 변경하므로 다음 릴리스는 마이너 버전을 올려야
+합니다. 같은 마이너의 이전 릴리스는 이 데이터베이스를 열 수 없습니다.
+
+## Sysmon 서비스, 구성 변경 및 오류 이벤트
+
+엔드포인트 진입점은 senta-protocol kind 4, 16, 255의 스키마 버전 1을 수락하고
+엔드포인트 헤더를 레코드와 함께 저장합니다. 없는 본문 필드는 빈 문자열이
+됩니다. 엔드포인트 고객 데이터 삭제 시 이 레코드도 삭제합니다.
+
+`sysmonServiceStateChangeEvents`, `sysmonConfigChangeEvents`,
+`sysmonErrorEvents`에 `SysmonEventFilter`를 전달하여 엔드포인트 ID(`sensor`),
+저장 키 시각, `agentId`로 필터링하고 앞뒤 페이지를 조회합니다.
+`searchSysmonServiceStateChangeEvents`, `searchSysmonConfigChangeEvents`,
+`searchSysmonErrorEvents`는 `SearchFilter`에 맞는 저장 시각을 반환합니다.
+`sysmonEvents`에도 세 타입이 시각순으로 포함됩니다. 클러스터 피어 조회에서도
+같은 필드를 반환하며 헤더가 없는 레코드의 `endpoint`는 `null`입니다.
+
+내보내기 프로토콜은 `sysmon service state change`, `sysmon config change`,
+`sysmon error`이며, 기존 Sysmon 필터와 `exportType: "csv"` 또는
+`exportType: "json"`을 사용합니다. CSV는 시각, 센서, 클라이언트 레코드 필드를
+탭으로 구분합니다. JSON에는 `time`, `sensor`, `agent_name`, `agent_id`,
+snake_case 본문 필드와 객체 또는 `null`인 `endpoint`가 포함됩니다.
+
+이 컬럼 패밀리들은 저장 형식을 변경하므로 같은 마이너 버전의 이전 릴리스는
+이들이 포함된 데이터베이스를 열 수 없습니다.
+
+## 엔드포인트 AMSI 및 ETW 레코드
+
+엔드포인트 진입점은 senta-protocol kind 1001(AMSI), 1002(ETW)의 스키마 버전
+1을 수락합니다. 송신 측 콘텐츠 규칙을 검사하지 않고 디코딩한 콘텐츠, 선택
+필드와 ETW 속성 순서를 보존합니다. 디코더가 거부한 본문은 변환 실패 손실로
+기록하며 이후 유효한 레코드는 계속 저장할 수 있습니다. 엔드포인트 고객
+데이터 삭제 시 이 레코드도 삭제합니다.
+
+`endpointAmsiRawEvents`는 필수 `sensor`(엔드포인트 ID)와 선택적인 저장 키
+`time`, `appFamily`, `contentSha256`, `contentState` 필터를 받습니다.
+`endpointEtwRawEvents`는 `sensor`와 선택적인 `time`, `provider`, `eventId`를
+받습니다. 필터는 AND로 결합되며 `first`/`last`/`after`/`before` 페이지 처리 전에
+적용됩니다. SHA-256 비교는 ASCII 대소문자를 구분하지 않으며, 애플리케이션
+계열·상태·공급자는 정확히 일치해야 합니다. 두 쿼리 모두 엔드포인트를 보유한
+클러스터 피어로 전달됩니다.
+
+AMSI 노드는 저장된 텍스트 또는 소문자 16진수 바이트를 포함하며 알 수 없는
+계열과 상태 문자열도 보존합니다. ETW 노드는 저장 순서의
+`properties { name text bytes }`를 반환합니다. 바이트는 소문자 16진수이며,
+속성이 없으면 빈 목록을 반환합니다. 없는 선택 값은 `null`입니다.
+
+내보내기 프로토콜은 `endpoint amsi`와 `endpoint etw`이며
+`exportType: "csv"` 또는 `"json"`을 사용합니다. 필터는 `sensorId`와 `time`만
+허용합니다. CSV는 저장 시각, 센서, 클라이언트 레코드 필드를 탭으로 구분하며,
+AMSI 본문은 바이트 길이만 포함합니다. JSON은 모든 저장 필드의 snake_case 키,
+AMSI 본문, 16진수 바이트, 명시적인 `null`, 엔드포인트 헤더를 포함합니다.
+프로세스 시작 시각은 헤더의 이벤트 시각과 같은 문자열 형식입니다.
+
+이 컬럼 패밀리는 저장 형식을 변경하므로 같은 마이너 버전의 이전 릴리스에서는
+이를 포함하는 데이터베이스를 열 수 없습니다.

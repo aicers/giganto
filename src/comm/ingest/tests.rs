@@ -4977,3 +4977,120 @@ async fn arp_collisions_preserve_frames_and_stream_sensor_isolation() {
     send.finish().unwrap();
     harness.shutdown(b"done").await;
 }
+
+#[tokio::test]
+async fn sensor_ingest_does_not_accept_host_state() {
+    let harness = TestHarness::new().await;
+    let (mut send, mut recv) = harness.open_bi().await;
+    send_record_header(&mut send, RawEventKind::HostState)
+        .await
+        .unwrap();
+    // A refused record header closes the response without acknowledging a batch.
+    let response = tokio::time::timeout(std::time::Duration::from_secs(5), recv.read_to_end(1024))
+        .await
+        .expect("host state ingest refusal returned");
+    assert!(response.map_or(true, |bytes| bytes.is_empty()));
+    assert!(
+        harness
+            .db
+            .endpoint_host_state_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .is_none()
+    );
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn sensor_ingest_does_not_accept_new_endpoint_kinds() {
+    let harness = TestHarness::new().await;
+    for kind in [
+        RawEventKind::SysmonServiceStateChange,
+        RawEventKind::SysmonConfigChange,
+        RawEventKind::SysmonError,
+        RawEventKind::Amsi,
+        RawEventKind::Etw,
+    ] {
+        let (mut send, mut recv) = harness.open_bi().await;
+        send_record_header(&mut send, kind).await.unwrap();
+        let response =
+            tokio::time::timeout(std::time::Duration::from_secs(5), recv.read_to_end(1024))
+                .await
+                .expect("unsupported ingest refusal returned");
+        assert!(response.map_or(true, |bytes| bytes.is_empty()), "{kind:?}");
+    }
+    assert!(
+        harness
+            .db
+            .sysmon_service_state_change_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .is_none()
+    );
+    assert!(
+        harness
+            .db
+            .sysmon_config_change_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .is_none()
+    );
+    assert!(
+        harness
+            .db
+            .sysmon_error_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .is_none()
+    );
+    assert!(
+        harness
+            .db
+            .endpoint_amsi_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .is_none()
+    );
+    assert!(
+        harness
+            .db
+            .endpoint_etw_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .is_none()
+    );
+    harness.shutdown(b"done").await;
+}
+
+#[test]
+fn new_sysmon_state_events_filter_only_by_agent() {
+    use super::implement::EventFilter;
+    use crate::graphql::endpoint_header::fixtures::{
+        sysmon_config_change, sysmon_error, sysmon_service_state_change,
+    };
+
+    let service = sysmon_service_state_change(None);
+    let config = sysmon_config_change(None);
+    let error = sysmon_error(None);
+    let records: [(&dyn EventFilter, &str); 3] = [
+        (&service, "sysmon service state change"),
+        (&config, "sysmon config change"),
+        (&error, "sysmon error"),
+    ];
+    for (record, protocol) in records {
+        assert_eq!(record.data_type(), protocol);
+        assert_eq!(record.agent_id().as_deref(), Some("agent_id"));
+        assert_eq!(record.orig_addr(), None);
+        assert_eq!(record.resp_addr(), None);
+        assert_eq!(record.orig_port(), None);
+        assert_eq!(record.resp_port(), None);
+        assert_eq!(record.log_level(), None);
+        assert_eq!(record.log_contents(), None);
+    }
+}

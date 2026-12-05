@@ -110,9 +110,10 @@ impl From<EventData> for EndpointEventData {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     endpoint_journald_events::EndpointJournaldEventsEndpointJournaldEventsEdgesNodeFields,
+    crate::graphql::client::derives::endpoint_etw_raw_events::EndpointEtwRawEventsEndpointEtwRawEventsEdgesNodeProperties,
     endpoint_auditd_events::EndpointAuditdEventsEndpointAuditdEventsEdgesNodeRecordsFields
 ]))]
-struct EndpointLogField {
+pub(super) struct EndpointLogField {
     /// Name
     name: String,
     /// Text Value

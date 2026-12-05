@@ -2,7 +2,8 @@ use std::net::IpAddr;
 
 use giganto_client::ingest::{
     Packet,
-    log::{Auditd, Journald, Log, OpLog, OpLogLevel, SecuLog, WindowsEventLog},
+    host_state::HostState,
+    log::{Amsi, Auditd, Etw, Journald, Log, OpLog, OpLogLevel, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
         Arp, Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt,
@@ -14,6 +15,7 @@ use giganto_client::ingest::{
         FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded, NetworkConnection,
         PipeEvent, ProcessAccess, ProcessCreate, ProcessTampering, ProcessTerminated,
         RawAccessRead, RegistryKeyValueRename, RegistryObjectAddDel, RegistryValueSet,
+        SysmonConfigChange, SysmonError, SysmonServiceStateChange,
     },
     timeseries::PeriodicTimeSeries,
 };
@@ -23,6 +25,21 @@ use giganto_client::ingest::{
 /// `agent_id` is used by Sysmon event filters.
 /// `service_name` is used by `OpLogFilter`.
 pub trait EventFilter {
+    /// Returns the host snapshot when the record carries host state metadata.
+    #[must_use]
+    fn host_state(&self) -> Option<&HostState> {
+        None
+    }
+    /// Returns the AMSI record when present.
+    #[must_use]
+    fn amsi(&self) -> Option<&Amsi> {
+        None
+    }
+    /// Returns the ETW record when present.
+    #[must_use]
+    fn etw(&self) -> Option<&Etw> {
+        None
+    }
     fn data_type(&self) -> String;
     fn orig_addr(&self) -> Option<IpAddr>;
     fn resp_addr(&self) -> Option<IpAddr>;
@@ -1169,6 +1186,9 @@ macro_rules! impl_sysmon_agent_event_filter {
 
 impl_sysmon_agent_event_filter!(
     DriverLoad => "driver load",
+    SysmonServiceStateChange => "sysmon service state change",
+    SysmonConfigChange => "sysmon config change",
+    SysmonError => "sysmon error",
     CreateRemoteThread => "create remote thread",
     RawAccessRead => "raw access read",
     ProcessAccess => "process access",
@@ -1178,9 +1198,10 @@ impl_sysmon_agent_event_filter!(
 /// Implements `EventFilter` for an endpoint log kind, which carries no
 /// address, port, log level, contents or agent ID.
 macro_rules! impl_endpoint_log_event_filter {
-    ($($ty:ty => $data_type:literal),* $(,)?) => {
+    ($($ty:ty => $data_type:literal $(, $accessor:ident)?);* $(;)?) => {
         $(
             impl EventFilter for $ty {
+                $(fn $accessor(&self) -> Option<&$ty> { Some(self) })?
                 fn data_type(&self) -> String {
                     $data_type.to_string()
                 }
@@ -1208,7 +1229,36 @@ macro_rules! impl_endpoint_log_event_filter {
 }
 
 impl_endpoint_log_event_filter!(
-    WindowsEventLog => "endpoint windows event log",
-    Journald => "endpoint journald",
-    Auditd => "endpoint auditd",
+    WindowsEventLog => "endpoint windows event log";
+    Journald => "endpoint journald";
+    Auditd => "endpoint auditd";
+    Amsi => "endpoint amsi", amsi;
+    Etw => "endpoint etw", etw;
 );
+
+impl EventFilter for HostState {
+    fn host_state(&self) -> Option<&HostState> {
+        Some(self)
+    }
+    fn data_type(&self) -> String {
+        "endpoint host state".to_string()
+    }
+    fn orig_addr(&self) -> Option<IpAddr> {
+        None
+    }
+    fn resp_addr(&self) -> Option<IpAddr> {
+        None
+    }
+    fn orig_port(&self) -> Option<u16> {
+        None
+    }
+    fn resp_port(&self) -> Option<u16> {
+        None
+    }
+    fn log_level(&self) -> Option<String> {
+        None
+    }
+    fn log_contents(&self) -> Option<String> {
+        None
+    }
+}
