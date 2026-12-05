@@ -3199,22 +3199,28 @@ async fn merged_queries_return_storage_errors_after_record() {
     }
 }
 
+/// Every kind `sysmonEvents` merges reports a storage error from its first
+/// read and from the read after its record was added to the page.
 #[tokio::test]
-async fn merged_query_new_sysmon_type_read_errors() {
+#[allow(clippy::too_many_lines)]
+async fn merged_query_read_errors_for_every_kind() {
     use giganto_client::ingest::sysmon::{
-        CreateRemoteThread, DriverLoad, ProcessAccess, RawAccessRead, RegistryObjectAddDel,
+        CreateRemoteThread, DnsEvent, DriverLoad, FileCreate, FileCreateStreamHash,
+        FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded, NetworkConnection,
+        PipeEvent, ProcessAccess, ProcessCreate, ProcessTampering, ProcessTerminated,
+        RawAccessRead, RegistryKeyValueRename, RegistryObjectAddDel, RegistryValueSet,
         SysmonConfigChange, SysmonError, SysmonServiceStateChange,
     };
 
     use crate::graphql::endpoint_header::fixtures;
 
     macro_rules! check_type {
-        ($event:ty, $store:ident, $fixture:ident) => {{
+        ($event:ty, $store:ident, $value:expr) => {{
             let schema = TestSchema::new();
             let store = schema.db.$store().unwrap();
             let mut key = b"src 1\0".to_vec();
             key.extend_from_slice(&FIXED_SYSMON_BASE_TIMESTAMP_NANOS.to_be_bytes());
-            store.append(&key, &bincode::serialize(&fixtures::$fixture(None)).unwrap()).unwrap();
+            store.append(&key, &bincode::serialize(&$value).unwrap()).unwrap();
             for after_record in [false, true] {
                 for size_arg in ["first", "last"] {
                     let query = format!(r#"{{ sysmonEvents(filter: {{ sensor: "src 1" }}, {size_arg}: 10) {{ edges {{ cursor }} }} }}"#);
@@ -3231,30 +3237,92 @@ async fn merged_query_new_sysmon_type_read_errors() {
             }
         }};
     }
-    check_type!(DriverLoad, driver_load_store, driver_load);
+    check_type!(
+        ProcessCreate,
+        process_create_store,
+        fixtures::process_create(None, None)
+    );
+    check_type!(
+        FileCreationTimeChanged,
+        file_create_time_store,
+        fixtures::file_creation_time_changed(None)
+    );
+    check_type!(
+        NetworkConnection,
+        network_connect_store,
+        fixtures::network_connection(None)
+    );
+    check_type!(
+        ProcessTerminated,
+        process_terminate_store,
+        fixtures::process_terminated(None)
+    );
+    check_type!(ImageLoaded, image_load_store, fixtures::image_loaded(None));
+    check_type!(FileCreate, file_create_store, fixtures::file_create(None));
+    check_type!(
+        RegistryValueSet,
+        registry_value_set_store,
+        fixtures::registry_value_set(None)
+    );
+    check_type!(
+        RegistryKeyValueRename,
+        registry_key_rename_store,
+        fixtures::registry_key_value_rename(None)
+    );
+    check_type!(
+        FileCreateStreamHash,
+        file_create_stream_hash_store,
+        fixtures::file_create_stream_hash(None)
+    );
+    check_type!(PipeEvent, pipe_event_store, fixtures::pipe_event(None));
+    check_type!(DnsEvent, dns_query_store, fixtures::dns_event(None));
+    check_type!(FileDelete, file_delete_store, fixtures::file_delete(None));
+    check_type!(
+        ProcessTampering,
+        process_tamper_store,
+        fixtures::process_tampering(None)
+    );
+    check_type!(
+        FileDeleteDetected,
+        file_delete_detected_store,
+        fixtures::file_delete_detected(None)
+    );
+    check_type!(DriverLoad, driver_load_store, fixtures::driver_load(None));
     check_type!(
         CreateRemoteThread,
         create_remote_thread_store,
-        create_remote_thread
+        fixtures::create_remote_thread(None)
     );
-    check_type!(RawAccessRead, raw_access_read_store, raw_access_read);
-    check_type!(ProcessAccess, process_access_store, process_access);
+    check_type!(
+        RawAccessRead,
+        raw_access_read_store,
+        fixtures::raw_access_read(None)
+    );
+    check_type!(
+        ProcessAccess,
+        process_access_store,
+        fixtures::process_access(None)
+    );
     check_type!(
         RegistryObjectAddDel,
         registry_object_add_del_store,
-        registry_object_add_del
+        fixtures::registry_object_add_del(None)
     );
     check_type!(
         SysmonServiceStateChange,
         sysmon_service_state_change_store,
-        sysmon_service_state_change
+        fixtures::sysmon_service_state_change(None)
     );
     check_type!(
         SysmonConfigChange,
         sysmon_config_change_store,
-        sysmon_config_change
+        fixtures::sysmon_config_change(None)
     );
-    check_type!(SysmonError, sysmon_error_store, sysmon_error);
+    check_type!(
+        SysmonError,
+        sysmon_error_store,
+        fixtures::sysmon_error(None)
+    );
 }
 
 #[tokio::test]

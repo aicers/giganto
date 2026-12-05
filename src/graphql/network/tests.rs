@@ -8889,47 +8889,102 @@ async fn merged_queries_return_storage_errors_after_record() {
     }
 }
 
+/// Every kind `networkRawEvents` merges reports a storage error from its
+/// first read and from the read after its record was added to the page.
 #[tokio::test]
-async fn merged_query_arp_read_errors() {
-    let schema = TestSchema::new();
-    let store = schema.db.arp_store().unwrap();
-    let mut key = b"src 1\0".to_vec();
-    key.extend_from_slice(&FIXED_TIME1_NANOS.to_be_bytes());
-    store
-        .append(
-            &key,
-            &bincode::serialize(&arp_body(FIXED_TIME1_NANOS)).unwrap(),
-        )
-        .unwrap();
-    for after_record in [false, true] {
-        for size_arg in ["first", "last"] {
-            let query = format!(
-                r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {size_arg}: 10) {{ edges {{ cursor }} }} }}"#
-            );
-            let baseline = schema.execute(&query).await;
-            assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
-            assert_eq!(
-                baseline.data.into_json().unwrap()["networkRawEvents"]["edges"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                1
-            );
-            let file = tempfile::NamedTempFile::new().unwrap();
-            let error = rocksdb::DB::open_default(file.path()).unwrap_err();
-            crate::storage::inject_filtered_iter_error_for::<Arp>(error, after_record);
-            let response = schema.execute(&query).await;
-            assert!(
-                response
-                    .errors
-                    .iter()
-                    .any(|error| error.message == "failed to read network events"),
-                "{:?}",
-                response.errors
-            );
-            assert_eq!(response.data, async_graphql::Value::Null);
-        }
+async fn merged_query_read_errors_for_every_kind() {
+    macro_rules! check_kind {
+        ($event:ty, $store:ident, $insert:expr) => {{
+            let schema = TestSchema::new();
+            let store = schema.db.$store().unwrap();
+            $insert(&store);
+            for after_record in [false, true] {
+                for size_arg in ["first", "last"] {
+                    let query = format!(
+                        r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {size_arg}: 10) {{ edges {{ cursor }} }} }}"#
+                    );
+                    let baseline = schema.execute(&query).await;
+                    assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
+                    assert_eq!(
+                        baseline.data.into_json().unwrap()["networkRawEvents"]["edges"]
+                            .as_array()
+                            .unwrap()
+                            .len(),
+                        1,
+                        "{}",
+                        stringify!($event)
+                    );
+                    let file = tempfile::NamedTempFile::new().unwrap();
+                    let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+                    crate::storage::inject_filtered_iter_error_for::<$event>(error, after_record);
+                    let response = schema.execute(&query).await;
+                    assert!(
+                        response
+                            .errors
+                            .iter()
+                            .any(|error| error.message == "failed to read network events"),
+                        "{} after_record={after_record} {size_arg}: {:?}",
+                        stringify!($event),
+                        response.errors
+                    );
+                    assert_eq!(response.data, async_graphql::Value::Null);
+                }
+            }
+        }};
     }
+    let time = FIXED_TIME1_NANOS;
+    check_kind!(Conn, conn_store, |s| insert_conn_raw_event(
+        s, "src 1", time
+    ));
+    check_kind!(Dns, dns_store, |s| insert_dns_raw_event(s, "src 1", time));
+    check_kind!(MalformedDns, malformed_dns_store, |s| {
+        insert_malformed_dns_raw_event(s, "src 1", time);
+    });
+    check_kind!(Http, http_store, |s| insert_http_raw_event(
+        s, "src 1", time
+    ));
+    check_kind!(Rdp, rdp_store, |s| insert_rdp_raw_event(s, "src 1", time));
+    check_kind!(Ntlm, ntlm_store, |s| insert_ntlm_raw_event(
+        s, "src 1", time
+    ));
+    check_kind!(Kerberos, kerberos_store, |s| {
+        insert_kerberos_raw_event(s, "src 1", time);
+    });
+    check_kind!(Ssh, ssh_store, |s| insert_ssh_raw_event(s, "src 1", time));
+    check_kind!(DceRpc, dce_rpc_store, |s| {
+        insert_dce_rpc_raw_event(s, "src 1", time);
+    });
+    check_kind!(Ftp, ftp_store, |s| insert_ftp_raw_event(s, "src 1", time));
+    check_kind!(Mqtt, mqtt_store, |s| insert_mqtt_raw_event(
+        s, "src 1", time
+    ));
+    check_kind!(Ldap, ldap_store, |s| insert_ldap_raw_event(
+        s, "src 1", time
+    ));
+    check_kind!(Tls, tls_store, |s| insert_tls_raw_event(s, "src 1", time));
+    check_kind!(Smb, smb_store, |s| insert_smb_raw_event(s, "src 1", time));
+    check_kind!(Nfs, nfs_store, |s| insert_nfs_raw_event(s, "src 1", time));
+    check_kind!(Smtp, smtp_store, |s| insert_smtp_raw_event(
+        s, "src 1", time
+    ));
+    check_kind!(Bootp, bootp_store, |s| insert_bootp_raw_event(
+        s, "src 1", time
+    ));
+    check_kind!(Dhcp, dhcp_store, |s| insert_dhcp_raw_event(
+        s, "src 1", time
+    ));
+    check_kind!(Arp, arp_store, |s: &RawEventStore<Arp>| {
+        let mut key = b"src 1\0".to_vec();
+        key.extend_from_slice(&time.to_be_bytes());
+        s.append(&key, &bincode::serialize(&arp_body(time)).unwrap())
+            .unwrap();
+    });
+    check_kind!(Radius, radius_store, |s| {
+        insert_radius_raw_event(s, "src 1", time);
+    });
+    check_kind!(Icmp, icmp_store, |s| insert_icmp_raw_event(
+        s, "src 1", time
+    ));
 }
 
 #[tokio::test]
