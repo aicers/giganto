@@ -2206,6 +2206,43 @@ fn expired_timestamp_ranges(prefix: &[u8], cutoff: i64) -> Vec<(Vec<u8>, Vec<u8>
     ranges
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RetentionDelete {
+    Files,
+    Keys,
+}
+
+#[cfg(test)]
+thread_local! {
+    static RETENTION_DELETE_ERROR: std::cell::Cell<Option<RetentionDelete>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn check_retention_delete_error(operation: RetentionDelete) -> Result<()> {
+    RETENTION_DELETE_ERROR.with(|slot| {
+        if slot.get() == Some(operation) {
+            slot.take();
+            bail!("injected retention deletion failure")
+        }
+        Ok(())
+    })
+}
+
+fn retention_delete_files<T>(store: &RawEventStore<'_, T>, from: &[u8], to: &[u8]) -> Result<()> {
+    #[cfg(test)]
+    check_retention_delete_error(RetentionDelete::Files)?;
+    store.db.delete_file_in_range_cf(store.cf, from, to)?;
+    Ok(())
+}
+
+fn retention_delete_keys<T>(store: &RawEventStore<'_, T>, from: &[u8], to: &[u8]) -> Result<()> {
+    #[cfg(test)]
+    check_retention_delete_error(RetentionDelete::Keys)?;
+    store.db.delete_range_cf(store.cf, from, to)?;
+    Ok(())
+}
+
 /// Deletes expired timestamp ranges from a sensor-prefixed store or the
 /// operation log, flushing and compacting each range separately.
 fn retain_timestamp_ranges<T>(
@@ -2215,12 +2252,12 @@ fn retain_timestamp_ranges<T>(
 ) -> Result<()> {
     for (from, to) in expired_timestamp_ranges(prefix, cutoff) {
         store.flush()?;
-        if let Err(error) = store.db.delete_file_in_range_cf(store.cf, &from, &to) {
+        if let Err(error) = retention_delete_files(store, &from, &to) {
             warn!(%error, "Failed to delete file in retention range");
             continue;
         }
         store.flush()?;
-        if let Err(error) = store.db.delete_range_cf(store.cf, &from, &to) {
+        if let Err(error) = retention_delete_keys(store, &from, &to) {
             warn!(%error, "Failed to delete retention range");
             continue;
         }
@@ -2251,11 +2288,11 @@ fn retain_sensor_groups(
             .filter(|group| group.last() == Some(&0x00));
         let next = if let Some(group) = group {
             for (from, to) in expired_timestamp_ranges(group, cutoff) {
-                if let Err(error) = store.db.delete_file_in_range_cf(store.cf, &from, &to) {
+                if let Err(error) = retention_delete_files(store, &from, &to) {
                     warn!(%error, "Failed to delete file in group retention range");
                     continue;
                 }
-                if let Err(error) = store.db.delete_range_cf(store.cf, &from, &to) {
+                if let Err(error) = retention_delete_keys(store, &from, &to) {
                     warn!(%error, "Failed to delete group retention range");
                 }
             }
@@ -2310,11 +2347,11 @@ fn retain_periodic_time_series(
             let mut prefix = id.to_vec();
             prefix.push(0x00);
             for (from, to) in expired_timestamp_ranges(&prefix, cutoff) {
-                if let Err(error) = store.db.delete_file_in_range_cf(store.cf, &from, &to) {
+                if let Err(error) = retention_delete_files(store, &from, &to) {
                     warn!(%error, "Failed to delete file in range for periodic time series");
                     continue;
                 }
-                if let Err(error) = store.db.delete_range_cf(store.cf, &from, &to) {
+                if let Err(error) = retention_delete_keys(store, &from, &to) {
                     warn!(%error, "Failed to delete range for periodic time series");
                 }
             }
@@ -5325,6 +5362,100 @@ mod tests {
                     db.get_cf_for_test(cf, &key).unwrap().is_some(),
                     timestamp >= cutoff,
                     "{cf}: timestamp {timestamp} at cutoff {cutoff}"
+                );
+            }
+        }
+    }
+
+    /// Deletion failures warn without preventing cleanup of later ranges
+    /// and groups. Exercise both failures at the RocksDB call boundary.
+    #[test]
+    fn retention_continues_after_range_deletion_errors() {
+        struct ResetFailure;
+
+        impl Drop for ResetFailure {
+            fn drop(&mut self) {
+                super::RETENTION_DELETE_ERROR.with(|slot| slot.set(None));
+            }
+        }
+
+        for operation in [super::RetentionDelete::Files, super::RetentionDelete::Keys] {
+            for cf in [
+                "conn",
+                "oplog",
+                "log",
+                "seculog",
+                "statistics",
+                super::PERIODIC_TIME_SERIES_CF,
+            ] {
+                let (dir, db) = setup_db();
+                let cutoff = PRESSURE_CUTOFFS.data;
+                let prefixes = match cf {
+                    "conn" => vec![b"s1\x00".to_vec()],
+                    "oplog" => vec![Vec::new()],
+                    "log" | "seculog" => vec![b"s1\x00a\x00".to_vec(), b"s1\x00b\x00".to_vec()],
+                    "statistics" => [0_u32, 1]
+                        .map(|core| {
+                            [b"s1\x00".as_slice(), core.to_be_bytes().as_slice(), &[0]].concat()
+                        })
+                        .to_vec(),
+                    _ => vec![b"7\x00".to_vec(), b"7/10.0.0.1\x00".to_vec()],
+                };
+                let mut expected = Vec::new();
+                for (group, prefix) in prefixes.iter().enumerate() {
+                    for timestamp in [-1, cutoff - 1, cutoff, cutoff + 1] {
+                        let mut key = [prefix.as_slice(), &timestamp.to_be_bytes()].concat();
+                        if cf == "oplog" {
+                            key.extend_from_slice(&1_u64.to_be_bytes());
+                        }
+                        db.put_cf_for_test(cf, &key, b"record").unwrap();
+                        if timestamp >= cutoff || (group == 0 && timestamp == cutoff - 1) {
+                            expected.push(key);
+                        }
+                    }
+                }
+
+                crate::cancellation::hold_callsite_interest_open();
+                let log_path = dir.path().join("retention.log");
+                let subscriber = tracing_subscriber::fmt()
+                    .with_ansi(false)
+                    .without_time()
+                    .with_writer(std::sync::Mutex::new(
+                        std::fs::File::create(&log_path).unwrap(),
+                    ))
+                    .finish();
+                let _subscriber = tracing::subscriber::set_default(subscriber);
+                let _reset = ResetFailure;
+                super::RETENTION_DELETE_ERROR.with(|slot| {
+                    assert!(slot.replace(Some(operation)).is_none());
+                });
+                let store = RawEventStore::<()>::new(
+                    &db.db,
+                    db.get_cf_handle(cf).unwrap(),
+                    db.append_unique_max_probes,
+                );
+                match cf {
+                    "conn" | "oplog" => {
+                        super::retain_timestamp_ranges(&store, prefixes.first().unwrap(), cutoff)
+                    }
+                    "log" | "seculog" | "statistics" => {
+                        super::retain_sensor_groups(&store, b"s1\x00", cutoff)
+                    }
+                    _ => {
+                        super::retain_periodic_time_series(&store, cutoff, &AtomicBool::new(false))
+                    }
+                }
+                .unwrap();
+
+                super::RETENTION_DELETE_ERROR.with(|slot| assert_eq!(slot.get(), None));
+                assert_retention_keys(&db, cf, expected);
+                let warnings = std::fs::read_to_string(&log_path).unwrap();
+                assert_eq!(
+                    warnings
+                        .matches("injected retention deletion failure")
+                        .count(),
+                    1,
+                    "{cf}: {operation:?}: {warnings}"
                 );
             }
         }
