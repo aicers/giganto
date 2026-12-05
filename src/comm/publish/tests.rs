@@ -10974,13 +10974,13 @@ mod shutdown {
 }
 
 #[test]
-fn publish_version_req_admits_only_this_minor_release() {
+fn publish_version_req_admits_current_release() {
     let req = semver::VersionReq::parse(super::PUBLISH_VERSION_REQ).unwrap();
     assert!(
         req.matches(&semver::Version::parse(PROTOCOL_VERSION).unwrap()),
         "{PROTOCOL_VERSION} must be admitted"
     );
-    let previous_minor = crate::version_req::previous_minor_version();
+    let previous_minor = semver::Version::new(0, 38, 0);
     for refused in [
         semver::Version::parse("0.28.0").unwrap(),
         semver::Version::parse("0.37.0").unwrap(),

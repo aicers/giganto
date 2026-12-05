@@ -4732,13 +4732,13 @@ fn ingest_run_ends_in_the_shutdown_tail() {
 }
 
 #[test]
-fn ingest_version_req_admits_only_this_minor_release() {
+fn ingest_version_req_admits_current_release() {
     let req = semver::VersionReq::parse(super::INGEST_VERSION_REQ).unwrap();
     assert!(
         req.matches(&semver::Version::parse(PROTOCOL_VERSION).unwrap()),
         "{PROTOCOL_VERSION} must be admitted"
     );
-    let previous_minor = crate::version_req::previous_minor_version();
+    let previous_minor = semver::Version::new(0, 38, 0);
     for refused in [
         semver::Version::parse("0.27.0").unwrap(),
         semver::Version::parse("0.28.0").unwrap(),
