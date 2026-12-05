@@ -594,8 +594,8 @@ async fn new_sysmon_search_queries_find_stored_times() {
 }
 
 /// A record stored in the shape a Sysmon kind had before the header was added
-/// fails to deserialize, and each query handles it as it handled such a record
-/// before: no made-up values and no error.
+/// fails to deserialize, and every query skips it: no made-up values and no
+/// error.
 #[tokio::test]
 async fn old_shape_sysmon_records_are_never_presented() {
     let driver_load_time = BASE + 3_000;
@@ -635,8 +635,7 @@ async fn old_shape_sysmon_records_are_never_presented() {
             kind.search_query()
         );
 
-        // `sysmonEvents` ends that kind's records at it, as before, and
-        // continues with the other kinds.
+        // `sysmonEvents` skips it and continues with all readable records.
         let query = format!(
             "{{ sysmonEvents(filter: {{ sensor: \"{SENSOR}\" }}, first: 10) \
              {{ edges {{ node {{ __typename ... on {} {{ time }} \
@@ -648,6 +647,7 @@ async fn old_shape_sysmon_records_are_never_presented() {
             nodes(&data, "sysmonEvents"),
             vec![
                 json!({"__typename": kind.type_name, "time": time(BASE)}),
+                json!({"__typename": kind.type_name, "time": time(BASE + 2_000)}),
                 json!({"__typename": "DriverLoadEvent", "time": time(driver_load_time)}),
             ],
             "{}",

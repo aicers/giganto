@@ -3089,3 +3089,356 @@ async fn merged_zero_size_pagination_checks_later_stores() {
         assert_eq!(data["sysmonEvents"]["pageInfo"][flag], true);
     }
 }
+
+#[tokio::test]
+async fn merged_queries_skip_undecodable_records() {
+    let schema = TestSchema::new();
+    let store = schema.db.process_create_store().unwrap();
+    let other = schema.db.file_delete_store().unwrap();
+    let base = FIXED_SYSMON_BASE_TIMESTAMP_NANOS;
+    for offset in [1, 3, 5] {
+        insert_process_create_event(&store, "src 1", base + offset);
+    }
+    insert_file_delete_event(&other, "src 1", base + 4);
+    let query = |args: &str| {
+        format!(
+            r#"{{ sysmonEvents(filter: {{ sensor: "src 1" }}, {args}) {{
+        edges {{ cursor node {{ __typename }} }} pageInfo {{ hasNextPage hasPreviousPage }}
+    }} }}"#
+        )
+    };
+    let baseline = schema.execute(&query("first: 20")).await;
+    assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
+    let baseline = baseline.data.into_json().unwrap();
+    let edges = baseline["sysmonEvents"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 4);
+    let first = edges.first().unwrap()["cursor"].as_str().unwrap();
+    let last = edges.last().unwrap()["cursor"].as_str().unwrap();
+    let queries = [
+        "first: 20".to_string(),
+        "last: 20".to_string(),
+        "first: 2".to_string(),
+        "last: 2".to_string(),
+        format!(r#"after: "{first}", first: 20"#),
+        format!(r#"before: "{last}", last: 20"#),
+    ];
+    let mut expected = Vec::new();
+    for args in &queries {
+        let response = schema.execute(&query(args)).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        expected.push(response.data.into_json().unwrap());
+    }
+    for offset in [0, 2, 6] {
+        let mut key = b"src 1\0".to_vec();
+        key.extend_from_slice(&(base + offset).to_be_bytes());
+        store.append(&key, b"invalid").unwrap();
+    }
+    // This store has no readable records and must not hide the other stores.
+    let empty_store = schema.db.dns_query_store().unwrap();
+    let mut key = b"src 1\0".to_vec();
+    key.extend_from_slice(&(base + 2).to_be_bytes());
+    empty_store.append(&key, b"invalid").unwrap();
+    for (args, expected) in queries.iter().zip(expected) {
+        let response = schema.execute(&query(args)).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(response.data.into_json().unwrap(), expected, "{args}");
+    }
+}
+
+#[tokio::test]
+async fn merged_queries_return_storage_errors() {
+    let schema = TestSchema::new();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+    crate::storage::inject_filtered_iter_error(error);
+    let response = schema
+        .execute(r#"{ sysmonEvents(filter: { sensor: "src 1" }, first: 10) { edges { cursor } } }"#)
+        .await;
+    assert!(
+        response
+            .errors
+            .iter()
+            .any(|error| error.message == "failed to read sysmon events"),
+        "{:?}",
+        response.errors
+    );
+}
+
+#[tokio::test]
+async fn merged_queries_return_storage_errors_after_record() {
+    let schema = TestSchema::new();
+    let store = schema.db.process_create_store().unwrap();
+    insert_process_create_event(&store, "src 1", FIXED_SYSMON_BASE_TIMESTAMP_NANOS);
+    for size_arg in ["first", "last"] {
+        let query = format!(
+            r#"{{ sysmonEvents(filter: {{ sensor: "src 1" }}, {size_arg}: 10) {{ edges {{ cursor }} }} }}"#
+        );
+        let baseline = schema.execute(&query).await;
+        assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
+        assert_eq!(
+            baseline.data.into_json().unwrap()["sysmonEvents"]["edges"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+        crate::storage::inject_filtered_iter_error_after_record(error);
+        let response = schema.execute(&query).await;
+        assert!(
+            response
+                .errors
+                .iter()
+                .any(|error| error.message == "failed to read sysmon events"),
+            "{:?}",
+            response.errors
+        );
+        assert_eq!(response.data, async_graphql::Value::Null);
+    }
+}
+
+/// Every kind `sysmonEvents` merges reports a storage error from its first
+/// read and from the read after its record was added to the page.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn merged_query_read_errors_for_every_kind() {
+    use giganto_client::ingest::sysmon::{
+        CreateRemoteThread, DnsEvent, DriverLoad, FileCreate, FileCreateStreamHash,
+        FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded, NetworkConnection,
+        PipeEvent, ProcessAccess, ProcessCreate, ProcessTampering, ProcessTerminated,
+        RawAccessRead, RegistryKeyValueRename, RegistryObjectAddDel, RegistryValueSet,
+        SysmonConfigChange, SysmonError, SysmonServiceStateChange,
+    };
+
+    use crate::graphql::endpoint_header::fixtures;
+
+    macro_rules! check_type {
+        ($event:ty, $store:ident, $value:expr) => {{
+            let schema = TestSchema::new();
+            let store = schema.db.$store().unwrap();
+            let mut key = b"src 1\0".to_vec();
+            key.extend_from_slice(&FIXED_SYSMON_BASE_TIMESTAMP_NANOS.to_be_bytes());
+            store.append(&key, &bincode::serialize(&$value).unwrap()).unwrap();
+            for after_record in [false, true] {
+                for size_arg in ["first", "last"] {
+                    let query = format!(r#"{{ sysmonEvents(filter: {{ sensor: "src 1" }}, {size_arg}: 10) {{ edges {{ cursor }} }} }}"#);
+                    let baseline = schema.execute(&query).await;
+                    assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
+                    assert_eq!(baseline.data.into_json().unwrap()["sysmonEvents"]["edges"].as_array().unwrap().len(), 1);
+                    let file = tempfile::NamedTempFile::new().unwrap();
+                    let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+                    crate::storage::inject_filtered_iter_error_for::<$event>(error, after_record);
+                    let response = schema.execute(&query).await;
+                    assert!(response.errors.iter().any(|error| error.message == "failed to read sysmon events"), "{:?}", response.errors);
+                    assert_eq!(response.data, async_graphql::Value::Null);
+                }
+            }
+        }};
+    }
+    check_type!(
+        ProcessCreate,
+        process_create_store,
+        fixtures::process_create(None, None)
+    );
+    check_type!(
+        FileCreationTimeChanged,
+        file_create_time_store,
+        fixtures::file_creation_time_changed(None)
+    );
+    check_type!(
+        NetworkConnection,
+        network_connect_store,
+        fixtures::network_connection(None)
+    );
+    check_type!(
+        ProcessTerminated,
+        process_terminate_store,
+        fixtures::process_terminated(None)
+    );
+    check_type!(ImageLoaded, image_load_store, fixtures::image_loaded(None));
+    check_type!(FileCreate, file_create_store, fixtures::file_create(None));
+    check_type!(
+        RegistryValueSet,
+        registry_value_set_store,
+        fixtures::registry_value_set(None)
+    );
+    check_type!(
+        RegistryKeyValueRename,
+        registry_key_rename_store,
+        fixtures::registry_key_value_rename(None)
+    );
+    check_type!(
+        FileCreateStreamHash,
+        file_create_stream_hash_store,
+        fixtures::file_create_stream_hash(None)
+    );
+    check_type!(PipeEvent, pipe_event_store, fixtures::pipe_event(None));
+    check_type!(DnsEvent, dns_query_store, fixtures::dns_event(None));
+    check_type!(FileDelete, file_delete_store, fixtures::file_delete(None));
+    check_type!(
+        ProcessTampering,
+        process_tamper_store,
+        fixtures::process_tampering(None)
+    );
+    check_type!(
+        FileDeleteDetected,
+        file_delete_detected_store,
+        fixtures::file_delete_detected(None)
+    );
+    check_type!(DriverLoad, driver_load_store, fixtures::driver_load(None));
+    check_type!(
+        CreateRemoteThread,
+        create_remote_thread_store,
+        fixtures::create_remote_thread(None)
+    );
+    check_type!(
+        RawAccessRead,
+        raw_access_read_store,
+        fixtures::raw_access_read(None)
+    );
+    check_type!(
+        ProcessAccess,
+        process_access_store,
+        fixtures::process_access(None)
+    );
+    check_type!(
+        RegistryObjectAddDel,
+        registry_object_add_del_store,
+        fixtures::registry_object_add_del(None)
+    );
+    check_type!(
+        SysmonServiceStateChange,
+        sysmon_service_state_change_store,
+        fixtures::sysmon_service_state_change(None)
+    );
+    check_type!(
+        SysmonConfigChange,
+        sysmon_config_change_store,
+        fixtures::sysmon_config_change(None)
+    );
+    check_type!(
+        SysmonError,
+        sysmon_error_store,
+        fixtures::sysmon_error(None)
+    );
+}
+
+#[tokio::test]
+async fn merged_query_filters_after_undecodable_record() {
+    let schema = TestSchema::new();
+    let store = schema.db.process_create_store().unwrap();
+    let base = FIXED_SYSMON_BASE_TIMESTAMP_NANOS;
+    let mut key = b"src 1\0".to_vec();
+    key.extend_from_slice(&base.to_be_bytes());
+    store.append(&key, b"invalid").unwrap();
+    insert_process_create_event_with_agent_id(&store, "src 1", base + 1, "agent-A");
+    insert_process_create_event_with_agent_id(&store, "src 1", base + 2, "agent-B");
+    let response = schema.execute(r#"{ sysmonEvents(filter: { sensor: "src 1", agentId: "agent-A" }, first: 10) { edges { node { ... on ProcessCreateEvent { agentId } } } } }"#).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    let edges = data["sysmonEvents"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0]["node"]["agentId"], "agent-A");
+}
+
+#[tokio::test]
+async fn merged_query_returns_storage_error_after_full_page() {
+    // The read that decides whether another page follows fails once the page
+    // is full. Whether more records exist is then unknown, so the query
+    // reports the error instead of a page with a guessed `hasNextPage`.
+    let schema = TestSchema::new();
+    let store = schema.db.process_create_store().unwrap();
+    insert_process_create_event(&store, "src 1", FIXED_SYSMON_BASE_TIMESTAMP_NANOS);
+    insert_process_create_event(&store, "src 1", FIXED_SYSMON_BASE_TIMESTAMP_NANOS + 1);
+    for size_arg in ["first", "last"] {
+        let query = format!(
+            r#"{{ sysmonEvents(filter: {{ sensor: "src 1" }}, {size_arg}: 1) {{ edges {{ cursor }} pageInfo {{ hasNextPage hasPreviousPage }} }} }}"#
+        );
+        let baseline = schema.execute(&query).await;
+        assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
+        let baseline = baseline.data.into_json().unwrap();
+        assert_eq!(
+            baseline["sysmonEvents"]["edges"].as_array().unwrap().len(),
+            1
+        );
+        // The look-ahead read finds the second record.
+        let more = if size_arg == "first" {
+            "hasNextPage"
+        } else {
+            "hasPreviousPage"
+        };
+        assert_eq!(
+            baseline["sysmonEvents"]["pageInfo"][more], true,
+            "{size_arg}"
+        );
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+        crate::storage::inject_filtered_iter_error_after_record(error);
+        let response = schema.execute(&query).await;
+        assert!(
+            response
+                .errors
+                .iter()
+                .any(|error| error.message == "failed to read sysmon events"),
+            "{size_arg}: {:?}",
+            response.errors
+        );
+        assert_eq!(response.data, async_graphql::Value::Null, "{size_arg}");
+    }
+}
+
+#[tokio::test]
+async fn merged_query_returns_storage_error_at_cursor() {
+    // With a cursor, the first read of each store is the peek that skips the
+    // cursor record. An error there must reach the caller rather than be
+    // taken for an empty store.
+    let schema = TestSchema::new();
+    let store = schema.db.process_create_store().unwrap();
+    for offset in 0..3 {
+        insert_process_create_event(&store, "src 1", FIXED_SYSMON_BASE_TIMESTAMP_NANOS + offset);
+    }
+    let baseline = schema
+        .execute(r#"{ sysmonEvents(filter: { sensor: "src 1" }, first: 10) { edges { cursor } } }"#)
+        .await;
+    assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
+    let baseline = baseline.data.into_json().unwrap();
+    let edges = baseline["sysmonEvents"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 3);
+    let first = edges.first().unwrap()["cursor"].as_str().unwrap();
+    let last = edges.last().unwrap()["cursor"].as_str().unwrap();
+    for args in [
+        format!(r#"after: "{first}", first: 10"#),
+        format!(r#"before: "{last}", last: 10"#),
+    ] {
+        let query = format!(
+            r#"{{ sysmonEvents(filter: {{ sensor: "src 1" }}, {args}) {{ edges {{ cursor }} }} }}"#
+        );
+        let response = schema.execute(&query).await;
+        assert!(response.errors.is_empty(), "{args}: {:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()["sysmonEvents"]["edges"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2,
+            "{args}"
+        );
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+        crate::storage::inject_filtered_iter_error(error);
+        let response = schema.execute(&query).await;
+        assert!(
+            response
+                .errors
+                .iter()
+                .any(|error| error.message == "failed to read sysmon events"),
+            "{args}: {:?}",
+            response.errors
+        );
+        assert_eq!(response.data, async_graphql::Value::Null, "{args}");
+    }
+}

@@ -2865,6 +2865,11 @@ async fn handle_sysmon_events(
     .await
 }
 
+fn merged_read_error(error: &rocksdb::Error) -> async_graphql::Error {
+    tracing::error!(%error, "Failed to read sysmon events");
+    async_graphql::Error::new("failed to read sysmon events")
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn sysmon_connection(
     mut process_create_iter: Peekable<FilteredIter<ProcessCreate, SysmonEventFilter>>,
@@ -2906,28 +2911,94 @@ fn sysmon_connection(
     let mut has_next_page: bool = false;
     let mut has_next_value: bool = false;
 
-    let mut process_create_data = process_create_iter.next();
-    let mut file_create_time_data = file_create_time_iter.next();
-    let mut network_connect_data = network_connect_iter.next();
-    let mut process_terminate_data = process_terminate_iter.next();
-    let mut image_load_data = image_load_iter.next();
-    let mut file_create_data = file_create_iter.next();
-    let mut registry_value_set_data = registry_value_set_iter.next();
-    let mut registry_key_rename_data = registry_key_rename_iter.next();
-    let mut file_create_stream_hash_data = file_create_stream_hash_iter.next();
-    let mut pipe_event_data = pipe_event_iter.next();
-    let mut dns_query_data = dns_query_iter.next();
-    let mut file_delete_data = file_delete_iter.next();
-    let mut process_tamper_data = process_tamper_iter.next();
-    let mut file_delete_detected_data = file_delete_detected_iter.next();
-    let mut driver_load_data = driver_load_iter.next();
-    let mut sysmon_error_data = sysmon_error_iter.next();
-    let mut sysmon_config_change_data = sysmon_config_change_iter.next();
-    let mut sysmon_service_state_change_data = sysmon_service_state_change_iter.next();
-    let mut create_remote_thread_data = create_remote_thread_iter.next();
-    let mut raw_access_read_data = raw_access_read_iter.next();
-    let mut process_access_data = process_access_iter.next();
-    let mut registry_object_add_del_data = registry_object_add_del_iter.next();
+    let mut process_create_data = process_create_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut file_create_time_data = file_create_time_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut network_connect_data = network_connect_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut process_terminate_data = process_terminate_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut image_load_data = image_load_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut file_create_data = file_create_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut registry_value_set_data = registry_value_set_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut registry_key_rename_data = registry_key_rename_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut file_create_stream_hash_data = file_create_stream_hash_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut pipe_event_data = pipe_event_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut dns_query_data = dns_query_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut file_delete_data = file_delete_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut process_tamper_data = process_tamper_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut file_delete_detected_data = file_delete_detected_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut driver_load_data = driver_load_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut sysmon_error_data = sysmon_error_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut sysmon_config_change_data = sysmon_config_change_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut sysmon_service_state_change_data = sysmon_service_state_change_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut create_remote_thread_data = create_remote_thread_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut raw_access_read_data = raw_access_read_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut process_access_data = process_access_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut registry_object_add_del_data = registry_object_add_del_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
 
     loop {
         if (result_vec.len() >= size)
@@ -3178,7 +3249,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    process_create_data = process_create_iter.next();
+                    process_create_data = process_create_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == file_create_time_ts => {
@@ -3189,7 +3263,10 @@ fn sysmon_connection(
                             FileCreationTimeChangedEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    file_create_time_data = file_create_time_iter.next();
+                    file_create_time_data = file_create_time_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == network_connect_ts => {
@@ -3200,7 +3277,10 @@ fn sysmon_connection(
                             NetworkConnectionEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    network_connect_data = network_connect_iter.next();
+                    network_connect_data = network_connect_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == process_terminate_ts => {
@@ -3211,7 +3291,10 @@ fn sysmon_connection(
                             ProcessTerminatedEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    process_terminate_data = process_terminate_iter.next();
+                    process_terminate_data = process_terminate_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == image_load_ts => {
@@ -3222,7 +3305,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    image_load_data = image_load_iter.next();
+                    image_load_data = image_load_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == file_create_ts => {
@@ -3233,7 +3319,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    file_create_data = file_create_iter.next();
+                    file_create_data = file_create_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == registry_value_set_ts => {
@@ -3244,7 +3333,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    registry_value_set_data = registry_value_set_iter.next();
+                    registry_value_set_data = registry_value_set_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == registry_key_rename_ts => {
@@ -3255,7 +3347,10 @@ fn sysmon_connection(
                             RegistryKeyValueRenameEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    registry_key_rename_data = registry_key_rename_iter.next();
+                    registry_key_rename_data = registry_key_rename_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == file_create_stream_hash_ts => {
@@ -3266,7 +3361,10 @@ fn sysmon_connection(
                             FileCreateStreamHashEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    file_create_stream_hash_data = file_create_stream_hash_iter.next();
+                    file_create_stream_hash_data = file_create_stream_hash_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == pipe_event_ts => {
@@ -3275,7 +3373,10 @@ fn sysmon_connection(
                         base64_engine.encode(&key),
                         SysmonEvents::PipeEventEvent(PipeEventEvent::from_key_value(&key, value)?),
                     ));
-                    pipe_event_data = pipe_event_iter.next();
+                    pipe_event_data = pipe_event_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == dns_query_ts => {
@@ -3284,7 +3385,10 @@ fn sysmon_connection(
                         base64_engine.encode(&key),
                         SysmonEvents::DnsEventEvent(DnsEventEvent::from_key_value(&key, value)?),
                     ));
-                    dns_query_data = dns_query_iter.next();
+                    dns_query_data = dns_query_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == file_delete_ts => {
@@ -3295,7 +3399,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    file_delete_data = file_delete_iter.next();
+                    file_delete_data = file_delete_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == process_tamper_ts => {
@@ -3306,7 +3413,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    process_tamper_data = process_tamper_iter.next();
+                    process_tamper_data = process_tamper_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == file_delete_detected_ts => {
@@ -3317,7 +3427,10 @@ fn sysmon_connection(
                             FileDeleteDetectedEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    file_delete_detected_data = file_delete_detected_iter.next();
+                    file_delete_detected_data = file_delete_detected_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == driver_load_ts => {
@@ -3328,7 +3441,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    driver_load_data = driver_load_iter.next();
+                    driver_load_data = driver_load_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == sysmon_service_state_change_ts => {
@@ -3339,7 +3455,10 @@ fn sysmon_connection(
                             SysmonServiceStateChangeEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    sysmon_service_state_change_data = sysmon_service_state_change_iter.next();
+                    sysmon_service_state_change_data = sysmon_service_state_change_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == sysmon_config_change_ts => {
@@ -3350,7 +3469,10 @@ fn sysmon_connection(
                             SysmonConfigChangeEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    sysmon_config_change_data = sysmon_config_change_iter.next();
+                    sysmon_config_change_data = sysmon_config_change_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == sysmon_error_ts => {
@@ -3361,7 +3483,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    sysmon_error_data = sysmon_error_iter.next();
+                    sysmon_error_data = sysmon_error_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == create_remote_thread_ts => {
@@ -3372,7 +3497,10 @@ fn sysmon_connection(
                             CreateRemoteThreadEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    create_remote_thread_data = create_remote_thread_iter.next();
+                    create_remote_thread_data = create_remote_thread_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == raw_access_read_ts => {
@@ -3383,7 +3511,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    raw_access_read_data = raw_access_read_iter.next();
+                    raw_access_read_data = raw_access_read_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == process_access_ts => {
@@ -3394,7 +3525,10 @@ fn sysmon_connection(
                             &key, value,
                         )?),
                     ));
-                    process_access_data = process_access_iter.next();
+                    process_access_data = process_access_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ if selected == registry_object_add_del_ts => {
@@ -3405,7 +3539,10 @@ fn sysmon_connection(
                             RegistryObjectAddDelEvent::from_key_value(&key, value)?,
                         ),
                     ));
-                    registry_object_add_del_data = registry_object_add_del_iter.next();
+                    registry_object_add_del_data = registry_object_add_del_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
                 }
             }
             _ => {}
