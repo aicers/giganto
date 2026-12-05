@@ -2952,8 +2952,8 @@ async fn kerberos_reply_identification_fields() {
 async fn kerberos_old_shape_record_is_never_presented() {
     // A record stored before the identification fields were added fails to
     // deserialize. The connection queries handle it as any undecodable
-    // record: the per-protocol query skips it and the union query stops
-    // reading the store at it, so it is never presented with made-up values.
+    // record: both the per-protocol query and the union query skip it, so it
+    // is never presented with made-up values.
     let schema = TestSchema::new();
     let store = schema.db.kerberos_store().unwrap();
     let (time1, time2) = fixed_time_nanos();
@@ -5153,8 +5153,8 @@ async fn dhcp_without_src_mac() {
 async fn dhcp_old_shape_record_is_never_presented() {
     // A record stored before the identification fields were added fails to
     // deserialize. The connection queries handle it as any undecodable
-    // record: the per-protocol query skips it and the union query stops
-    // reading the store at it, so it is never presented with made-up values.
+    // record: both the per-protocol query and the union query skip it, so it
+    // is never presented with made-up values.
     let schema = TestSchema::new();
     let store = schema.db.dhcp_store().unwrap();
     let (time1, time2) = fixed_time_nanos();
@@ -8948,4 +8948,138 @@ async fn merged_query_filters_after_undecodable_record() {
     let edges = data["networkRawEvents"]["edges"].as_array().unwrap();
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0]["node"]["origPort"], 101);
+}
+
+#[tokio::test]
+async fn merged_query_returns_storage_error_after_full_page() {
+    // The read that decides whether another page follows fails once the page
+    // is full. Whether more records exist is then unknown, so the query
+    // reports the error instead of a page with a guessed `hasNextPage`.
+    let schema = TestSchema::new();
+    let store = schema.db.conn_store().unwrap();
+    insert_conn_raw_event(&store, "src 1", FIXED_TIME1_NANOS);
+    insert_conn_raw_event(&store, "src 1", FIXED_TIME1_NANOS + 1);
+    for size_arg in ["first", "last"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {size_arg}: 1) {{ edges {{ cursor }} pageInfo {{ hasNextPage hasPreviousPage }} }} }}"#
+        );
+        let baseline = schema.execute(&query).await;
+        assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
+        let baseline = baseline.data.into_json().unwrap();
+        assert_eq!(
+            baseline["networkRawEvents"]["edges"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        // The look-ahead read finds the second record.
+        let more = if size_arg == "first" {
+            "hasNextPage"
+        } else {
+            "hasPreviousPage"
+        };
+        assert_eq!(
+            baseline["networkRawEvents"]["pageInfo"][more], true,
+            "{size_arg}"
+        );
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+        crate::storage::inject_filtered_iter_error_after_record(error);
+        let response = schema.execute(&query).await;
+        assert!(
+            response
+                .errors
+                .iter()
+                .any(|error| error.message == "failed to read network events"),
+            "{size_arg}: {:?}",
+            response.errors
+        );
+        assert_eq!(response.data, async_graphql::Value::Null, "{size_arg}");
+    }
+}
+
+#[tokio::test]
+async fn merged_query_returns_storage_error_at_cursor() {
+    // With a cursor, the first read of each store is the peek that skips the
+    // cursor record. An error there must reach the caller rather than be
+    // taken for an empty store.
+    let schema = TestSchema::new();
+    let store = schema.db.conn_store().unwrap();
+    for offset in 0..3 {
+        insert_conn_raw_event(&store, "src 1", FIXED_TIME1_NANOS + offset);
+    }
+    let baseline = schema
+        .execute(
+            r#"{ networkRawEvents(filter: { sensor: "src 1" }, first: 10) { edges { cursor } } }"#,
+        )
+        .await;
+    assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
+    let baseline = baseline.data.into_json().unwrap();
+    let edges = baseline["networkRawEvents"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 3);
+    let first = edges.first().unwrap()["cursor"].as_str().unwrap();
+    let last = edges.last().unwrap()["cursor"].as_str().unwrap();
+    for args in [
+        format!(r#"after: "{first}", first: 10"#),
+        format!(r#"before: "{last}", last: 10"#),
+    ] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {args}) {{ edges {{ cursor }} }} }}"#
+        );
+        let response = schema.execute(&query).await;
+        assert!(response.errors.is_empty(), "{args}: {:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()["networkRawEvents"]["edges"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2,
+            "{args}"
+        );
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+        crate::storage::inject_filtered_iter_error(error);
+        let response = schema.execute(&query).await;
+        assert!(
+            response
+                .errors
+                .iter()
+                .any(|error| error.message == "failed to read network events"),
+            "{args}: {:?}",
+            response.errors
+        );
+        assert_eq!(response.data, async_graphql::Value::Null, "{args}");
+    }
+}
+
+#[tokio::test]
+async fn merged_query_logs_undecodable_records_once() {
+    let (logs, _guard) = crate::test_bootroot::capture_logs();
+    let schema = TestSchema::new();
+    let store = schema.db.conn_store().unwrap();
+    let base = FIXED_TIME1_NANOS;
+    for offset in [0, 2] {
+        let mut key = b"src 1\0".to_vec();
+        key.extend_from_slice(&(base + offset).to_be_bytes());
+        store.append(&key, b"invalid").unwrap();
+    }
+    insert_conn_raw_event(&store, "src 1", base + 1);
+    let response = schema
+        .execute(
+            r#"{ networkRawEvents(filter: { sensor: "src 1" }, first: 10) { edges { cursor } } }"#,
+        )
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let contents = logs.contents();
+    assert_eq!(
+        contents.matches("Failed to decode events").count(),
+        1,
+        "{contents}"
+    );
+    assert!(contents.contains("kind=Conn"), "{contents}");
+    assert!(contents.contains("sensor=src 1"), "{contents}");
+    assert!(contents.contains("skipped=2"), "{contents}");
 }

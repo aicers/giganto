@@ -594,8 +594,8 @@ async fn new_sysmon_search_queries_find_stored_times() {
 }
 
 /// A record stored in the shape a Sysmon kind had before the header was added
-/// fails to deserialize, and each query handles it as it handled such a record
-/// before: no made-up values and no error.
+/// fails to deserialize, and every query skips it: no made-up values and no
+/// error.
 #[tokio::test]
 async fn old_shape_sysmon_records_are_never_presented() {
     let driver_load_time = BASE + 3_000;

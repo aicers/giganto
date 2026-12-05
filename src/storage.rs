@@ -1859,6 +1859,12 @@ pub(crate) fn inject_filtered_iter_error_for<T>(error: rocksdb::Error, after_rec
 pub struct FilteredIter<'d, T, F: RawEventFilter = crate::graphql::NetworkFilter> {
     inner: BoundaryIter<'d, T>,
     filter: &'d F,
+    /// The number of records skipped because they failed to deserialize,
+    /// reported once when the iterator is dropped.
+    skipped: usize,
+    /// The sensor in the key of the first skipped record, reported with
+    /// `skipped`.
+    skipped_sensor: Option<String>,
     #[cfg(test)]
     returned_record: bool,
 }
@@ -1868,8 +1874,21 @@ impl<'d, T, F: RawEventFilter> FilteredIter<'d, T, F> {
         Self {
             inner,
             filter,
+            skipped: 0,
+            skipped_sensor: None,
             #[cfg(test)]
             returned_record: false,
+        }
+    }
+}
+
+impl<T, F: RawEventFilter> Drop for FilteredIter<'_, T, F> {
+    fn drop(&mut self) {
+        if self.skipped > 0 {
+            let kind = std::any::type_name::<T>();
+            let kind = kind.rsplit("::").next().unwrap_or(kind);
+            let sensor = self.skipped_sensor.as_deref().unwrap_or_default();
+            warn!(kind = %kind, %sensor, skipped = self.skipped, "Failed to decode events");
         }
     }
 }
@@ -1905,12 +1924,13 @@ where
                 Ok(item) => item,
                 Err(error) => return Some(Err(error)),
             };
-            let value: T = match bincode::deserialize(&value) {
-                Ok(value) => value,
-                Err(error) => {
-                    error!(?key, %error, "failed to decode event");
-                    continue;
+            let Ok(value) = bincode::deserialize::<T>(&value) else {
+                self.skipped += 1;
+                if self.skipped_sensor.is_none() {
+                    let sensor = key.split(|&byte| byte == 0).next().unwrap_or_default();
+                    self.skipped_sensor = Some(String::from_utf8_lossy(sensor).into_owned());
                 }
+                continue;
             };
             let elem = (key, value);
             if let Ok(true) = self.filter.check(
