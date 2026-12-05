@@ -4,6 +4,27 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.0](https://github.com/aicers/giganto/compare/0.39.0...0.40.0) - 2026-12-05
+
+### Added
+
+- publish endpoint host state in real time, by range and in statistics ([#2094](https://github.com/aicers/giganto/pull/2094))
+- accept endpoint Sysmon 4/16/255, AMSI and ETW records ([#2095](https://github.com/aicers/giganto/pull/2095))
+- [**breaking**] store, query and export endpoint AMSI and ETW records ([#2093](https://github.com/aicers/giganto/pull/2093))
+- [**breaking**] store, query and export Sysmon service state, config change and error events ([#2092](https://github.com/aicers/giganto/pull/2092))
+- accept and store endpoint host state snapshots ([#2087](https://github.com/aicers/giganto/pull/2087))
+- [**breaking**] add endpoint host state storage, queries and export ([#2086](https://github.com/aicers/giganto/pull/2086))
+
+### Fixed
+
+- *(storage)* delete all expired records during retention ([#2103](https://github.com/aicers/giganto/pull/2103))
+- *(storage)* handle pre-epoch timestamps in storage-key queries ([#1996](https://github.com/aicers/giganto/pull/1996))
+- *(storage)* handle read errors in merged event queries ([#1991](https://github.com/aicers/giganto/pull/1991))
+
+### Other
+
+- update shared instruction blocks to 0.6.6 ([#2079](https://github.com/aicers/giganto/pull/2079))
+
 ## [0.39.0](https://github.com/aicers/giganto/compare/0.38.0...0.39.0) - 2026-11-29
 
 ### Added
