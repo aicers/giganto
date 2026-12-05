@@ -1533,9 +1533,10 @@ impl<'db, T> RawEventStore<'db, T> {
             };
             iterators.push(self.db.iterator_cf_opt(self.cf, options, mode));
         }
-        // Both iterators are created above, before this returns, so each
-        // takes its implicit snapshot now. A caller that holds a write guard
-        // across this call, as `snapshot_and_register` does, relies on that.
+        // Every iterator is created above, before this returns, and each
+        // takes its own implicit snapshot then. A caller that holds a write
+        // guard across this call, as `snapshot_and_register` does, relies on
+        // that: no write through the guard can fall between them.
         let mut failed = false;
         iterators
             .into_iter()

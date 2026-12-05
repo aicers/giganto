@@ -109,11 +109,12 @@ fn cursor_checks_hold_across_the_epoch() {
         sensor: "src1".into(),
         kind: Some("kind1".into()),
     };
-    let cursor = |sensor: &str, timestamp: i64| {
-        let mut key = format!("{sensor}\0kind1\0").into_bytes();
+    let cursor_of = |sensor: &str, kind: &str, timestamp: i64| {
+        let mut key = format!("{sensor}\0{kind}\0").into_bytes();
         key.extend_from_slice(&timestamp.to_be_bytes());
         base64_engine.encode(key)
     };
+    let cursor = |sensor: &str, timestamp: i64| cursor_of(sensor, "kind1", timestamp);
     let page = |after: Option<String>, before: Option<String>| {
         let (first, last) = if before.is_some() {
             (None, Some(10))
@@ -140,6 +141,7 @@ fn cursor_checks_hold_across_the_epoch() {
     assert!(invalid(page(Some(cursor("src1", -3)), None)));
     assert!(invalid(page(None, Some(cursor("src1", 3)))));
     assert!(invalid(page(Some(cursor("src2", -1)), None)));
+    assert!(invalid(page(Some(cursor_of("src1", "kind2", -1)), None)));
     assert_eq!(page(Some(cursor("src1", -2)), None).unwrap(), [-1, 1]);
     assert_eq!(page(None, Some(cursor("src1", 2))).unwrap(), [-1, 1]);
     assert_eq!(
