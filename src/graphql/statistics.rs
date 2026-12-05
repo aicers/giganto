@@ -313,7 +313,7 @@ fn get_statistics_iter<'c, T>(
     time: Option<&TimeRange>,
 ) -> impl Iterator<Item = anyhow::Result<KeyValue<T>>> + use<'c, T>
 where
-    T: DeserializeOwned,
+    T: DeserializeOwned + 'c,
 {
     let (start, end) = if let Some(time) = &time {
         (time.start, time.end)
@@ -321,12 +321,12 @@ where
         (None, None)
     };
 
-    let key_builder = StorageKey::builder()
+    let prefix = StorageKey::builder()
         .start_key(sensor)
-        .mid_key(Some(core_id.to_be_bytes().to_vec()));
-    let from_key = key_builder.clone().upper_closed_bound_end_key(end).build();
-    let to_key = key_builder.lower_closed_bound_end_key(start).build();
-    let iter = store.boundary_iter(&from_key.key(), &to_key.key(), Direction::Reverse);
+        .mid_key(Some(core_id.to_be_bytes().to_vec()))
+        .build()
+        .key();
+    let iter = store.timestamp_range_iter(&prefix, start, end, None, Direction::Reverse);
     skip_statistics_decode_errors(iter, sensor, core_id)
 }
 
@@ -400,10 +400,13 @@ where
         let mut next_candidate = Vec::new();
 
         // Find the most recent statistics in iter by core.
-        let Some((latest_key, latest_stats)) = iter_next_values
-            .iter()
-            .max_by_key(|(key, _)| &key[(key.len() - TIMESTAMP_SIZE)..])
-        else {
+        let Some((latest_key, latest_stats)) = iter_next_values.iter().max_by_key(|(key, _)| {
+            i64::from_be_bytes(
+                key[(key.len() - TIMESTAMP_SIZE)..]
+                    .try_into()
+                    .expect("an eight-byte slice converts to [u8; 8]"),
+            )
+        }) else {
             break;
         };
 
@@ -635,6 +638,53 @@ mod tests {
                 res.data.into_json().unwrap(),
                 serde_json::json!({"statistics": expected}),
                 "sensor processing order: {sensors:?}"
+            );
+        }
+    }
+
+    /// The latest statistics across cores is chosen by signed time, so a
+    /// core whose newest record is before the epoch does not outrank one
+    /// after it, and a time range spanning the epoch lists both in order.
+    #[tokio::test]
+    async fn statistics_order_cores_across_the_epoch() {
+        let schema = TestSchema::new();
+        let store = schema.db.statistics_store().unwrap();
+        for (core, timestamp, count) in [(0, -1, 10), (1, 1, 20)] {
+            insert_statistics_raw_event_kind(
+                &store,
+                timestamp,
+                "src 1",
+                core,
+                60,
+                RawEventKind::Statistics,
+                count,
+                0,
+            );
+        }
+        for (time, expected) in [
+            ("", vec![("1", "20")]),
+            (
+                r#", time: { start: "1969-12-31T23:59:59.999999998Z", end: "1970-01-01T00:00:00.000000002Z" }"#,
+                vec![("1", "20"), ("-1", "10")],
+            ),
+        ] {
+            let query = format!(
+                r#"{{ statistics(sensors: ["src 1"]{time}) {{
+                    stats {{ timestamp detail {{ count }} }}
+                }} }}"#
+            );
+            let res = schema.execute(&query).await;
+            assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
+            let stats = expected
+                .into_iter()
+                .map(|(timestamp, count)| {
+                    serde_json::json!({"timestamp": timestamp, "detail": [{"count": count}]})
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                res.data.into_json().unwrap(),
+                serde_json::json!({"statistics": [{"stats": stats}]}),
+                "{time}"
             );
         }
     }

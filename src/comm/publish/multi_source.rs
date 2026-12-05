@@ -134,18 +134,19 @@ where
         start: i64,
         end: i64,
     ) -> Box<dyn Iterator<Item = FrameResult> + Send + 'db> {
-        let key_builder = StorageKey::builder()
+        let prefix = StorageKey::builder()
             .start_key(source)
-            .mid_key(mid_key.map(<[u8]>::to_vec));
-        let from_key = key_builder
-            .clone()
-            .lower_closed_bound_end_key(Some(DateTime::from_timestamp_nanos(start)))
-            .build();
-        let to_key = key_builder
-            .upper_open_bound_end_key(Some(DateTime::from_timestamp_nanos(end)))
-            .build();
+            .mid_key(mid_key.map(<[u8]>::to_vec))
+            .build()
+            .key();
         let source = source.to_owned();
-        let iter = self.boundary_iter(&from_key.key(), &to_key.key(), Direction::Forward);
+        let iter = self.timestamp_range_iter(
+            &prefix,
+            Some(DateTime::from_timestamp_nanos(start)),
+            Some(DateTime::from_timestamp_nanos(end)),
+            None,
+            Direction::Forward,
+        );
         Box::new(iter.map(move |item| {
             let (key, value) = item.map_err(|e| format!("reading the store failed: {e:#}"))?;
             let timestamp = key_timestamp(&key)
@@ -695,14 +696,28 @@ fn series_input<'db>(
     end: i64,
 ) -> MergeInput<'db> {
     let key_builder = StorageKey::builder().start_key(&series_id);
-    let from_key = key_builder
-        .clone()
-        .lower_closed_bound_end_key(Some(DateTime::from_timestamp_nanos(start)))
-        .build();
-    let to_key = key_builder
-        .upper_open_bound_end_key(Some(DateTime::from_timestamp_nanos(end)))
-        .build();
-    let rows = snapshot.boundary_iter(&from_key.key(), &to_key.key());
+    let mut ranges = Vec::new();
+    if start < end {
+        if start < 0 {
+            let from = key_builder.clone().end_key(start).build().key();
+            let to = if end < 0 {
+                key_builder.clone().end_key(end).build().key()
+            } else {
+                let mut prefix_end = key_builder.clone().build().key();
+                // The series prefix ends in 0, so incrementing it excludes
+                // all keys for this series while retaining negative timestamps.
+                *prefix_end.last_mut().expect("series prefix is nonempty") += 1;
+                prefix_end
+            };
+            ranges.push(snapshot.boundary_iter(&from, &to));
+        }
+        if end > 0 {
+            let from = key_builder.clone().end_key(start.max(0)).build().key();
+            let to = key_builder.end_key(end).build().key();
+            ranges.push(snapshot.boundary_iter(&from, &to));
+        }
+    }
+    let rows = ranges.into_iter().flatten();
     Box::pin(stream::iter(rows.map(move |row| {
         let (key, value) = row.map_err(|e| format!("reading series {series_id} failed: {e:#}"))?;
         let timestamp = key_timestamp(&key)

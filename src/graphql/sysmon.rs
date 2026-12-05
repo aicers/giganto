@@ -3241,7 +3241,7 @@ fn sysmon_connection(
         };
 
         match selected {
-            _ if selected == process_create_ts => {
+            _ if selected == process_create_ts && process_create_data.is_some() => {
                 if let Some((key, value)) = process_create_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3255,7 +3255,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == file_create_time_ts => {
+            _ if selected == file_create_time_ts && file_create_time_data.is_some() => {
                 if let Some((key, value)) = file_create_time_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3269,7 +3269,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == network_connect_ts => {
+            _ if selected == network_connect_ts && network_connect_data.is_some() => {
                 if let Some((key, value)) = network_connect_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3283,7 +3283,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == process_terminate_ts => {
+            _ if selected == process_terminate_ts && process_terminate_data.is_some() => {
                 if let Some((key, value)) = process_terminate_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3297,7 +3297,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == image_load_ts => {
+            _ if selected == image_load_ts && image_load_data.is_some() => {
                 if let Some((key, value)) = image_load_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3311,7 +3311,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == file_create_ts => {
+            _ if selected == file_create_ts && file_create_data.is_some() => {
                 if let Some((key, value)) = file_create_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3325,7 +3325,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == registry_value_set_ts => {
+            _ if selected == registry_value_set_ts && registry_value_set_data.is_some() => {
                 if let Some((key, value)) = registry_value_set_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3339,7 +3339,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == registry_key_rename_ts => {
+            _ if selected == registry_key_rename_ts && registry_key_rename_data.is_some() => {
                 if let Some((key, value)) = registry_key_rename_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3353,7 +3353,9 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == file_create_stream_hash_ts => {
+            _ if selected == file_create_stream_hash_ts
+                && file_create_stream_hash_data.is_some() =>
+            {
                 if let Some((key, value)) = file_create_stream_hash_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3367,7 +3369,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == pipe_event_ts => {
+            _ if selected == pipe_event_ts && pipe_event_data.is_some() => {
                 if let Some((key, value)) = pipe_event_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3379,7 +3381,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == dns_query_ts => {
+            _ if selected == dns_query_ts && dns_query_data.is_some() => {
                 if let Some((key, value)) = dns_query_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3391,7 +3393,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == file_delete_ts => {
+            _ if selected == file_delete_ts && file_delete_data.is_some() => {
                 if let Some((key, value)) = file_delete_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3405,7 +3407,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == process_tamper_ts => {
+            _ if selected == process_tamper_ts && process_tamper_data.is_some() => {
                 if let Some((key, value)) = process_tamper_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3419,7 +3421,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == file_delete_detected_ts => {
+            _ if selected == file_delete_detected_ts && file_delete_detected_data.is_some() => {
                 if let Some((key, value)) = file_delete_detected_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3433,7 +3435,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == driver_load_ts => {
+            _ if selected == driver_load_ts && driver_load_data.is_some() => {
                 if let Some((key, value)) = driver_load_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3447,7 +3449,9 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == sysmon_service_state_change_ts => {
+            _ if selected == sysmon_service_state_change_ts
+                && sysmon_service_state_change_data.is_some() =>
+            {
                 if let Some((key, value)) = sysmon_service_state_change_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3461,7 +3465,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == sysmon_config_change_ts => {
+            _ if selected == sysmon_config_change_ts && sysmon_config_change_data.is_some() => {
                 if let Some((key, value)) = sysmon_config_change_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3475,7 +3479,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == sysmon_error_ts => {
+            _ if selected == sysmon_error_ts && sysmon_error_data.is_some() => {
                 if let Some((key, value)) = sysmon_error_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3489,7 +3493,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == create_remote_thread_ts => {
+            _ if selected == create_remote_thread_ts && create_remote_thread_data.is_some() => {
                 if let Some((key, value)) = create_remote_thread_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3503,7 +3507,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == raw_access_read_ts => {
+            _ if selected == raw_access_read_ts && raw_access_read_data.is_some() => {
                 if let Some((key, value)) = raw_access_read_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3517,7 +3521,7 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == process_access_ts => {
+            _ if selected == process_access_ts && process_access_data.is_some() => {
                 if let Some((key, value)) = process_access_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
@@ -3531,7 +3535,9 @@ fn sysmon_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == registry_object_add_del_ts => {
+            _ if selected == registry_object_add_del_ts
+                && registry_object_add_del_data.is_some() =>
+            {
                 if let Some((key, value)) = registry_object_add_del_data {
                     result_vec.push(Edge::new(
                         base64_engine.encode(&key),
