@@ -1442,9 +1442,12 @@ impl<'db, T> RawEventStore<'db, T> {
     where
         T: 'db,
     {
+        // One past the last representable timestamp: an exclusive end that
+        // keeps a record at `i64::MAX`.
+        let after_last = i128::from(i64::MAX) + 1;
         let start =
             i128::from(start.map_or(i64::MIN, |t| t.timestamp_nanos_opt().unwrap_or(i64::MAX)));
-        let end = end.map_or(i128::from(i64::MAX) + 1, |t| {
+        let end = end.map_or(after_last, |t| {
             i128::from(t.timestamp_nanos_opt().unwrap_or(i64::MAX))
         });
         let prefix = prefix.to_vec();
@@ -1453,13 +1456,15 @@ impl<'db, T> RawEventStore<'db, T> {
             key.get(prefix.len()..prefix.len() + TIMESTAMP_SIZE)
                 .map(|bytes| {
                     i128::from(i64::from_be_bytes(
-                        bytes.try_into().expect("timestamp length"),
+                        bytes
+                            .try_into()
+                            .expect("an eight-byte slice converts to [u8; 8]"),
                     ))
                 })
         });
         let mut segments = vec![
             (start.max(i128::from(i64::MIN)), end.min(0)),
-            (start.max(0), end.min(i128::from(i64::MAX) + 1)),
+            (start.max(0), end.min(after_last)),
         ];
         if matches!(direction, Direction::Reverse) {
             segments.reverse();
@@ -1478,7 +1483,7 @@ impl<'db, T> RawEventStore<'db, T> {
             let mut lower_key = prefix.clone();
             lower_key.extend_from_slice(
                 &i64::try_from(lower)
-                    .expect("valid lower bound")
+                    .expect("a lower bound lies between i64::MIN and i64::MAX")
                     .to_be_bytes(),
             );
             let upper_key = if upper == 0 {
@@ -1492,12 +1497,12 @@ impl<'db, T> RawEventStore<'db, T> {
                 if key.is_empty() { None } else { Some(key) }
             } else {
                 let mut key = prefix.clone();
-                if upper == i128::from(i64::MAX) + 1 {
+                if upper == after_last {
                     key.extend_from_slice(&i64::MIN.to_be_bytes());
                 } else {
                     key.extend_from_slice(
                         &i64::try_from(upper)
-                            .expect("valid upper bound")
+                            .expect("an upper bound other than 0 and after_last lies in i64")
                             .to_be_bytes(),
                     );
                 }
@@ -1510,7 +1515,12 @@ impl<'db, T> RawEventStore<'db, T> {
             }
             let cursor_in_segment = cursor_time.is_some_and(|time| time >= lower && time < upper);
             let mode = if cursor_in_segment {
-                rocksdb::IteratorMode::From(cursor.as_deref().expect("cursor exists"), direction)
+                rocksdb::IteratorMode::From(
+                    cursor
+                        .as_deref()
+                        .expect("cursor_time is only set from a cursor"),
+                    direction,
+                )
             } else {
                 match direction {
                     Direction::Forward => rocksdb::IteratorMode::From(&lower_key, direction),
@@ -1523,6 +1533,9 @@ impl<'db, T> RawEventStore<'db, T> {
             };
             iterators.push(self.db.iterator_cf_opt(self.cf, options, mode));
         }
+        // Both iterators are created above, before this returns, so each
+        // takes its implicit snapshot now. A caller that holds a write guard
+        // across this call, as `snapshot_and_register` does, relies on that.
         let mut failed = false;
         iterators
             .into_iter()
@@ -1534,15 +1547,22 @@ impl<'db, T> RawEventStore<'db, T> {
                 let Some(bytes) = key.get(prefix.len()..prefix.len() + TIMESTAMP_SIZE) else {
                     return false;
                 };
-                let timestamp = i64::from_be_bytes(bytes.try_into().expect("timestamp length"));
+                let timestamp = i64::from_be_bytes(
+                    bytes
+                        .try_into()
+                        .expect("an eight-byte slice converts to [u8; 8]"),
+                );
                 if let Some(cursor) = &cursor {
                     let Some(cursor_bytes) =
                         cursor.get(prefix.len()..prefix.len() + TIMESTAMP_SIZE)
                     else {
                         return false;
                     };
-                    let cursor_timestamp =
-                        i64::from_be_bytes(cursor_bytes.try_into().expect("timestamp length"));
+                    let cursor_timestamp = i64::from_be_bytes(
+                        cursor_bytes
+                            .try_into()
+                            .expect("an eight-byte slice converts to [u8; 8]"),
+                    );
                     let order = timestamp
                         .cmp(&cursor_timestamp)
                         .then_with(|| key.as_ref().cmp(cursor));
@@ -3116,6 +3136,62 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(overflow_values, [i64::MAX]);
         }
+    }
+
+    /// Records sharing a timestamp, as operation-log records with different
+    /// sequence numbers do, are each read once when a cursor falls between
+    /// them, and a reverse read honors a negative exclusive end.
+    #[test]
+    fn timestamp_range_iter_resumes_between_records_of_one_timestamp() {
+        let (_dir, db) = setup_db();
+        let store = RawEventStore::<u64>::new(&db.db, db.get_cf_handle("oplog").unwrap(), 1);
+        let key = |timestamp: i64, sequence: u64| {
+            StorageKey::timestamp_builder()
+                .start_key(timestamp)
+                .mid_key(sequence)
+                .build()
+                .key()
+        };
+        for (timestamp, sequence) in [(-2, 1), (-1, 1), (-1, 2), (-1, 3), (0, 1)] {
+            store
+                .append(
+                    &key(timestamp, sequence),
+                    &bincode::serialize(&sequence).unwrap(),
+                )
+                .unwrap();
+        }
+        let read = |end: i64, cursor: Option<&[u8]>, direction| {
+            store
+                .timestamp_range_iter(
+                    &[],
+                    Some(DateTime::from_timestamp_nanos(-2)),
+                    Some(DateTime::from_timestamp_nanos(end)),
+                    cursor,
+                    direction,
+                )
+                .map(|item| {
+                    let (key, sequence) = item.unwrap();
+                    let timestamp = i64::from_be_bytes(
+                        key[..crate::graphql::TIMESTAMP_SIZE].try_into().unwrap(),
+                    );
+                    (timestamp, sequence)
+                })
+                .collect::<Vec<_>>()
+        };
+        let middle = key(-1, 2);
+        assert_eq!(
+            read(1, Some(&middle), super::Direction::Forward),
+            [(-1, 3), (0, 1)]
+        );
+        assert_eq!(
+            read(1, Some(&middle), super::Direction::Reverse),
+            [(-1, 1), (-2, 1)]
+        );
+        assert_eq!(read(-1, None, super::Direction::Reverse), [(-2, 1)]);
+        assert_eq!(
+            read(0, None, super::Direction::Reverse),
+            [(-1, 3), (-1, 2), (-1, 1), (-2, 1)]
+        );
     }
 
     fn conn_key(sensor: &str, timestamp: i64) -> Vec<u8> {

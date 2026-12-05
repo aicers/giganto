@@ -3304,12 +3304,12 @@ where
                 let timestamp = i64::from_be_bytes(
                     key[(key.len() - TIMESTAMP_SIZE)..]
                         .try_into()
-                        .expect("timestamp length"),
+                        .expect("an eight-byte slice converts to [u8; 8]"),
                 );
                 let min_timestamp = i64::from_be_bytes(
                     min_key[(min_key.len() - TIMESTAMP_SIZE)..]
                         .try_into()
-                        .expect("timestamp length"),
+                        .expect("an eight-byte slice converts to [u8; 8]"),
                 );
                 if timestamp < min_timestamp {
                     (index, (key, value))

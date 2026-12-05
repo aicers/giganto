@@ -519,6 +519,8 @@ where
     )
 }
 
+// The store, filter, key prefix and time range, plus the four standard
+// pagination arguments `get_connection` and its timestamp-prefix twin pass on.
 #[allow(clippy::too_many_arguments)]
 fn get_timestamp_connection<T>(
     store: &RawEventStore<'_, T>,

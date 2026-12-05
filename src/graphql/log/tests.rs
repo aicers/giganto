@@ -91,6 +91,64 @@ fn legacy_keys_paginate_across_epoch_for_both_layouts() {
     }
 }
 
+/// A cursor must name a key of the queried sensor and kind, and must not lie
+/// before `start` when paging forward or after `end` when paging backward;
+/// a negative cursor inside the range is accepted.
+#[test]
+fn cursor_checks_hold_across_the_epoch() {
+    let schema = TestSchema::new();
+    let logs = schema.db.log_store().unwrap();
+    for timestamp in [-3, -1, 1] {
+        insert_log_raw_event(&logs, "src1", timestamp, "kind1", b"log");
+    }
+    let filter = LogFilter {
+        time: Some(TimeRange {
+            start: Some(DateTime::from_timestamp_nanos(-2)),
+            end: Some(DateTime::from_timestamp_nanos(2)),
+        }),
+        sensor: "src1".into(),
+        kind: Some("kind1".into()),
+    };
+    let cursor = |sensor: &str, timestamp: i64| {
+        let mut key = format!("{sensor}\0kind1\0").into_bytes();
+        key.extend_from_slice(&timestamp.to_be_bytes());
+        base64_engine.encode(key)
+    };
+    let page = |after: Option<String>, before: Option<String>| {
+        let (first, last) = if before.is_some() {
+            (None, Some(10))
+        } else {
+            (Some(10), None)
+        };
+        super::super::get_connection(&logs, &filter, after, before, first, last).map(
+            |(records, _, _)| {
+                records
+                    .iter()
+                    .map(|(key, _)| {
+                        super::get_time_from_key(key)
+                            .unwrap()
+                            .timestamp_nanos_opt()
+                            .unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+    };
+    let invalid = |result: async_graphql::Result<Vec<i64>>| {
+        result.is_err_and(|error| error.message == "invalid cursor")
+    };
+    assert!(invalid(page(Some(cursor("src1", -3)), None)));
+    assert!(invalid(page(None, Some(cursor("src1", 3)))));
+    assert!(invalid(page(Some(cursor("src2", -1)), None)));
+    assert_eq!(page(Some(cursor("src1", -2)), None).unwrap(), [-1, 1]);
+    assert_eq!(page(None, Some(cursor("src1", 2))).unwrap(), [-1, 1]);
+    assert_eq!(
+        page(None, Some(cursor("src1", -1))).unwrap(),
+        [] as [i64; 0]
+    );
+    assert_eq!(page(Some(cursor("src1", -1)), None).unwrap(), [1]);
+}
+
 #[tokio::test]
 async fn graphql_omitted_null_and_zero_time_bounds() {
     let schema = TestSchema::new();
