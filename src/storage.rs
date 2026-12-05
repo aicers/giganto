@@ -202,14 +202,7 @@ fn key_first_component(key: &[u8]) -> Option<&[u8]> {
 }
 
 // Not a `sensor`+`time` event.
-const NON_STANDARD_CFS: [&str; 6] = [
-    "log",
-    "statistics",
-    "packet",
-    "seculog",
-    "netflow5", // netflow5 + timestamp
-    "netflow9", // netflow9 + timestamp
-];
+const NON_STANDARD_CFS: [&str; 3] = ["log", "statistics", "seculog"];
 const USAGE_THRESHOLD: u64 = 95;
 const USAGE_LOW: u64 = 85;
 /// How many timestamps, starting at the received one, `append_unique` looks
@@ -396,7 +389,7 @@ impl Database {
         let mut stores = RetentionStores::new(self)?;
 
         for store in RAW_DATA_COLUMN_FAMILY_NAMES {
-            if store == PERIODIC_TIME_SERIES_CF {
+            if store == PERIODIC_TIME_SERIES_CF || store == "oplog" {
                 // Already in its own slot, set by `RetentionStores::new`.
                 continue;
             }
@@ -690,7 +683,6 @@ impl Database {
                 data: cutoff,
                 oplog: 0,
             },
-            0_i64.to_be_bytes(),
             &AtomicBool::new(false),
         )
     }
@@ -1299,6 +1291,7 @@ impl<'db, T> RawEventStore<'db, T> {
         Ok(UniqueAppend::ProbeLimit)
     }
 
+    #[cfg(test)]
     pub fn delete(&self, key: &[u8]) -> Result<()> {
         self.db.delete_cf(self.cf, key)?;
         Ok(())
@@ -2151,97 +2144,143 @@ struct RetentionCutoffs {
 fn retain_cleanup_iteration(
     db: &Database,
     cutoffs: RetentionCutoffs,
-    from_timestamp: [u8; 8],
     warned_malformed_series: &AtomicBool,
 ) -> Result<()> {
-    let retention_timestamp = cutoffs.data;
-    let retention_timestamp_vec = retention_timestamp.to_be_bytes();
     let sensors = db.sensors_store()?.names();
     let all_store = db.retain_period_store()?;
 
     for sensor in sensors {
-        let mut from: Vec<u8> = sensor.clone();
-        from.push(0x00);
-        from.extend_from_slice(&from_timestamp);
-
-        let mut to: Vec<u8> = sensor.clone();
-        to.push(0x00);
-        to.extend_from_slice(&retention_timestamp_vec);
+        let mut prefix = sensor;
+        prefix.push(0x00);
 
         for store in &all_store.standard_cfs {
-            store.flush()?;
-            if store
-                .db
-                .delete_file_in_range_cf(store.cf, &from, &to)
-                .is_ok()
-            {
-                store.flush()?;
-                if store.db.delete_range_cf(store.cf, &from, &to).is_ok() {
-                    store.db.compact_range_cf(store.cf, Some(&from), Some(&to));
-                }
-            } else {
-                warn!("Failed to delete file in range");
-            }
+            retain_timestamp_ranges(store, &prefix, cutoffs.data)?;
         }
 
         for store in &all_store.non_standard_cfs {
-            let iterator = store
-                .db
-                .prefix_iterator_cf(store.cf, sensor.clone())
-                .flatten();
-
-            for (key, _) in iterator {
-                let data_timestamp =
-                    i64::from_be_bytes(key[(key.len() - TIMESTAMP_SIZE)..].try_into()?);
-
-                if retention_timestamp > data_timestamp {
-                    if store.delete(&key).is_err() {
-                        warn!("Failed to delete data");
-                        break;
-                    }
-                } else {
-                    break;
-                }
-            }
-            store.flush()?;
+            retain_sensor_groups(store, &prefix, cutoffs.data)?;
         }
     }
 
     retain_periodic_time_series(
         &all_store.periodic_time_series,
-        from_timestamp,
-        retention_timestamp,
+        cutoffs.data,
         warned_malformed_series,
     )?;
-
-    // Handle oplog deletion with timestamp-based range deletion
-    let mut from: Vec<u8> = from_timestamp.to_vec();
-    from.push(0x00);
-    from.extend_from_slice(&1_usize.to_be_bytes());
-
-    let mut to: Vec<u8> = cutoffs.oplog.to_be_bytes().to_vec();
-    to.push(0x00);
-    to.extend_from_slice(&usize::MAX.to_be_bytes());
-
-    let store = &all_store.op_log_cf;
-    if store
-        .db
-        .delete_file_in_range_cf(store.cf, &from, &to)
-        .is_ok()
-    {
-        store.flush()?;
-        if store.db.delete_range_cf(store.cf, &from, &to).is_ok() {
-            store.db.compact_range_cf(store.cf, Some(&from), Some(&to));
-        }
-    } else {
-        warn!("Failed to delete file in range for operation log");
-    }
+    retain_timestamp_ranges(&all_store.op_log_cf, &[], cutoffs.oplog)?;
 
     Ok(())
 }
 
-/// Deletes the periodic time series windows that start in
-/// `[from_timestamp, cutoff)`.
+/// Returns the byte ranges containing timestamps strictly below `cutoff`,
+/// compared as signed integers, including any suffix after the timestamp.
+///
+/// Two's-complement timestamps sort with all non-negative values first and
+/// negative values second. Each half therefore needs its own range.
+/// `prefix` is empty for 16-byte operation log keys, or ends in a separator.
+fn expired_timestamp_ranges(prefix: &[u8], cutoff: i64) -> Vec<(Vec<u8>, Vec<u8>)> {
+    const OPLOG_RANGE_END: [u8; 17] = [0xFF; 17];
+
+    let timestamp_key = |timestamp: i64| {
+        let mut key = prefix.to_vec();
+        key.extend_from_slice(&timestamp.to_be_bytes());
+        key
+    };
+    let mut ranges = Vec::with_capacity(2);
+    if cutoff > 0 {
+        ranges.push((timestamp_key(0), timestamp_key(cutoff)));
+    }
+    if cutoff >= 0 {
+        let mut end = prefix.to_vec();
+        if let Some(last) = end.last_mut() {
+            debug_assert_eq!(*last, 0x00);
+            *last += 1;
+        } else {
+            // Longer than every operation log key, even one of all 0xFF.
+            end.extend_from_slice(&OPLOG_RANGE_END);
+        }
+        ranges.push((timestamp_key(i64::MIN), end));
+    } else if cutoff > i64::MIN {
+        ranges.push((timestamp_key(i64::MIN), timestamp_key(cutoff)));
+    }
+    ranges
+}
+
+/// Deletes expired timestamp ranges from a sensor-prefixed store or the
+/// operation log, flushing and compacting each range separately.
+fn retain_timestamp_ranges<T>(
+    store: &RawEventStore<'_, T>,
+    prefix: &[u8],
+    cutoff: i64,
+) -> Result<()> {
+    for (from, to) in expired_timestamp_ranges(prefix, cutoff) {
+        store.flush()?;
+        if let Err(error) = store.db.delete_file_in_range_cf(store.cf, &from, &to) {
+            warn!(%error, "Failed to delete file in retention range");
+            continue;
+        }
+        store.flush()?;
+        if let Err(error) = store.db.delete_range_cf(store.cf, &from, &to) {
+            warn!(%error, "Failed to delete retention range");
+            continue;
+        }
+        store.db.compact_range_cf(store.cf, Some(&from), Some(&to));
+    }
+    Ok(())
+}
+
+/// Deletes expired records of every kind or core within one sensor's range.
+fn retain_sensor_groups(
+    store: &RawEventStore<'_, ()>,
+    sensor_prefix: &[u8],
+    cutoff: i64,
+) -> Result<()> {
+    let mut sensor_end = sensor_prefix.to_vec();
+    *sensor_end
+        .last_mut()
+        .expect("sensor prefixes include a separator") = 0x01;
+    store.flush()?;
+    let mut iter = store.db.raw_iterator_cf(store.cf);
+    iter.seek(sensor_prefix);
+    while let Some(key) = iter.key().filter(|key| *key < sensor_end.as_slice()) {
+        let group = key
+            .len()
+            .checked_sub(TIMESTAMP_SIZE)
+            .filter(|&len| len > sensor_prefix.len())
+            .and_then(|len| key.get(..len))
+            .filter(|group| group.last() == Some(&0x00));
+        let next = if let Some(group) = group {
+            for (from, to) in expired_timestamp_ranges(group, cutoff) {
+                if let Err(error) = store.db.delete_file_in_range_cf(store.cf, &from, &to) {
+                    warn!(%error, "Failed to delete file in group retention range");
+                    continue;
+                }
+                if let Err(error) = store.db.delete_range_cf(store.cf, &from, &to) {
+                    warn!(%error, "Failed to delete group retention range");
+                }
+            }
+            let mut next = group.to_vec();
+            *next.last_mut().expect("group prefixes end in a separator") = 0x01;
+            next
+        } else {
+            let mut next = key.to_vec();
+            next.push(0x00);
+            next
+        };
+        iter.seek(&next);
+    }
+    iter.status().with_context(|| {
+        format!("failed to walk retention groups for sensor prefix {sensor_prefix:?}")
+    })?;
+    drop(iter);
+    store.flush()?;
+    store
+        .db
+        .compact_range_cf(store.cf, Some(sensor_prefix), Some(&sensor_end));
+    Ok(())
+}
+
+/// Deletes the periodic time series windows that start before `cutoff`.
 ///
 /// Series are keyed by series ID (`P` or `P/<IP>` for a policy `P`), then
 /// window start, so the sensor-prefixed range deletes the other column
@@ -2257,11 +2296,9 @@ fn retain_cleanup_iteration(
 /// sets `warned_malformed`; the rest of the pass stays quiet about them.
 fn retain_periodic_time_series(
     store: &RawEventStore<'_, ()>,
-    from_timestamp: [u8; TIMESTAMP_SIZE],
     cutoff: i64,
     warned_malformed: &AtomicBool,
 ) -> Result<()> {
-    let cutoff = cutoff.to_be_bytes();
     let mut iter = store.db.raw_iterator_cf(store.cf);
     iter.seek_to_first();
     while let Some(key) = iter.key() {
@@ -2270,23 +2307,16 @@ fn retain_periodic_time_series(
             .position(|&b| b == 0x00)
             .and_then(|id_len| key.get(..id_len));
         let next = if let Some(id) = id {
-            let mut from = Vec::with_capacity(id.len() + 1 + TIMESTAMP_SIZE);
-            from.extend_from_slice(id);
-            from.push(0x00);
-            let mut to = from.clone();
-            from.extend_from_slice(&from_timestamp);
-            to.extend_from_slice(&cutoff);
-
-            if store
-                .db
-                .delete_file_in_range_cf(store.cf, &from, &to)
-                .is_ok()
-            {
-                if store.db.delete_range_cf(store.cf, &from, &to).is_err() {
-                    warn!("Failed to delete range for periodic time series");
+            let mut prefix = id.to_vec();
+            prefix.push(0x00);
+            for (from, to) in expired_timestamp_ranges(&prefix, cutoff) {
+                if let Err(error) = store.db.delete_file_in_range_cf(store.cf, &from, &to) {
+                    warn!(%error, "Failed to delete file in range for periodic time series");
+                    continue;
                 }
-            } else {
-                warn!("Failed to delete file in range for periodic time series");
+                if let Err(error) = store.db.delete_range_cf(store.cf, &from, &to) {
+                    warn!(%error, "Failed to delete range for periodic time series");
+                }
             }
 
             // `id 0x01` sorts after every `id 0x00 ...` key and before the key
@@ -2558,14 +2588,11 @@ async fn retain_periodically_with_hook(
     deletion_coordination: Arc<CustomerDeletionCoordinator>,
     before_cleanup: impl Fn() + Send + Sync + 'static,
 ) -> Result<()> {
-    const DEFAULT_FROM_TIMESTAMP_NANOS: i64 = 61_000_000_000;
-
     let before_cleanup = Arc::new(before_cleanup);
 
     let mut itv = time::interval(interval);
     let retention_duration = i64::try_from(retention_period.as_nanos())?;
     let oplog_retention_duration = i64::try_from(oplog_retention_period.as_nanos())?;
-    let from_timestamp = DEFAULT_FROM_TIMESTAMP_NANOS.to_be_bytes();
     loop {
         select! {
             // Biased so that a tick that came due in the same poll as the
@@ -2622,7 +2649,7 @@ async fn retain_periodically_with_hook(
                 let before_cleanup = Arc::clone(&before_cleanup);
                 tokio::task::spawn_blocking(move || {
                     before_cleanup();
-                    retain_cleanup_iteration(&db, cutoffs, from_timestamp, &warned_malformed_series)
+                    retain_cleanup_iteration(&db, cutoffs, &warned_malformed_series)
                 })
             },
         )
@@ -4040,19 +4067,27 @@ mod tests {
             .retain_period_store()
             .expect("Failed to get retain stores");
 
-        let total_count = stores.standard_cfs.len() + stores.non_standard_cfs.len() + 1;
+        let total_count = stores.standard_cfs.len() + stores.non_standard_cfs.len() + 2;
         assert_eq!(total_count, RAW_DATA_COLUMN_FAMILY_NAMES.len());
 
-        let series_cf = db.get_cf_handle(super::PERIODIC_TIME_SERIES_CF).unwrap();
-        assert!(std::ptr::eq(stores.periodic_time_series.cf, series_cf));
-        assert!(
-            stores
-                .standard_cfs
-                .iter()
-                .chain(&stores.non_standard_cfs)
-                .all(|store| !std::ptr::eq(store.cf, series_cf)),
-            "periodic time series should get no per-sensor retention"
-        );
+        for (name, store) in [
+            (
+                super::PERIODIC_TIME_SERIES_CF,
+                stores.periodic_time_series.cf,
+            ),
+            ("oplog", stores.op_log_cf.cf),
+        ] {
+            let cf = db.get_cf_handle(name).unwrap();
+            assert!(std::ptr::eq(store, cf));
+            assert!(
+                stores
+                    .standard_cfs
+                    .iter()
+                    .chain(&stores.non_standard_cfs)
+                    .all(|store| !std::ptr::eq(store.cf, cf)),
+                "{name} should get no per-sensor retention"
+            );
+        }
     }
 
     #[tokio::test]
@@ -4959,20 +4994,341 @@ mod tests {
         insert_conn(&store, sensor, cutoff - an_hour, b"old");
         insert_conn(&store, sensor, cutoff + an_hour, b"new");
 
-        super::retain_cleanup_iteration(
-            &db,
-            PRESSURE_CUTOFFS,
-            RETENTION_FROM_TIMESTAMP,
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        super::retain_cleanup_iteration(&db, PRESSURE_CUTOFFS, &AtomicBool::new(false)).unwrap();
 
         assert!(conn_key_is_gone(&db, &expired));
         assert_conn_key_exists(&db, &kept);
     }
 
-    /// The timestamp `retain_periodically` starts its range deletes from.
-    const RETENTION_FROM_TIMESTAMP: [u8; 8] = 61_000_000_000_i64.to_be_bytes();
+    fn retention_timestamps() -> [i64; 8] {
+        let cutoff = PRESSURE_CUTOFFS.data;
+        [
+            i64::MIN,
+            -5_000_000_000,
+            -1,
+            0,
+            30_000_000_000,
+            cutoff - 1,
+            cutoff,
+            cutoff + 1,
+        ]
+    }
+
+    fn run_retention(db: &Database, data: i64, oplog: i64) {
+        super::retain_cleanup_iteration(
+            db,
+            super::RetentionCutoffs { data, oplog },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    }
+
+    fn assert_retention_keys(db: &Database, cf: &str, mut expected: Vec<Vec<u8>>) {
+        expected.sort_unstable();
+        let actual: Vec<_> = db
+            .entries_for_test(cf)
+            .unwrap()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        assert_eq!(actual, expected, "retained keys in {cf}");
+    }
+
+    #[test]
+    fn retention_deletes_pre_epoch_and_early_epoch_standard_records() {
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "s1");
+        let cutoff = PRESSURE_CUTOFFS.data;
+        // All standard layouts, including netflow and endpoint families,
+        // share the same timestamp position. Packet suffixes are tested below.
+        let cfs: Vec<_> = RAW_DATA_COLUMN_FAMILY_NAMES
+            .into_iter()
+            .filter(|cf| {
+                !NON_STANDARD_CFS.contains(cf)
+                    && ![super::PERIODIC_TIME_SERIES_CF, "oplog", "packet"].contains(cf)
+            })
+            .collect();
+        for cf in &cfs {
+            for timestamp in retention_timestamps() {
+                db.put_cf_for_test(cf, &conn_key("s1", timestamp), b"record")
+                    .unwrap();
+            }
+            for timestamp in [-1, cutoff - 1] {
+                db.put_cf_for_test(cf, &conn_key("s10", timestamp), b"unregistered")
+                    .unwrap();
+            }
+        }
+        run_retention(&db, cutoff, cutoff);
+        for cf in cfs {
+            assert_retention_keys(
+                &db,
+                cf,
+                vec![
+                    conn_key("s1", cutoff),
+                    conn_key("s1", cutoff + 1),
+                    conn_key("s10", -1),
+                    conn_key("s10", cutoff - 1),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn retention_with_negative_cutoff_keeps_non_expired_records() {
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "s1");
+        let cutoff = -10_000_000_000;
+        for timestamp in [
+            i64::MIN,
+            -11_000_000_000,
+            cutoff,
+            -1,
+            0,
+            100_000_000_000,
+            7_200_000_000_000,
+        ] {
+            db.put_cf_for_test("conn", &conn_key("s1", timestamp), b"record")
+                .unwrap();
+        }
+        run_retention(&db, cutoff, cutoff);
+        assert_retention_keys(
+            &db,
+            "conn",
+            [cutoff, -1, 0, 100_000_000_000, 7_200_000_000_000]
+                .map(|timestamp| conn_key("s1", timestamp))
+                .to_vec(),
+        );
+    }
+
+    #[test]
+    fn retention_with_zero_cutoff_deletes_only_negative_timestamps() {
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "s1");
+        for timestamp in [i64::MIN, -1, 0, 1] {
+            db.put_cf_for_test("conn", &conn_key("s1", timestamp), b"record")
+                .unwrap();
+        }
+        run_retention(&db, 0, 0);
+        assert_retention_keys(&db, "conn", vec![conn_key("s1", 0), conn_key("s1", 1)]);
+    }
+
+    fn grouped_retention_key(sensor: &str, group: &[u8], timestamp: i64) -> Vec<u8> {
+        StorageKey::builder()
+            .start_key(sensor)
+            .mid_key(Some(group.to_vec()))
+            .end_key(timestamp)
+            .build()
+            .key()
+    }
+
+    fn check_group_retention(cfs: &[&str], groups: &[&[u8]], malformed: &[&[u8]]) {
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "s1");
+        let cutoff = PRESSURE_CUTOFFS.data;
+        let mut expected = Vec::new();
+        for &key in malformed {
+            expected.push(key.to_vec());
+        }
+        for group in groups {
+            for timestamp in retention_timestamps() {
+                let key = grouped_retention_key("s1", group, timestamp);
+                for cf in cfs {
+                    db.put_cf_for_test(cf, &key, b"record").unwrap();
+                }
+                if timestamp >= cutoff {
+                    expected.push(key);
+                }
+            }
+        }
+        for timestamp in [-1, cutoff - 1] {
+            let key = grouped_retention_key("s10", groups.first().unwrap(), timestamp);
+            for cf in cfs {
+                db.put_cf_for_test(cf, &key, b"unregistered").unwrap();
+            }
+            expected.push(key);
+        }
+        for cf in cfs {
+            for key in malformed {
+                db.put_cf_for_test(cf, key, b"malformed").unwrap();
+            }
+        }
+        run_retention(&db, cutoff, cutoff);
+        for cf in cfs {
+            assert_retention_keys(&db, cf, expected.clone());
+        }
+    }
+
+    #[test]
+    fn retention_cleans_every_log_kind_and_skips_keys_without_a_group() {
+        check_group_retention(
+            &["log", "seculog"],
+            &[b"a", b"b"],
+            &[
+                b"s1\x00\x01\x02\x03\x04\x05",
+                // Long enough for a timestamp, but no group separator.
+                b"s1\x00\x06abcdefgh",
+            ],
+        );
+    }
+
+    #[test]
+    fn retention_cleans_every_statistics_core() {
+        check_group_retention(
+            &["statistics"],
+            &[&0_u32.to_be_bytes(), &1_u32.to_be_bytes()],
+            &[],
+        );
+    }
+
+    fn packet_retention_key(sensor: &str, event_timestamp: i64, packet_timestamp: i64) -> Vec<u8> {
+        let mut key = conn_key(sensor, event_timestamp);
+        key.push(0x00);
+        key.extend_from_slice(&packet_timestamp.to_be_bytes());
+        key
+    }
+
+    #[test]
+    fn retention_expires_packets_by_event_timestamp() {
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "s1");
+        let cutoff = PRESSURE_CUTOFFS.data;
+        let mut expected = Vec::new();
+        for (sensor, timestamps) in [
+            ("s1", retention_timestamps().to_vec()),
+            ("s10", vec![-1, cutoff - 1]),
+        ] {
+            for timestamp in timestamps {
+                let key = packet_retention_key(sensor, timestamp, cutoff + 1);
+                db.put_cf_for_test("packet", &key, b"packet").unwrap();
+                if sensor == "s10" || timestamp >= cutoff {
+                    expected.push(key);
+                }
+            }
+        }
+        run_retention(&db, cutoff, cutoff);
+        assert_retention_keys(&db, "packet", expected);
+    }
+
+    #[test]
+    fn retention_deletes_pre_epoch_windows_of_every_series() {
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "s1");
+        let cutoff = PRESSURE_CUTOFFS.data;
+        let mut expected = Vec::new();
+        for id in ["7", "7/10.0.0.1"] {
+            for timestamp in retention_timestamps() {
+                let key = insert_series(&db, id, timestamp);
+                if timestamp >= cutoff {
+                    expected.push(key);
+                }
+            }
+        }
+        run_retention(&db, cutoff, cutoff);
+        assert_retention_keys(&db, super::PERIODIC_TIME_SERIES_CF, expected);
+    }
+
+    fn oplog_retention_key(timestamp: i64, sequence: u64) -> Vec<u8> {
+        StorageKey::timestamp_builder()
+            .start_key(timestamp)
+            .mid_key(sequence)
+            .build()
+            .key()
+    }
+
+    #[test]
+    fn retention_expires_oplog_by_its_own_cutoff_for_every_sequence() {
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "s1");
+        let cutoff = PRESSURE_CUTOFFS.data;
+        let mut expected = Vec::new();
+        for timestamp in retention_timestamps() {
+            for sequence in [1, u64::MAX] {
+                let key = oplog_retention_key(timestamp, sequence);
+                db.put_cf_for_test("oplog", &key, b"oplog").unwrap();
+                if timestamp >= cutoff {
+                    expected.push(key);
+                }
+            }
+        }
+        run_retention(&db, i64::MIN, cutoff);
+        assert_retention_keys(&db, "oplog", expected);
+    }
+
+    #[test]
+    fn retention_does_not_apply_sensor_ranges_to_oplog() {
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "a");
+        let key = oplog_retention_key(0x6100_8000_0000_0000, 1);
+        assert!(key.starts_with(b"a\x00\x80"));
+        db.put_cf_for_test("oplog", &key, b"future").unwrap();
+        run_retention(&db, PRESSURE_CUTOFFS.data, PRESSURE_CUTOFFS.data);
+        assert_retention_keys(&db, "oplog", vec![key]);
+    }
+
+    #[test]
+    fn retention_ranges_cover_exactly_the_signed_timestamp_interval() {
+        let prefix = b"s1\x00";
+        let key = |timestamp: i64| [prefix.as_slice(), &timestamp.to_be_bytes()].concat();
+        assert_eq!(super::expired_timestamp_ranges(prefix, i64::MIN), vec![]);
+        assert_eq!(
+            super::expired_timestamp_ranges(prefix, -1),
+            vec![(key(i64::MIN), key(-1))]
+        );
+        assert_eq!(
+            super::expired_timestamp_ranges(prefix, 0),
+            vec![(key(i64::MIN), b"s1\x01".to_vec())]
+        );
+        for cutoff in [1, i64::MAX] {
+            assert_eq!(
+                super::expired_timestamp_ranges(prefix, cutoff),
+                vec![(key(0), key(cutoff)), (key(i64::MIN), b"s1\x01".to_vec())]
+            );
+        }
+        assert_eq!(
+            super::expired_timestamp_ranges(&[], 1),
+            vec![
+                (0_i64.to_be_bytes().to_vec(), 1_i64.to_be_bytes().to_vec()),
+                (i64::MIN.to_be_bytes().to_vec(), vec![0xFF; 17]),
+            ]
+        );
+    }
+
+    #[test]
+    fn retention_handles_non_positive_cutoffs_in_every_layout() {
+        for cutoff in [i64::MIN, -10_000_000_000, 0] {
+            let (_dir, db) = setup_db();
+            register_sensor(&db, "s1");
+            let timestamps = [i64::MIN, -11_000_000_000, -10_000_000_000, -1, 0, 1];
+            let mut cases = Vec::new();
+            for timestamp in timestamps {
+                for (cf, key) in [
+                    ("conn", conn_key("s1", timestamp)),
+                    ("netflow5", conn_key("s1", timestamp)),
+                    ("netflow9", conn_key("s1", timestamp)),
+                    ("log", grouped_retention_key("s1", b"a", timestamp)),
+                    ("seculog", grouped_retention_key("s1", b"a", timestamp)),
+                    (
+                        "statistics",
+                        grouped_retention_key("s1", &0_u32.to_be_bytes(), timestamp),
+                    ),
+                    ("packet", packet_retention_key("s1", timestamp, 1)),
+                    (super::PERIODIC_TIME_SERIES_CF, conn_key("7", timestamp)),
+                    ("oplog", oplog_retention_key(timestamp, u64::MAX)),
+                ] {
+                    db.put_cf_for_test(cf, &key, b"record").unwrap();
+                    cases.push((cf, key, timestamp));
+                }
+            }
+            run_retention(&db, cutoff, cutoff);
+            for (cf, key, timestamp) in cases {
+                assert_eq!(
+                    db.get_cf_for_test(cf, &key).unwrap().is_some(),
+                    timestamp >= cutoff,
+                    "{cf}: timestamp {timestamp} at cutoff {cutoff}"
+                );
+            }
+        }
+    }
 
     /// Writes a periodic time series window under the key ingest writes, and
     /// returns that key.
@@ -5029,7 +5385,6 @@ mod tests {
                 data: cutoff,
                 oplog: 0,
             },
-            RETENTION_FROM_TIMESTAMP,
             &AtomicBool::new(false),
         )
         .unwrap();
@@ -5071,7 +5426,6 @@ mod tests {
                 data: cutoff,
                 oplog: 0,
             },
-            RETENTION_FROM_TIMESTAMP,
             &AtomicBool::new(false),
         )
         .unwrap();
@@ -5118,7 +5472,6 @@ mod tests {
                     data: cutoff,
                     oplog: 0,
                 },
-                RETENTION_FROM_TIMESTAMP,
                 warned,
             )
             .unwrap();
@@ -5158,12 +5511,7 @@ mod tests {
                 let db = db.clone();
                 let warned_malformed_series = Arc::clone(&warned_malformed_series);
                 tokio::task::spawn_blocking(move || {
-                    super::retain_cleanup_iteration(
-                        &db,
-                        cutoffs,
-                        RETENTION_FROM_TIMESTAMP,
-                        &warned_malformed_series,
-                    )
+                    super::retain_cleanup_iteration(&db, cutoffs, &warned_malformed_series)
                 })
             },
         )
@@ -5221,13 +5569,7 @@ mod tests {
         insert_conn(&store, sensor, expired_at, b"old");
         insert_conn(&store, "orphan_sensor", expired_at, b"orphan");
 
-        super::retain_cleanup_iteration(
-            &db,
-            PRESSURE_CUTOFFS,
-            RETENTION_FROM_TIMESTAMP,
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        super::retain_cleanup_iteration(&db, PRESSURE_CUTOFFS, &AtomicBool::new(false)).unwrap();
 
         assert!(conn_key_is_gone(&db, &registered));
         assert_conn_key_exists(&db, &orphan);
@@ -5566,7 +5908,6 @@ mod tests {
                 data: 100,
                 oplog: 100,
             },
-            0_i64.to_be_bytes(),
             &AtomicBool::new(false),
         )
         .unwrap();
