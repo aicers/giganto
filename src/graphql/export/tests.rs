@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(feature = "cluster")]
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 
@@ -7,6 +8,7 @@ use giganto_client::ingest::{
     log::OpLog,
     network::{Conn, Dhcp, Http, Kerberos},
 };
+#[cfg(feature = "cluster")]
 use mockito::Server;
 use tempfile::tempdir;
 
@@ -447,6 +449,7 @@ async fn export_rejects_agent_filter_for_non_sysmon() {
     assert_export_error(query, "Invalid kind/agent_name/agent_id input").await;
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn export_conn_giganto_cluster_with_address_filter() {
     let query = r#"
@@ -491,6 +494,7 @@ async fn export_conn_giganto_cluster_with_address_filter() {
     mock.assert_async().await;
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn export_sysmon_giganto_cluster_with_agent_filter() {
     let query = r#"
@@ -533,6 +537,7 @@ async fn export_sysmon_giganto_cluster_with_agent_filter() {
     mock.assert_async().await;
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn export_log_giganto_cluster_with_kind_filter() {
     let query = r#"

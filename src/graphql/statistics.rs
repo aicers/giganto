@@ -510,7 +510,9 @@ fn calculate_ps(period: u16, len: u128) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, net::SocketAddr};
+    use std::collections::HashSet;
+    #[cfg(feature = "cluster")]
+    use std::net::SocketAddr;
 
     use giganto_client::{RawEventKind, ingest::statistics::Statistics};
 
@@ -1342,6 +1344,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "cluster")]
     async fn test_statistics_giganto_cluster() {
         // given
         let query = r#"
@@ -1417,6 +1420,7 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
+    #[cfg(feature = "cluster")]
     async fn test_statistics_giganto_cluster_combined() {
         // given
         let query = r#"

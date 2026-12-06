@@ -1,8 +1,10 @@
 //! Tests of the endpoint header on Sysmon records and of the Sysmon kinds
 //! endpoints added.
 
+#[cfg(feature = "cluster")]
 use std::net::SocketAddr;
 
+#[cfg(feature = "cluster")]
 use async_graphql::{Request, Variables};
 use giganto_client::ingest::endpoint::EndpointHeader;
 use serde::Serialize;
@@ -28,6 +30,7 @@ use crate::{
 };
 
 const SENSOR: &str = "src 1";
+#[cfg(feature = "cluster")]
 const PEER_SENSOR: &str = "src 2";
 /// 2023-11-14T22:15:00Z.
 const BASE: i64 = 1_700_000_100_000_000_000;
@@ -39,6 +42,7 @@ struct Kind {
     type_name: &'static str,
     /// The file under `src/graphql/client/schema/` holding the query a node
     /// sends a peer.
+    #[cfg(feature = "cluster")]
     cluster_query: &'static str,
     store: fn(&Database, i64, Option<EndpointHeader>),
     /// Stores a record in the shape it had before the header was added.
@@ -91,6 +95,7 @@ macro_rules! kind {
         Kind {
             query: $query,
             type_name: $type_name,
+            #[cfg(feature = "cluster")]
             cluster_query: $cluster,
             store: |db, timestamp, endpoint| {
                 put(&db.$store().unwrap(), timestamp, &($make)(endpoint));
@@ -658,6 +663,7 @@ async fn old_shape_sysmon_records_are_never_presented() {
 
 /// Executes the query a node sends a peer, from its file under
 /// `src/graphql/client/schema/`, against `schema` for `sensor`.
+#[cfg(feature = "cluster")]
 async fn execute_cluster_query(schema: &TestSchema, file: &str, sensor: &str) -> Value {
     let path = format!("src/graphql/client/schema/{file}.graphql");
     let query = std::fs::read_to_string(&path).unwrap();
@@ -673,6 +679,7 @@ async fn execute_cluster_query(schema: &TestSchema, file: &str, sensor: &str) ->
 /// Asserts that a node relaying `file`'s query to a peer returns what the
 /// peer returned for its locally stored records, and returns the relayed
 /// nodes.
+#[cfg(feature = "cluster")]
 pub(crate) async fn assert_relayed_from_peer(local: &TestSchema, file: &str) -> Vec<Value> {
     let peer_data = execute_cluster_query(local, file, SENSOR).await;
     let query_name = peer_data
@@ -707,6 +714,7 @@ pub(crate) async fn assert_relayed_from_peer(local: &TestSchema, file: &str) -> 
     relayed
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn results_relayed_from_a_peer_carry_headers_and_new_fields() {
     for kind in kinds() {
@@ -972,6 +980,7 @@ async fn sysmon_error_fields_filters_and_paging() {
         .await;
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn sysmon_state_searches_relay_filters_and_times_from_peer() {
     for kind in kinds().into_iter().filter(|kind| {

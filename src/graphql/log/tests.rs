@@ -1,3 +1,4 @@
+#[cfg(feature = "cluster")]
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 
@@ -613,6 +614,7 @@ async fn log_requires_kind() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn log_empty_giganto_cluster() {
     // given
@@ -697,6 +699,7 @@ async fn log_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn log_with_data_giganto_cluster() {
     // given

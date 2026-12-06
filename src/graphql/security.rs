@@ -184,6 +184,7 @@ impl_from_giganto_secu_log_filter_for_graphql_client!(secu_log_raw_events);
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "cluster")]
     use std::net::SocketAddr;
 
     use giganto_client::ingest::log::SecuLog;
@@ -302,6 +303,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "cluster")]
     async fn test_secu_log_event_giganto_cluster() {
         let query = r#"
         {

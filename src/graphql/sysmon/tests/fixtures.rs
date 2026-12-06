@@ -1,8 +1,6 @@
-use std::{
-    mem,
-    net::{IpAddr, SocketAddr},
-    str::FromStr,
-};
+#[cfg(feature = "cluster")]
+use std::net::SocketAddr;
+use std::{mem, net::IpAddr, str::FromStr};
 
 use giganto_client::ingest::sysmon::{
     DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -29,6 +27,7 @@ where
     assert_eq!(res.data.to_string(), expected);
 }
 
+#[cfg(feature = "cluster")]
 pub(super) async fn run_cluster_event_query(query: &str, expected: &str, peer_response: &str) {
     let mut peer_server = mockito::Server::new_async().await;
     let mock = peer_server

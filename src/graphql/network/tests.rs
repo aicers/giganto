@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::mem;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
+#[cfg(feature = "cluster")]
+use std::net::SocketAddr;
 
 use giganto_client::ingest::network::{
     Arp, Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp, Kerberos,
     Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
 };
-use mockito;
 
 use crate::graphql::{
     IpRange, NetworkFilter, PortRange, RawEventFilter, SearchFilter, StringNumberUsize,
@@ -173,6 +174,7 @@ async fn conn_empty() {
     assert_eq!(res.data.to_string(), "{connRawEvents: {edges: []}}");
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn conn_empty_giganto_cluster() {
     // given
@@ -347,6 +349,7 @@ fn create_conn_body(
     }
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn conn_with_data_giganto_cluster() {
     // given
@@ -625,6 +628,7 @@ async fn network_raw_events_timestamp_format_stability() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+#[cfg(feature = "cluster")]
 async fn network_raw_events_with_data_giganto_cluster() {
     let query = r#"
     {
@@ -1011,6 +1015,7 @@ async fn dns_empty() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn dns_empty_giganto_cluster() {
     // given
@@ -1258,6 +1263,7 @@ fn insert_malformed_dns_raw_event(
     store.append(&key, &ser_malformed_dns_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn dns_with_data_giganto_cluster() {
     // given
@@ -1385,6 +1391,7 @@ async fn malformed_dns_empty() {
     assert_eq!(res.data.to_string(), "{malformedDnsRawEvents: {edges: []}}");
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn malformed_dns_empty_giganto_cluster() {
     // given
@@ -1531,6 +1538,7 @@ async fn malformed_dns_with_data() {
     .await;
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn malformed_dns_with_data_giganto_cluster() {
     // given
@@ -1655,6 +1663,7 @@ async fn http_empty() {
     assert_eq!(res.data.to_string(), "{httpRawEvents: {edges: []}}");
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn http_empty_giganto_cluster() {
     // given
@@ -1991,6 +2000,7 @@ async fn network_raw_events_http_request_header_fields() {
 
 /// Returns the peer's JSON `node` of a `networkRawEvents` edge for an
 /// `HttpRawEvent`, with the given request header fields.
+#[cfg(feature = "cluster")]
 fn peer_http_node(time: &str, request_headers: &str) -> String {
     format!(
         r#"{{
@@ -2032,6 +2042,7 @@ fn peer_http_node(time: &str, request_headers: &str) -> String {
     )
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn network_raw_events_http_request_header_fields_giganto_cluster() {
     let nodes = [
@@ -2095,6 +2106,7 @@ async fn network_raw_events_http_request_header_fields_giganto_cluster() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+#[cfg(feature = "cluster")]
 async fn http_with_data_giganto_cluster() {
     // given
     let query = r#"
@@ -2262,6 +2274,7 @@ async fn rdp_empty() {
     assert_eq!(res.data.to_string(), "{rdpRawEvents: {edges: []}}");
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn rdp_empty_giganto_cluster() {
     // given
@@ -2419,6 +2432,7 @@ fn insert_rdp_raw_event(store: &RawEventStore<Rdp>, sensor: &str, timestamp: i64
     store.append(&key, &ser_rdp_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn rdp_with_data_giganto_cluster() {
     // given
@@ -2608,6 +2622,7 @@ fn insert_smtp_raw_event(store: &RawEventStore<Smtp>, sensor: &str, timestamp: i
     store.append(&key, &ser_smtp_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn smtp_with_data_giganto_cluster() {
     // given
@@ -2792,6 +2807,7 @@ fn insert_ntlm_raw_event(store: &RawEventStore<Ntlm>, sensor: &str, timestamp: i
     store.append(&key, &ser_ntlm_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn ntlm_with_data_giganto_cluster() {
     // given
@@ -3109,6 +3125,7 @@ fn old_shape_kerberos_bytes(body: &Kerberos) -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn kerberos_with_data_giganto_cluster() {
     // given
@@ -3335,6 +3352,7 @@ fn insert_ssh_raw_event(store: &RawEventStore<Ssh>, sensor: &str, timestamp: i64
     store.append(&key, &ser_ssh_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn ssh_with_data_giganto_cluster() {
     // given
@@ -3531,6 +3549,7 @@ fn insert_dce_rpc_raw_event(store: &RawEventStore<DceRpc>, sensor: &str, timesta
     store.append(&key, &ser_dce_rpc_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn dce_rpc_with_data_giganto_cluster() {
     // given
@@ -3731,6 +3750,7 @@ fn insert_ftp_raw_event(store: &RawEventStore<Ftp>, sensor: &str, timestamp: i64
     store.append(&key, &ser_ftp_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn ftp_with_data_giganto_cluster() {
     // given
@@ -3931,6 +3951,7 @@ fn insert_mqtt_raw_event(store: &RawEventStore<Mqtt>, sensor: &str, timestamp: i
     store.append(&key, &ser_mqtt_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn mqtt_with_data_giganto_cluster() {
     // given
@@ -4124,6 +4145,7 @@ fn insert_ldap_raw_event(store: &RawEventStore<Ldap>, sensor: &str, timestamp: i
     store.append(&key, &ser_ldap_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn ldap_with_data_giganto_cluster() {
     // given
@@ -4364,6 +4386,7 @@ fn insert_tls_raw_event(store: &RawEventStore<Tls>, sensor: &str, timestamp: i64
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+#[cfg(feature = "cluster")]
 async fn tls_with_data_giganto_cluster() {
     // given
     let query = r#"
@@ -4590,6 +4613,7 @@ fn insert_smb_raw_event(store: &RawEventStore<Smb>, sensor: &str, timestamp: i64
     store.append(&key, &ser_smb_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn smb_with_data_giganto_cluster() {
     // given
@@ -4779,6 +4803,7 @@ fn insert_nfs_raw_event(store: &RawEventStore<Nfs>, sensor: &str, timestamp: i64
     store.append(&key, &ser_nfs_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn nfs_with_data_giganto_cluster() {
     // given
@@ -4977,6 +5002,7 @@ fn insert_bootp_raw_event(store: &RawEventStore<Bootp>, sensor: &str, timestamp:
     store.append(&key, &ser_bootp_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn bootp_with_data_giganto_cluster() {
     // given
@@ -5316,6 +5342,7 @@ fn old_shape_dhcp_bytes(body: &Dhcp) -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn dhcp_with_data_giganto_cluster() {
     // given
@@ -5561,6 +5588,7 @@ fn insert_radius_raw_event(store: &RawEventStore<Radius>, sensor: &str, timestam
     store.append(&key, &ser_radius_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn radius_with_data_giganto_cluster() {
     // given
@@ -5744,6 +5772,7 @@ async fn icmp_with_data() {
     .await;
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn icmp_with_data_giganto_cluster() {
     // given
@@ -6528,6 +6557,7 @@ fn string_number_usize_from_usize() {
     assert_eq!(value, StringNumberUsize(42));
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_http_with_data_giganto_cluster() {
     let query = r#"
@@ -6611,6 +6641,7 @@ async fn search_conn_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_conn_with_data_giganto_cluster() {
     let query = r#"
@@ -6694,6 +6725,7 @@ async fn search_dns_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_dns_with_data_giganto_cluster() {
     let query = r#"
@@ -6777,6 +6809,7 @@ async fn search_malformed_dns_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_malformed_dns_with_data_giganto_cluster() {
     let query = r#"
@@ -6860,6 +6893,7 @@ async fn search_rdp_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_rdp_with_data_giganto_cluster() {
     let query = r#"
@@ -6943,6 +6977,7 @@ async fn search_smtp_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_smtp_with_data_giganto_cluster() {
     let query = r#"
@@ -7026,6 +7061,7 @@ async fn search_ntlm_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_ntlm_with_data_giganto_cluster() {
     let query = r#"
@@ -7141,6 +7177,7 @@ async fn search_kerberos_skips_old_shape_record() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_kerberos_with_data_giganto_cluster() {
     let query = r#"
@@ -7223,6 +7260,7 @@ async fn search_ssh_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_ssh_with_data_giganto_cluster() {
     let query = r#"
@@ -7305,6 +7343,7 @@ async fn search_dce_rpc_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_dce_rpc_with_data_giganto_cluster() {
     let query = r#"
@@ -7387,6 +7426,7 @@ async fn search_ftp_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_ftp_with_data_giganto_cluster() {
     let query = r#"
@@ -7469,6 +7509,7 @@ async fn search_mqtt_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_mqtt_with_data_giganto_cluster() {
     let query = r#"
@@ -7551,6 +7592,7 @@ async fn search_ldap_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_ldap_with_data_giganto_cluster() {
     let query = r#"
@@ -7633,6 +7675,7 @@ async fn search_tls_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_tls_with_data_giganto_cluster() {
     let query = r#"
@@ -7715,6 +7758,7 @@ async fn search_smb_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_smb_with_data_giganto_cluster() {
     let query = r#"
@@ -7797,6 +7841,7 @@ async fn search_nfs_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_nfs_with_data_giganto_cluster() {
     let query = r#"
@@ -7879,6 +7924,7 @@ async fn search_bootp_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_bootp_with_data_giganto_cluster() {
     let query = r#"
@@ -7988,6 +8034,7 @@ async fn search_dhcp_skips_old_shape_record() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_dhcp_with_data_giganto_cluster() {
     let query = r#"
@@ -8070,6 +8117,7 @@ async fn search_radius_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_radius_with_data_giganto_cluster() {
     let query = r#"
@@ -8147,6 +8195,7 @@ async fn search_icmp_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_icmp_with_data_giganto_cluster() {
     let query = r#"
@@ -8420,6 +8469,7 @@ async fn network_raw_events_identification_fields() {
 
 /// Returns the peer's JSON `node` of a `networkRawEvents` edge for a
 /// `KerberosRawEvent`, with the given identification fields.
+#[cfg(feature = "cluster")]
 fn peer_kerberos_node(time: &str, identification: &str) -> String {
     format!(
         r#"{{
@@ -8452,6 +8502,7 @@ fn peer_kerberos_node(time: &str, identification: &str) -> String {
 
 /// Returns the peer's JSON `node` of a `networkRawEvents` edge for a
 /// `DhcpRawEvent`, with the given identification fields.
+#[cfg(feature = "cluster")]
 fn peer_dhcp_node(time: &str, identification: &str) -> String {
     format!(
         r#"{{
@@ -8492,6 +8543,7 @@ fn peer_dhcp_node(time: &str, identification: &str) -> String {
     )
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn network_raw_events_identification_fields_giganto_cluster() {
     let nodes = [

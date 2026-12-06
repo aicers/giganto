@@ -324,10 +324,9 @@ impl_from_giganto_netflow_filter_for_graphql_client!(netflow5_raw_events, netflo
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        net::{IpAddr, SocketAddr},
-        str::FromStr,
-    };
+    #[cfg(feature = "cluster")]
+    use std::net::SocketAddr;
+    use std::{net::IpAddr, str::FromStr};
 
     use giganto_client::ingest::netflow::{Netflow5, Netflow9};
 
@@ -493,6 +492,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "cluster")]
     async fn netflow5_empty_giganto_cluster() {
         let query = r#"
         {
@@ -537,6 +537,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "cluster")]
     async fn netflow5_with_data_giganto_cluster() {
         let query = r#"
         {
@@ -616,6 +617,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "cluster")]
     async fn netflow9_empty_giganto_cluster() {
         let query = r#"
         {
@@ -660,6 +662,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "cluster")]
     async fn netflow9_with_data_giganto_cluster() {
         let query = r#"
         {
@@ -723,6 +726,7 @@ mod tests {
         .await;
     }
 
+    #[cfg(feature = "cluster")]
     async fn assert_giganto_cluster_query(
         query: &str,
         peer_response_mock_data: &str,

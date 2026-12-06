@@ -1,12 +1,13 @@
-use std::{
-    collections::{HashMap, HashSet},
-    net::SocketAddr,
-};
+use std::collections::{HashMap, HashSet};
+#[cfg(feature = "cluster")]
+use std::net::SocketAddr;
 
 use crate::graphql::tests::TestSchema;
 
 pub(crate) mod endpoint;
 mod fixtures;
+#[cfg(feature = "cluster")]
+use fixtures::run_cluster_event_query;
 use fixtures::{
     insert_dns_event, insert_file_create_event, insert_file_create_stream_hash_event,
     insert_file_create_time_event, insert_file_delete_detected_event, insert_file_delete_event,
@@ -15,15 +16,15 @@ use fixtures::{
     insert_process_tampering_event, insert_process_terminated_event,
     insert_registry_key_rename_event, insert_registry_value_set_event, make_after_last_query,
     make_before_first_query, make_out_of_range_after_query, make_out_of_range_before_query,
-    make_same_cursor_query, run_cluster_event_query, run_local_error_query, run_local_event_query,
-    setup_dns_query, setup_file_create, setup_file_create_stream_hash, setup_file_create_time,
-    setup_file_delete, setup_file_delete_detected, setup_image_load, setup_network_connect,
-    setup_pipe_event, setup_process_create, setup_process_tamper, setup_process_terminate,
-    setup_registry_key_rename, setup_registry_value_set, setup_search_dns_query,
-    setup_search_file_create, setup_search_file_create_stream_hash, setup_search_file_create_time,
-    setup_search_file_delete, setup_search_file_delete_detected, setup_search_image_load,
-    setup_search_network_connect, setup_search_pipe_event, setup_search_process_create,
-    setup_search_process_tamper, setup_search_process_terminate, setup_search_registry_key_rename,
+    make_same_cursor_query, run_local_error_query, run_local_event_query, setup_dns_query,
+    setup_file_create, setup_file_create_stream_hash, setup_file_create_time, setup_file_delete,
+    setup_file_delete_detected, setup_image_load, setup_network_connect, setup_pipe_event,
+    setup_process_create, setup_process_tamper, setup_process_terminate, setup_registry_key_rename,
+    setup_registry_value_set, setup_search_dns_query, setup_search_file_create,
+    setup_search_file_create_stream_hash, setup_search_file_create_time, setup_search_file_delete,
+    setup_search_file_delete_detected, setup_search_image_load, setup_search_network_connect,
+    setup_search_pipe_event, setup_search_process_create, setup_search_process_tamper,
+    setup_search_process_terminate, setup_search_registry_key_rename,
     setup_search_registry_value_set,
 };
 
@@ -269,6 +270,7 @@ async fn sysmon_events_last_selects_latest() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+#[cfg(feature = "cluster")]
 async fn sysmon_events_with_data_giganto_cluster() {
     let query = r#"
     {
@@ -799,6 +801,7 @@ async fn sysmon_events_local_cases() {
     }
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn sysmon_events_cluster_cases() {
     for case in CLUSTER_EVENT_CASES {
@@ -838,6 +841,7 @@ async fn sysmon_search_local_empty_cases() {
     }
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn sysmon_search_cluster_cases() {
     for case in SEARCH_CLUSTER_CASES {
@@ -851,6 +855,7 @@ struct EventCase {
     setup: fn(&TestSchema),
 }
 
+#[cfg(feature = "cluster")]
 struct ClusterEventCase {
     query: &'static str,
     expected: &'static str,
@@ -863,6 +868,7 @@ struct SearchCase {
     setup: fn(&TestSchema),
 }
 
+#[cfg(feature = "cluster")]
 struct SearchClusterCase {
     query: &'static str,
     expected: &'static str,
@@ -1194,6 +1200,7 @@ const EVENT_CASES: &[EventCase] = &[
     },
 ];
 
+#[cfg(feature = "cluster")]
 const CLUSTER_EVENT_CASES: &[ClusterEventCase] = &[
     ClusterEventCase {
         query: r#"
@@ -2334,6 +2341,7 @@ const SEARCH_EMPTY_CASES: &[SearchCase] = &[
     },
 ];
 
+#[cfg(feature = "cluster")]
 const SEARCH_CLUSTER_CASES: &[SearchClusterCase] = &[
     SearchClusterCase {
         query: r#"
