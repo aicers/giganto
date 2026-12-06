@@ -1,6 +1,8 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
+#[cfg(feature = "cluster")]
+use crate::graphql::sysmon::tests::endpoint::assert_relayed_from_peer;
 use crate::{
     datetime::DateTime,
     graphql::{
@@ -8,7 +10,6 @@ use crate::{
             HEADER_SELECTION, auditd, empty_auditd, empty_journald, empty_windows_event_log,
             full_header_graphql, journald, sparse_header_graphql, windows_event_log,
         },
-        sysmon::tests::endpoint::assert_relayed_from_peer,
         tests::TestSchema,
     },
     storage::RawEventStore,
@@ -214,6 +215,7 @@ async fn endpoint_log_filter_selects_sensor_and_time() {
     assert_eq!(other_sensor, Vec::<Value>::new());
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn endpoint_log_results_relayed_from_a_peer_carry_every_field() {
     let peer = TestSchema::new();

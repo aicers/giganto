@@ -249,8 +249,6 @@ struct DnsRawEvent {
     resp_l2_bytes: StringNumberU64,
     /// Query
     query: String,
-    /// Answer
-    answer: Vec<String>,
     /// Transaction ID
     trans_id: u16,
     /// Round-Trip Time
@@ -269,8 +267,114 @@ struct DnsRawEvent {
     rd_flag: bool,
     /// Recursion Available Flag
     ra_flag: bool,
-    /// Time to Live
-    ttl: Vec<i32>,
+    /// Authenticated Data flag indicating DNSSEC validation.
+    ad_flag: bool,
+    /// Checking Disabled flag requesting no DNSSEC validation.
+    cd_flag: bool,
+    /// Resource records in the DNS answer section.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    answers: Vec<DnsResourceRecord>,
+    /// Resource records in the DNS authority section.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    authorities: Vec<DnsResourceRecord>,
+    /// Resource records in the DNS additional section, excluding OPT.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    additionals: Vec<DnsResourceRecord>,
+    /// EDNS OPT pseudo-record, carried here and never in `additionals`.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    edns: Option<DnsEdns>,
+}
+
+/// A DNS resource record with its owner, metadata and value as text.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    dns_raw_events::DnsRawEventsDnsRawEventsEdgesNodeAnswers,
+    dns_raw_events::DnsRawEventsDnsRawEventsEdgesNodeAuthorities,
+    dns_raw_events::DnsRawEventsDnsRawEventsEdgesNodeAdditionals,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEventAnswers,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEventAuthorities,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEventAdditionals
+]))]
+struct DnsResourceRecord {
+    /// Owner name of the resource record.
+    name: String,
+    /// DNS resource record type number.
+    rtype: u16,
+    /// DNS resource record class number.
+    class: u16,
+    /// Time to live in seconds.
+    ttl: StringNumberU32,
+    /// Record value as text, using the DNS record data's Display form.
+    data: String,
+}
+
+impl From<giganto_client::ingest::network::DnsResourceRecord> for DnsResourceRecord {
+    fn from(record: giganto_client::ingest::network::DnsResourceRecord) -> Self {
+        Self {
+            name: record.name,
+            rtype: record.rtype,
+            class: record.class,
+            ttl: record.ttl.into(),
+            data: record.data.to_string(),
+        }
+    }
+}
+
+/// EDNS metadata from the DNS OPT pseudo-record.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    dns_raw_events::DnsRawEventsDnsRawEventsEdgesNodeEdns,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEventEdns
+]))]
+struct DnsEdns {
+    /// Advertised UDP payload size in bytes.
+    udp_payload_size: u16,
+    /// Extended DNS response code.
+    extended_rcode: u8,
+    /// EDNS version number.
+    version: u8,
+    /// DNSSEC OK flag from the OPT flags.
+    dnssec_ok: bool,
+    /// EDNS options in wire order.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    options: Vec<DnsEdnsOption>,
+}
+
+impl From<giganto_client::ingest::network::DnsEdns> for DnsEdns {
+    fn from(edns: giganto_client::ingest::network::DnsEdns) -> Self {
+        Self {
+            udp_payload_size: edns.udp_payload_size,
+            extended_rcode: edns.extended_rcode,
+            version: edns.version,
+            dnssec_ok: edns.dnssec_ok,
+            options: edns.options.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// An EDNS option's code and raw payload.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    dns_raw_events::DnsRawEventsDnsRawEventsEdgesNodeEdnsOptions,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEventEdnsOptions
+]))]
+struct DnsEdnsOption {
+    /// EDNS option code number.
+    code: u16,
+    /// Raw option payload as bytes.
+    data: Vec<u8>,
+}
+
+impl From<giganto_client::ingest::network::DnsEdnsOption> for DnsEdnsOption {
+    fn from(option: giganto_client::ingest::network::DnsEdnsOption) -> Self {
+        Self {
+            code: option.code,
+            data: option.data,
+        }
+    }
 }
 
 /// Represents an event for malformed DNS traffic.
@@ -1446,6 +1550,20 @@ struct DhcpRawEvent {
     /// carried the message: the server, or the last relay or router, rather
     /// than necessarily the client. `null` when absent.
     src_mac: Option<Vec<u8>>,
+    /// BOOTP message operation code.
+    op: u8,
+    /// BOOTP hardware address type.
+    htype: u8,
+    /// BOOTP relay hop count.
+    hops: u8,
+    /// BOOTP flags.
+    flags: u16,
+    /// Server host name.
+    sname: String,
+    /// Boot file name.
+    file: String,
+    /// TTL of the `IPv4` packet carrying the message, or null when unknown.
+    ip_ttl: Option<u8>,
 }
 
 /// An ARP frame.
@@ -1541,6 +1659,18 @@ struct RadiusRawEvent {
     nas_port_type: StringNumberU32,
     /// Message
     message: String,
+    /// Acct-Status-Type attribute (40).
+    acct_status_type: StringNumberU32,
+    /// Framed-IP-Address attribute (8).
+    framed_ip: String,
+    /// Calling-Station-Id attribute (31).
+    calling_station_id: Vec<u8>,
+    /// Called-Station-Id attribute (30).
+    called_station_id: Vec<u8>,
+    /// NAS-Port-Id attribute (87).
+    nas_port_id: Vec<u8>,
+    /// Acct-Session-Id attribute (44).
+    acct_session_id: Vec<u8>,
 }
 
 /// Represents an event extracted from the ICMP protocol.
@@ -1933,6 +2063,13 @@ impl FromKeyValue<Dhcp> for DhcpRawEvent {
             xid: StringNumberU32(val.xid),
             chaddr: val.chaddr,
             src_mac: val.src_mac.map(|mac| mac.to_vec()),
+            op: val.op,
+            htype: val.htype,
+            hops: val.hops,
+            flags: val.flags,
+            sname: val.sname,
+            file: val.file,
+            ip_ttl: val.ip_ttl,
         })
     }
 }
@@ -1991,6 +2128,12 @@ impl FromKeyValue<Radius> for RadiusRawEvent {
             nas_id: val.nas_id.clone(),
             nas_port_type: StringNumberU32(val.nas_port_type),
             message: val.message.clone(),
+            acct_status_type: val.acct_status_type.into(),
+            framed_ip: val.framed_ip.to_string(),
+            calling_station_id: val.calling_station_id,
+            called_station_id: val.called_station_id,
+            nas_port_id: val.nas_port_id,
+            acct_session_id: val.acct_session_id,
         })
     }
 }
@@ -2020,22 +2163,40 @@ impl FromKeyValue<Icmp> for IcmpRawEvent {
 
 from_key_value!(RdpRawEvent, Rdp, cookie;);
 
-from_key_value!(
-    DnsRawEvent,
-    Dns,
-    query,
-    answer,
-    trans_id,
-    qclass,
-    qtype,
-    rcode,
-    aa_flag,
-    tc_flag,
-    rd_flag,
-    ra_flag,
-    ttl;
-    rtt
-);
+impl FromKeyValue<Dns> for DnsRawEvent {
+    fn from_key_value(key: &[u8], val: Dns) -> Result<Self> {
+        Ok(Self {
+            time: get_time_from_key(key)?,
+            orig_addr: val.orig_addr.to_string(),
+            resp_addr: val.resp_addr.to_string(),
+            orig_port: val.orig_port,
+            resp_port: val.resp_port,
+            proto: val.proto,
+            start_time: DateTime::from_timestamp_nanos(val.start_time),
+            duration: val.duration.into(),
+            orig_pkts: val.orig_pkts.into(),
+            resp_pkts: val.resp_pkts.into(),
+            orig_l2_bytes: val.orig_l2_bytes.into(),
+            resp_l2_bytes: val.resp_l2_bytes.into(),
+            query: val.query,
+            trans_id: val.trans_id,
+            rtt: val.rtt.into(),
+            qclass: val.qclass,
+            qtype: val.qtype,
+            rcode: val.rcode,
+            aa_flag: val.aa_flag,
+            tc_flag: val.tc_flag,
+            rd_flag: val.rd_flag,
+            ra_flag: val.ra_flag,
+            ad_flag: val.ad_flag,
+            cd_flag: val.cd_flag,
+            answers: val.answers.into_iter().map(Into::into).collect(),
+            authorities: val.authorities.into_iter().map(Into::into).collect(),
+            additionals: val.additionals.into_iter().map(Into::into).collect(),
+            edns: val.edns.map(Into::into),
+        })
+    }
+}
 
 from_key_value!(
     SmtpRawEvent,

@@ -14,6 +14,41 @@ client certificate.
 
 The GraphQL Playground is available at `https://<HOST>:<PORT>/graphql/playground`.
 
+## DNS, DHCP and RADIUS records
+
+Use `dnsRawEvents`, `dhcpRawEvents` or `radiusRawEvents` with `NetworkFilter`.
+Their fields are also available through `networkRawEvents` and cluster peers.
+
+`DnsRawEvent` exposes `adFlag`, `cdFlag`, and three resource record lists:
+`answers`, `authorities` and `additionals`, corresponding to the DNS message
+sections. Each `DnsResourceRecord` has `name`, numeric `rtype` and `class`,
+`ttl` as a decimal string, and `data` as the client's record value text.
+The former top-level `answer` and `ttl` fields are removed.
+
+`edns` is `null` when absent. Otherwise, `DnsEdns` contains numeric
+`udpPayloadSize`, `extendedRcode` and `version`, Boolean `dnssecOk`, and
+`options`. Each `DnsEdnsOption` contains numeric `code` and `data` as an
+array of byte values. The OPT pseudo-record appears only in `edns`, never
+in `additionals`. Empty sections and option lists are `[]`.
+
+`DhcpRawEvent` adds numeric `op`, `htype`, `hops` and `flags`, server name
+`sname`, boot file name `file`, and numeric `ipTtl` (`null` when unknown).
+`RadiusRawEvent` adds `acctStatusType` (attribute 40, a decimal string),
+`framedIp` (attribute 8, an address string), and byte arrays
+`callingStationId` (31), `calledStationId` (30), `nasPortId` (87) and
+`acctSessionId` (44).
+
+Exports use protocol `dns`, `dhcp` or `radius`. JSON uses snake_case for
+the new fields, numbers for TTL and accounting status, numeric byte arrays,
+and explicit `null` for absent EDNS or IP TTL. DNS record `data` retains
+the client's externally tagged JSON, such as `{"Address":"192.0.2.1"}`
+or `{"Raw":[0,255]}`, instead of the GraphQL text representation.
+CSV exports are tab-separated and use the client's record text form.
+
+These record bodies require giganto-client 0.36.0. Earlier DNS, DHCP and
+RADIUS encodings are incompatible; deployments reinstall without migration
+or fallback decoding.
+
 ## ARP frames
 
 Use `arpRawEvents` with a `NetworkFilter` to page through ARP frames, or

@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(feature = "cluster")]
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 
@@ -7,6 +8,7 @@ use giganto_client::ingest::{
     log::OpLog,
     network::{Conn, Dhcp, Http, Kerberos},
 };
+#[cfg(feature = "cluster")]
 use mockito::Server;
 use tempfile::tempdir;
 
@@ -447,6 +449,7 @@ async fn export_rejects_agent_filter_for_non_sysmon() {
     assert_export_error(query, "Invalid kind/agent_name/agent_id input").await;
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn export_conn_giganto_cluster_with_address_filter() {
     let query = r#"
@@ -491,6 +494,7 @@ async fn export_conn_giganto_cluster_with_address_filter() {
     mock.assert_async().await;
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn export_sysmon_giganto_cluster_with_agent_filter() {
     let query = r#"
@@ -533,6 +537,7 @@ async fn export_sysmon_giganto_cluster_with_agent_filter() {
     mock.assert_async().await;
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn export_log_giganto_cluster_with_kind_filter() {
     let query = r#"
@@ -1674,12 +1679,18 @@ async fn export_dhcp_identification_fields() {
     let csv = export_identification_lines(&schema, "dhcp", "csv").await;
     assert_eq!(csv.len(), 2);
     assert!(csv[0].ends_with(&format!("\t{with_mac}")));
-    assert!(csv[0].ends_with("\t2147483649\t0,26,43,60,77,94\taa:bb:cc:00:11:22"));
+    assert!(csv[0].contains("\t2147483649\t0,26,43,60,77,94\taa:bb:cc:00:11:22\t"));
     assert!(csv[1].ends_with(&format!("\t{without_mac}")));
-    assert!(csv[1].ends_with("\t7\t1,2\t-"));
+    assert!(csv[1].contains("\t7\t1,2\t-\t"));
 
     let lines = export_identification_lines(&schema, "dhcp", "json").await;
-    assert_keys_in_order(&lines[1], &["options", "xid", "chaddr", "src_mac"]);
+    assert_keys_in_order(
+        &lines[1],
+        &[
+            "options", "xid", "chaddr", "src_mac", "op", "htype", "hops", "flags", "sname", "file",
+            "ip_ttl",
+        ],
+    );
     let json: Vec<serde_json::Value> = lines
         .iter()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -2196,4 +2207,130 @@ async fn export_arp_exact_json_and_tsv_use_storage_times() {
             .to_string();
         assert_eq!(read_export_file_with_retry(&token).await, "");
     }
+}
+
+#[tokio::test]
+async fn export_structured_dns_json_and_csv() {
+    use crate::graphql::network::tests::{dns_body, structured_dns_body};
+
+    let schema = TestSchema::new();
+    let store = schema.db.dns_store().unwrap();
+    let bodies = [
+        structured_dns_body(),
+        giganto_client::ingest::network::Dns {
+            answers: vec![],
+            authorities: vec![],
+            additionals: vec![],
+            edns: None,
+            ..dns_body()
+        },
+    ];
+    let timestamp = test_event_timestamp_nanos();
+    for (offset, body) in bodies.iter().enumerate() {
+        let key = crate::storage::StorageKey::builder()
+            .start_key("src1")
+            .end_key(timestamp + i64::try_from(offset).unwrap())
+            .build()
+            .key();
+        store
+            .append(&key, &bincode::serialize(body).unwrap())
+            .unwrap();
+    }
+    let csv = export_identification_lines(&schema, "dns", "csv").await;
+    let json = export_identification_lines(&schema, "dns", "json").await;
+    assert_eq!(csv.len(), bodies.len());
+    assert_eq!(json.len(), bodies.len());
+    for ((csv, json), body) in csv.iter().zip(&json).zip(&bodies) {
+        assert!(csv.ends_with(&format!("\t{body}")));
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert!(value.get("answer").is_none());
+        assert!(value.get("ttl").is_none());
+        assert_eq!(value["ad_flag"], body.ad_flag);
+        assert_eq!(value["cd_flag"], body.cd_flag);
+        for (field, expected) in [
+            ("answers", serde_json::to_value(&body.answers).unwrap()),
+            (
+                "authorities",
+                serde_json::to_value(&body.authorities).unwrap(),
+            ),
+            (
+                "additionals",
+                serde_json::to_value(&body.additionals).unwrap(),
+            ),
+            ("edns", serde_json::to_value(&body.edns).unwrap()),
+        ] {
+            assert_eq!(value[field], expected, "{field}");
+        }
+    }
+    // The enum stays externally tagged, and byte payloads stay numeric arrays.
+    let value: serde_json::Value = serde_json::from_str(&json[0]).unwrap();
+    assert_eq!(
+        value["answers"][7]["data"],
+        serde_json::json!({"Raw": [0, 128, 255]})
+    );
+    assert_eq!(
+        value["edns"]["options"][0]["data"],
+        serde_json::json!([0, 128, 255])
+    );
+    let empty: serde_json::Value = serde_json::from_str(&json[1]).unwrap();
+    assert!(empty["edns"].is_null());
+}
+
+#[tokio::test]
+async fn export_dhcp_and_radius_appended_fields() {
+    let schema = TestSchema::new();
+    let store = schema.db.dhcp_store().unwrap();
+    let timestamp = test_event_timestamp_nanos();
+    let bodies = [
+        dhcp_raw_event_body(),
+        Dhcp {
+            ip_ttl: None,
+            ..dhcp_raw_event_body()
+        },
+    ];
+    for (offset, body) in bodies.iter().enumerate() {
+        insert_dhcp_record(
+            &store,
+            "src1",
+            timestamp + i64::try_from(offset).unwrap(),
+            body,
+        );
+    }
+    let csv = export_identification_lines(&schema, "dhcp", "csv").await;
+    let json = export_identification_lines(&schema, "dhcp", "json").await;
+    assert_eq!(csv.len(), 2);
+    assert_eq!(json.len(), 2);
+    for ((csv, json), body) in csv.iter().zip(&json).zip(&bodies) {
+        assert!(csv.ends_with(&format!("\t{body}")));
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(value["op"], 2);
+        assert_eq!(value["htype"], 1);
+        assert_eq!(value["hops"], 3);
+        assert_eq!(value["flags"], 32768);
+        assert_eq!(value["sname"], "boot.example");
+        assert_eq!(value["file"], "boot.img");
+        assert_eq!(value["ip_ttl"], serde_json::to_value(body.ip_ttl).unwrap());
+    }
+    let body = crate::graphql::network::tests::radius_body();
+    let store = schema.db.radius_store().unwrap();
+    let key = crate::storage::StorageKey::builder()
+        .start_key("src1")
+        .end_key(timestamp)
+        .build()
+        .key();
+    store
+        .append(&key, &bincode::serialize(&body).unwrap())
+        .unwrap();
+    let csv = export_identification_lines(&schema, "radius", "csv").await;
+    let json = export_identification_lines(&schema, "radius", "json").await;
+    assert_eq!(csv.len(), 1);
+    assert_eq!(json.len(), 1);
+    assert!(csv[0].ends_with(&format!("\t{body}")));
+    let value: serde_json::Value = serde_json::from_str(&json[0]).unwrap();
+    assert_eq!(value["acct_status_type"], 3);
+    assert_eq!(value["framed_ip"], "10.0.0.9");
+    assert_eq!(value["calling_station_id"], serde_json::json!([0, 31, 255]));
+    assert_eq!(value["called_station_id"], serde_json::json!([0, 30, 254]));
+    assert_eq!(value["nas_port_id"], serde_json::json!([87, 128]));
+    assert_eq!(value["acct_session_id"], serde_json::json!([44, 129]));
 }

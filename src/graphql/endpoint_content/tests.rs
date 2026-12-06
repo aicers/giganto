@@ -3,11 +3,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{EndpointAmsiFilter, EndpointEtwFilter};
+#[cfg(feature = "cluster")]
+use crate::graphql::sysmon::tests::endpoint::assert_relayed_from_peer;
 use crate::{
     datetime::DateTime,
     graphql::{
         endpoint_header::fixtures::{HEADER_SELECTION, full_header, full_header_graphql},
-        sysmon::tests::endpoint::assert_relayed_from_peer,
         tests::TestSchema,
     },
     storage::{RawEventStore, StorageKey},
@@ -453,6 +454,7 @@ async fn amsi_and_etw_reject_invalid_pagination_and_time_bounds() {
     }
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn amsi_and_etw_relays_carry_every_field() {
     let peer = TestSchema::new();

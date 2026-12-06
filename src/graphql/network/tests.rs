@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::mem;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
+#[cfg(feature = "cluster")]
+use std::net::SocketAddr;
 
 use giganto_client::ingest::network::{
     Arp, Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp, Kerberos,
     Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
 };
-use mockito;
 
 use crate::graphql::{
     IpRange, NetworkFilter, PortRange, RawEventFilter, SearchFilter, StringNumberUsize,
@@ -173,6 +174,7 @@ async fn conn_empty() {
     assert_eq!(res.data.to_string(), "{connRawEvents: {edges: []}}");
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn conn_empty_giganto_cluster() {
     // given
@@ -347,6 +349,7 @@ fn create_conn_body(
     }
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn conn_with_data_giganto_cluster() {
     // given
@@ -625,6 +628,7 @@ async fn network_raw_events_timestamp_format_stability() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+#[cfg(feature = "cluster")]
 async fn network_raw_events_with_data_giganto_cluster() {
     let query = r#"
     {
@@ -737,7 +741,6 @@ async fn network_raw_events_with_data_giganto_cluster() {
                             "respL2Bytes": "200",
                             "proto": 6,
                             "query": "example.com",
-                            "answer": ["192.168.1.1"],
                             "transId": 12345,
                             "rtt": "567",
                             "qclass": 1,
@@ -747,7 +750,9 @@ async fn network_raw_events_with_data_giganto_cluster() {
                             "tcFlag": false,
                             "rdFlag": true,
                             "raFlag": false,
-                            "ttl": [3600, 1800, 900]
+                            "adFlag": true, "cdFlag": true,
+                            "answers": [{"name": "example.com", "rtype": 1, "class": 1, "ttl": "3600", "data": "192.168.1.1"}],
+                            "authorities": [], "additionals": [], "edns": null
                         }
                     },
                     {
@@ -1010,6 +1015,7 @@ async fn dns_empty() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn dns_empty_giganto_cluster() {
     // given
@@ -1115,7 +1121,6 @@ async fn dns_with_data() {
                     respL2Bytes,
                     rtt,
                     query,
-                    answer,
                     transId,
                     qclass,
                     qtype,
@@ -1124,7 +1129,10 @@ async fn dns_with_data() {
                     tcFlag,
                     rdFlag,
                     raFlag,
-                    ttl,
+                    adFlag, cdFlag,
+                    answers { name rtype class ttl data },
+                    authorities { name }, additionals { name },
+                    edns { udpPayloadSize },
                 }
             }
         }
@@ -1136,8 +1144,8 @@ async fn dns_with_data() {
         origPort: 46378, respPort: 80, proto: 17, time: \"2026-01-01T00:00:01Z\", \
         startTime: \"2026-01-01T00:00:00Z\", duration: \"1000000000\", origPkts: \"1\", respPkts: \"1\", \
         origL2Bytes: \"100\", respL2Bytes: \"200\", rtt: \"1\", query: \"Hello Server Hello Server Hello Server\", \
-        answer: [\"1.1.1.1\"], transId: 1, qclass: 0, qtype: 0, rcode: 0, aaFlag: false, tcFlag: false, \
-        rdFlag: false, raFlag: false, ttl: [1, 1, 1, 1, 1]}}]}}"
+        transId: 1, qclass: 0, qtype: 0, rcode: 0, aaFlag: false, tcFlag: false, \
+        rdFlag: false, raFlag: false, adFlag: true, cdFlag: true, answers: [{name: \"example.com\", rtype: 1, class: 1, ttl: \"3600\", data: \"1.1.1.1\"}], authorities: [], additionals: [], edns: null}}]}}"
     );
 
     assert_addr_port_boundaries(
@@ -1161,13 +1169,10 @@ async fn dns_with_data() {
     .await;
 }
 
-pub(crate) fn insert_dns_raw_event(store: &RawEventStore<Dns>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let dns_body = Dns {
+/// Returns a DNS fixture with one address answer.
+#[must_use]
+pub(crate) fn dns_body() -> Dns {
+    Dns {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -1180,7 +1185,6 @@ pub(crate) fn insert_dns_raw_event(store: &RawEventStore<Dns>, sensor: &str, tim
         orig_l2_bytes: 100,
         resp_l2_bytes: 200,
         query: "Hello Server Hello Server Hello Server".to_string(),
-        answer: vec!["1.1.1.1".to_string()],
         trans_id: 1,
         rtt: 1,
         qclass: 0,
@@ -1190,8 +1194,30 @@ pub(crate) fn insert_dns_raw_event(store: &RawEventStore<Dns>, sensor: &str, tim
         tc_flag: false,
         rd_flag: false,
         ra_flag: false,
-        ttl: vec![1; 5],
-    };
+        ad_flag: true,
+        cd_flag: true,
+        answers: vec![giganto_client::ingest::network::DnsResourceRecord {
+            name: "example.com".to_string(),
+            rtype: 1,
+            class: 1,
+            ttl: 3600,
+            data: giganto_client::ingest::network::DnsRecordData::Address(
+                "1.1.1.1".parse().unwrap(),
+            ),
+        }],
+        authorities: vec![],
+        additionals: vec![],
+        edns: None,
+    }
+}
+
+pub(crate) fn insert_dns_raw_event(store: &RawEventStore<Dns>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let dns_body = dns_body();
     let ser_dns_body = bincode::serialize(&dns_body).unwrap();
 
     store.append(&key, &ser_dns_body).unwrap();
@@ -1237,6 +1263,7 @@ fn insert_malformed_dns_raw_event(
     store.append(&key, &ser_malformed_dns_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn dns_with_data_giganto_cluster() {
     // given
@@ -1290,9 +1317,6 @@ async fn dns_with_data_giganto_cluster() {
                             "respL2Bytes": "200",
                             "proto": 6,
                             "query": "example.com",
-                            "answer": [
-                                "192.168.1.1"
-                            ],
                             "transId": 12345,
                             "rtt": "567",
                             "qclass": 1,
@@ -1302,11 +1326,9 @@ async fn dns_with_data_giganto_cluster() {
                             "tcFlag": false,
                             "rdFlag": true,
                             "raFlag": false,
-                            "ttl": [
-                                3600,
-                                1800,
-                                900
-                            ]
+                            "adFlag": true, "cdFlag": true,
+                            "answers": [{"name": "example.com", "rtype": 1, "class": 1, "ttl": "3600", "data": "192.168.1.1"}],
+                            "authorities": [], "additionals": [], "edns": null
                         }
                     }
                 ]
@@ -1369,6 +1391,7 @@ async fn malformed_dns_empty() {
     assert_eq!(res.data.to_string(), "{malformedDnsRawEvents: {edges: []}}");
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn malformed_dns_empty_giganto_cluster() {
     // given
@@ -1515,6 +1538,7 @@ async fn malformed_dns_with_data() {
     .await;
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn malformed_dns_with_data_giganto_cluster() {
     // given
@@ -1639,6 +1663,7 @@ async fn http_empty() {
     assert_eq!(res.data.to_string(), "{httpRawEvents: {edges: []}}");
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn http_empty_giganto_cluster() {
     // given
@@ -1975,6 +2000,7 @@ async fn network_raw_events_http_request_header_fields() {
 
 /// Returns the peer's JSON `node` of a `networkRawEvents` edge for an
 /// `HttpRawEvent`, with the given request header fields.
+#[cfg(feature = "cluster")]
 fn peer_http_node(time: &str, request_headers: &str) -> String {
     format!(
         r#"{{
@@ -2016,6 +2042,7 @@ fn peer_http_node(time: &str, request_headers: &str) -> String {
     )
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn network_raw_events_http_request_header_fields_giganto_cluster() {
     let nodes = [
@@ -2079,6 +2106,7 @@ async fn network_raw_events_http_request_header_fields_giganto_cluster() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+#[cfg(feature = "cluster")]
 async fn http_with_data_giganto_cluster() {
     // given
     let query = r#"
@@ -2246,6 +2274,7 @@ async fn rdp_empty() {
     assert_eq!(res.data.to_string(), "{rdpRawEvents: {edges: []}}");
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn rdp_empty_giganto_cluster() {
     // given
@@ -2403,6 +2432,7 @@ fn insert_rdp_raw_event(store: &RawEventStore<Rdp>, sensor: &str, timestamp: i64
     store.append(&key, &ser_rdp_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn rdp_with_data_giganto_cluster() {
     // given
@@ -2592,6 +2622,7 @@ fn insert_smtp_raw_event(store: &RawEventStore<Smtp>, sensor: &str, timestamp: i
     store.append(&key, &ser_smtp_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn smtp_with_data_giganto_cluster() {
     // given
@@ -2776,6 +2807,7 @@ fn insert_ntlm_raw_event(store: &RawEventStore<Ntlm>, sensor: &str, timestamp: i
     store.append(&key, &ser_ntlm_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn ntlm_with_data_giganto_cluster() {
     // given
@@ -3093,6 +3125,7 @@ fn old_shape_kerberos_bytes(body: &Kerberos) -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn kerberos_with_data_giganto_cluster() {
     // given
@@ -3319,6 +3352,7 @@ fn insert_ssh_raw_event(store: &RawEventStore<Ssh>, sensor: &str, timestamp: i64
     store.append(&key, &ser_ssh_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn ssh_with_data_giganto_cluster() {
     // given
@@ -3515,6 +3549,7 @@ fn insert_dce_rpc_raw_event(store: &RawEventStore<DceRpc>, sensor: &str, timesta
     store.append(&key, &ser_dce_rpc_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn dce_rpc_with_data_giganto_cluster() {
     // given
@@ -3715,6 +3750,7 @@ fn insert_ftp_raw_event(store: &RawEventStore<Ftp>, sensor: &str, timestamp: i64
     store.append(&key, &ser_ftp_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn ftp_with_data_giganto_cluster() {
     // given
@@ -3915,6 +3951,7 @@ fn insert_mqtt_raw_event(store: &RawEventStore<Mqtt>, sensor: &str, timestamp: i
     store.append(&key, &ser_mqtt_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn mqtt_with_data_giganto_cluster() {
     // given
@@ -4108,6 +4145,7 @@ fn insert_ldap_raw_event(store: &RawEventStore<Ldap>, sensor: &str, timestamp: i
     store.append(&key, &ser_ldap_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn ldap_with_data_giganto_cluster() {
     // given
@@ -4348,6 +4386,7 @@ fn insert_tls_raw_event(store: &RawEventStore<Tls>, sensor: &str, timestamp: i64
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+#[cfg(feature = "cluster")]
 async fn tls_with_data_giganto_cluster() {
     // given
     let query = r#"
@@ -4574,6 +4613,7 @@ fn insert_smb_raw_event(store: &RawEventStore<Smb>, sensor: &str, timestamp: i64
     store.append(&key, &ser_smb_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn smb_with_data_giganto_cluster() {
     // given
@@ -4763,6 +4803,7 @@ fn insert_nfs_raw_event(store: &RawEventStore<Nfs>, sensor: &str, timestamp: i64
     store.append(&key, &ser_nfs_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn nfs_with_data_giganto_cluster() {
     // given
@@ -4961,6 +5002,7 @@ fn insert_bootp_raw_event(store: &RawEventStore<Bootp>, sensor: &str, timestamp:
     store.append(&key, &ser_bootp_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn bootp_with_data_giganto_cluster() {
     // given
@@ -5262,6 +5304,13 @@ fn dhcp_body() -> Dhcp {
         xid: 0x8000_0001,
         chaddr: vec![0x00, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e],
         src_mac: Some([0xaa, 0xbb, 0xcc, 0x00, 0x11, 0x22]),
+        op: 2,
+        htype: 1,
+        hops: 3,
+        flags: 32768,
+        sname: "boot.example".to_string(),
+        file: "boot.img".to_string(),
+        ip_ttl: Some(64),
     }
 }
 
@@ -5278,10 +5327,22 @@ fn old_shape_dhcp_bytes(body: &Dhcp) -> Vec<u8> {
         ..body.clone()
     };
     let mut bytes = bincode::serialize(&body).unwrap();
-    bytes.truncate(bytes.len() - IDENTIFICATION_BYTES);
+    let appended_bytes = bincode::serialize(&(
+        body.op,
+        body.htype,
+        body.hops,
+        body.flags,
+        &body.sname,
+        &body.file,
+        body.ip_ttl,
+    ))
+    .unwrap()
+    .len();
+    bytes.truncate(bytes.len() - IDENTIFICATION_BYTES - appended_bytes);
     bytes
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn dhcp_with_data_giganto_cluster() {
     // given
@@ -5357,7 +5418,7 @@ async fn dhcp_with_data_giganto_cluster() {
                             ],
                             "xid": "2147483649",
                             "chaddr": [0, 26, 43, 60, 77, 94],
-                            "srcMac": [170, 187, 204, 0, 17, 34]
+                            "srcMac": [170, 187, 204, 0, 17, 34], "op": 2, "htype": 1, "hops": 3, "flags": 32768, "sname": "boot.example", "file": "boot.img", "ipTtl": 64
                         }
                     }
                 ]
@@ -5477,13 +5538,10 @@ async fn radius_with_data() {
     .await;
 }
 
-fn insert_radius_raw_event(store: &RawEventStore<Radius>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let radius_body = Radius {
+/// Returns a RADIUS fixture with accounting and station attributes set.
+#[must_use]
+pub(crate) fn radius_body() -> Radius {
+    Radius {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 1812,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -5509,12 +5567,28 @@ fn insert_radius_raw_event(store: &RawEventStore<Radius>, sensor: &str, timestam
         nas_id: "test_nas".to_string().into_bytes(),
         nas_port_type: 15,
         message: "test_message".to_string(),
-    };
+        acct_status_type: 3,
+        framed_ip: "10.0.0.9".parse().unwrap(),
+        calling_station_id: vec![0, 31, 255],
+        called_station_id: vec![0, 30, 254],
+        nas_port_id: vec![87, 128],
+        acct_session_id: vec![44, 129],
+    }
+}
+
+fn insert_radius_raw_event(store: &RawEventStore<Radius>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let radius_body = radius_body();
     let ser_radius_body = bincode::serialize(&radius_body).unwrap();
 
     store.append(&key, &ser_radius_body).unwrap();
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn radius_with_data_giganto_cluster() {
     // given
@@ -5575,7 +5649,7 @@ async fn radius_with_data_giganto_cluster() {
                             "nasPort": "12345",
                             "state": [3, 3, 3, 3, 3, 3, 3, 3],
                             "nasId": [116, 101, 115, 116, 95, 110, 97, 115],
-                            "nasPortType": "15",
+                            "nasPortType": "15", "acctStatusType": "3", "framedIp": "10.0.0.9", "callingStationId": [0, 31, 255], "calledStationId": [0, 30, 254], "nasPortId": [87, 128], "acctSessionId": [44, 129],
                             "message": "test_message"
                         }
                     }
@@ -5698,6 +5772,7 @@ async fn icmp_with_data() {
     .await;
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn icmp_with_data_giganto_cluster() {
     // given
@@ -6482,6 +6557,7 @@ fn string_number_usize_from_usize() {
     assert_eq!(value, StringNumberUsize(42));
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_http_with_data_giganto_cluster() {
     let query = r#"
@@ -6565,6 +6641,7 @@ async fn search_conn_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_conn_with_data_giganto_cluster() {
     let query = r#"
@@ -6648,6 +6725,7 @@ async fn search_dns_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_dns_with_data_giganto_cluster() {
     let query = r#"
@@ -6731,6 +6809,7 @@ async fn search_malformed_dns_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_malformed_dns_with_data_giganto_cluster() {
     let query = r#"
@@ -6814,6 +6893,7 @@ async fn search_rdp_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_rdp_with_data_giganto_cluster() {
     let query = r#"
@@ -6897,6 +6977,7 @@ async fn search_smtp_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_smtp_with_data_giganto_cluster() {
     let query = r#"
@@ -6980,6 +7061,7 @@ async fn search_ntlm_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_ntlm_with_data_giganto_cluster() {
     let query = r#"
@@ -7095,6 +7177,7 @@ async fn search_kerberos_skips_old_shape_record() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_kerberos_with_data_giganto_cluster() {
     let query = r#"
@@ -7177,6 +7260,7 @@ async fn search_ssh_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_ssh_with_data_giganto_cluster() {
     let query = r#"
@@ -7259,6 +7343,7 @@ async fn search_dce_rpc_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_dce_rpc_with_data_giganto_cluster() {
     let query = r#"
@@ -7341,6 +7426,7 @@ async fn search_ftp_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_ftp_with_data_giganto_cluster() {
     let query = r#"
@@ -7423,6 +7509,7 @@ async fn search_mqtt_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_mqtt_with_data_giganto_cluster() {
     let query = r#"
@@ -7505,6 +7592,7 @@ async fn search_ldap_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_ldap_with_data_giganto_cluster() {
     let query = r#"
@@ -7587,6 +7675,7 @@ async fn search_tls_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_tls_with_data_giganto_cluster() {
     let query = r#"
@@ -7669,6 +7758,7 @@ async fn search_smb_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_smb_with_data_giganto_cluster() {
     let query = r#"
@@ -7751,6 +7841,7 @@ async fn search_nfs_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_nfs_with_data_giganto_cluster() {
     let query = r#"
@@ -7833,6 +7924,7 @@ async fn search_bootp_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_bootp_with_data_giganto_cluster() {
     let query = r#"
@@ -7942,6 +8034,7 @@ async fn search_dhcp_skips_old_shape_record() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_dhcp_with_data_giganto_cluster() {
     let query = r#"
@@ -8024,6 +8117,7 @@ async fn search_radius_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_radius_with_data_giganto_cluster() {
     let query = r#"
@@ -8101,6 +8195,7 @@ async fn search_icmp_with_data() {
     );
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn search_icmp_with_data_giganto_cluster() {
     let query = r#"
@@ -8374,6 +8469,7 @@ async fn network_raw_events_identification_fields() {
 
 /// Returns the peer's JSON `node` of a `networkRawEvents` edge for a
 /// `KerberosRawEvent`, with the given identification fields.
+#[cfg(feature = "cluster")]
 fn peer_kerberos_node(time: &str, identification: &str) -> String {
     format!(
         r#"{{
@@ -8406,6 +8502,7 @@ fn peer_kerberos_node(time: &str, identification: &str) -> String {
 
 /// Returns the peer's JSON `node` of a `networkRawEvents` edge for a
 /// `DhcpRawEvent`, with the given identification fields.
+#[cfg(feature = "cluster")]
 fn peer_dhcp_node(time: &str, identification: &str) -> String {
     format!(
         r#"{{
@@ -8446,6 +8543,7 @@ fn peer_dhcp_node(time: &str, identification: &str) -> String {
     )
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn network_raw_events_identification_fields_giganto_cluster() {
     let nodes = [
@@ -8462,11 +8560,11 @@ async fn network_raw_events_identification_fields_giganto_cluster() {
         peer_dhcp_node(
             "2026-01-01T00:00:00.000000002+00:00",
             r#""xid": "2147483649", "chaddr": [0, 26, 43, 60, 77, 94],
-            "srcMac": [170, 187, 204, 0, 17, 34]"#,
+            "srcMac": [170, 187, 204, 0, 17, 34], "op": 2, "htype": 1, "hops": 3, "flags": 32768, "sname": "boot.example", "file": "boot.img", "ipTtl": 64"#,
         ),
         peer_dhcp_node(
             "2026-01-01T00:00:00.000000003+00:00",
-            r#""xid": "7", "chaddr": [], "srcMac": null"#,
+            r#""xid": "7", "chaddr": [], "srcMac": null, "op": 2, "htype": 1, "hops": 3, "flags": 32768, "sname": "boot.example", "file": "boot.img", "ipTtl": 64"#,
         ),
     ];
     let edges = nodes
@@ -9271,4 +9369,337 @@ async fn merged_network_events_cross_epoch_in_order() {
         cursor = start;
     }
     assert_eq!(backward, [-2, -1, 0, 1]);
+}
+
+/// Returns DNS data covering every record-data variant, all sections and EDNS.
+#[must_use]
+pub(crate) fn structured_dns_body() -> Dns {
+    use giganto_client::ingest::network::{
+        DnsEdns, DnsEdnsOption, DnsRecordData, DnsResourceRecord,
+    };
+
+    let data = vec![
+        DnsRecordData::Address("192.0.2.1".parse().unwrap()),
+        DnsRecordData::Address("2001:db8::1".parse().unwrap()),
+        DnsRecordData::Name("alias.example".to_string()),
+        DnsRecordData::Mx {
+            preference: 10,
+            exchange: "mail.example".to_string(),
+        },
+        DnsRecordData::Srv {
+            priority: 1,
+            weight: 2,
+            port: 443,
+            target: "service.example".to_string(),
+        },
+        DnsRecordData::Txt(vec![b"hello".to_vec(), vec![0, 255]]),
+        DnsRecordData::Soa {
+            mname: "ns.example".to_string(),
+            rname: "hostmaster.example".to_string(),
+            serial: 1,
+            refresh: 2,
+            retry: 3,
+            expire: 4,
+            minimum: 5,
+        },
+        DnsRecordData::Raw(vec![0, 128, 255]),
+        DnsRecordData::Text("imported value".to_string()),
+    ];
+    let records: Vec<_> = data
+        .into_iter()
+        .map(|data| DnsResourceRecord {
+            name: "example.com".to_string(),
+            rtype: 65280,
+            class: 32769,
+            ttl: u32::MAX,
+            data,
+        })
+        .collect();
+    let section_records = |section: &str, rtype, ttl| {
+        records
+            .iter()
+            .cloned()
+            .map(|mut record| {
+                record.name = format!("{section}.example.com");
+                record.rtype = rtype;
+                record.ttl = ttl;
+                record
+            })
+            .collect()
+    };
+    Dns {
+        ad_flag: true,
+        cd_flag: false,
+        authorities: section_records("authority", 6, 60),
+        additionals: section_records("additional", 28, 0),
+        answers: records,
+        edns: Some(DnsEdns {
+            udp_payload_size: 4096,
+            extended_rcode: 1,
+            version: 2,
+            dnssec_ok: true,
+            options: vec![
+                DnsEdnsOption {
+                    code: 65001,
+                    data: vec![0, 128, 255],
+                },
+                DnsEdnsOption {
+                    code: 12,
+                    data: vec![],
+                },
+            ],
+        }),
+        ..dns_body()
+    }
+}
+
+const DNS_STRUCTURED_FIELDS: &str = "adFlag cdFlag answers { name rtype class ttl data } authorities { name rtype class ttl data } additionals { name rtype class ttl data } edns { udpPayloadSize extendedRcode version dnssecOk options { code data } }";
+const DHCP_APPENDED_FIELDS: &str = "op htype hops flags sname file ipTtl";
+const RADIUS_APPENDED_FIELDS: &str =
+    "acctStatusType framedIp callingStationId calledStationId nasPortId acctSessionId";
+
+fn structured_dns_expected(body: &Dns) -> serde_json::Value {
+    let records = |records: &[giganto_client::ingest::network::DnsResourceRecord]| {
+        records
+            .iter()
+            .map(|record| {
+                serde_json::json!({
+                    "name": record.name, "rtype": record.rtype, "class": record.class,
+                    "ttl": record.ttl.to_string(), "data": record.data.to_string(),
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    serde_json::json!({
+        "adFlag": body.ad_flag, "cdFlag": body.cd_flag,
+        "answers": records(&body.answers), "authorities": records(&body.authorities),
+        "additionals": records(&body.additionals),
+        "edns": body.edns.as_ref().map(|edns| serde_json::json!({
+            "udpPayloadSize": edns.udp_payload_size, "extendedRcode": edns.extended_rcode,
+            "version": edns.version, "dnssecOk": edns.dnssec_ok,
+            "options": edns.options.iter().map(|option| serde_json::json!({"code": option.code, "data": option.data})).collect::<Vec<_>>()
+        }))
+    })
+}
+
+async fn assert_kind_and_union_fields(
+    schema: &TestSchema,
+    root: &str,
+    kind: &str,
+    fields: &str,
+    expected: &[serde_json::Value],
+) {
+    for (root, selection) in [
+        (root, fields.to_string()),
+        ("networkRawEvents", format!("... on {kind} {{ {fields} }}")),
+    ] {
+        let response = schema.execute(&format!(r#"{{ {root}(filter: {{ sensor: "src 1" }}, first: 10) {{ edges {{ node {{ {selection} }} }} }} }}"#)).await;
+        assert!(response.errors.is_empty(), "{root}: {:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let nodes: Vec<_> = data[root]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["node"].clone())
+            .collect();
+        assert_eq!(nodes, expected, "{root}");
+    }
+}
+
+#[tokio::test]
+async fn dns_structured_sections_and_optional_edns() {
+    let schema = TestSchema::new();
+    let body = structured_dns_body();
+    let empty = Dns {
+        ad_flag: false,
+        cd_flag: true,
+        answers: vec![],
+        authorities: vec![],
+        additionals: vec![],
+        edns: None,
+        ..dns_body()
+    };
+    let store = schema.db.dns_store().unwrap();
+    for (offset, body) in [(0, &body), (1, &empty)] {
+        insert_raw_event_bytes(
+            &store,
+            "src 1",
+            FIXED_TIME1_NANOS + offset,
+            &bincode::serialize(body).unwrap(),
+        );
+    }
+    assert_kind_and_union_fields(
+        &schema,
+        "dnsRawEvents",
+        "DnsRawEvent",
+        DNS_STRUCTURED_FIELDS,
+        &[
+            structured_dns_expected(&body),
+            structured_dns_expected(&empty),
+        ],
+    )
+    .await;
+
+    let response = schema
+        .execute(r#"{ __type(name: "DnsRawEvent") { fields { name } } }"#)
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let fields = response.data.into_json().unwrap();
+    for removed in ["answer", "ttl"] {
+        assert!(
+            !fields["__type"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field["name"] == removed)
+        );
+    }
+    let expected_text = body.answer_texts();
+    let converted: Vec<_> = body
+        .answers
+        .into_iter()
+        .map(super::DnsResourceRecord::from)
+        .map(|rr| rr.data)
+        .collect();
+    assert_eq!(converted, expected_text);
+}
+
+#[tokio::test]
+async fn dhcp_and_radius_appended_fields() {
+    let schema = TestSchema::new();
+    let store = schema.db.dhcp_store().unwrap();
+    for (offset, ip_ttl) in [(0, Some(64)), (1, None)] {
+        let body = Dhcp {
+            ip_ttl,
+            ..dhcp_body()
+        };
+        insert_raw_event_bytes(
+            &store,
+            "src 1",
+            FIXED_TIME1_NANOS + offset,
+            &bincode::serialize(&body).unwrap(),
+        );
+    }
+    let mut expected = serde_json::json!({"op": 2, "htype": 1, "hops": 3, "flags": 32768, "sname": "boot.example", "file": "boot.img", "ipTtl": 64});
+    let first = expected.clone();
+    expected["ipTtl"] = serde_json::Value::Null;
+    assert_kind_and_union_fields(
+        &schema,
+        "dhcpRawEvents",
+        "DhcpRawEvent",
+        DHCP_APPENDED_FIELDS,
+        &[first, expected],
+    )
+    .await;
+
+    let schema = TestSchema::new();
+    insert_radius_raw_event(
+        &schema.db.radius_store().unwrap(),
+        "src 1",
+        FIXED_TIME1_NANOS,
+    );
+    assert_kind_and_union_fields(&schema, "radiusRawEvents", "RadiusRawEvent", RADIUS_APPENDED_FIELDS, &[serde_json::json!({
+        "acctStatusType": "3", "framedIp": "10.0.0.9", "callingStationId": [0, 31, 255], "calledStationId": [0, 30, 254], "nasPortId": [87, 128], "acctSessionId": [44, 129]
+    })]).await;
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+async fn structured_records_relay_matches_local_queries() {
+    use async_graphql::{Request, Variables};
+
+    let local = TestSchema::new_with_ingest_sensors(&["src 2"]);
+    let dns_store = local.db.dns_store().unwrap();
+    let dhcp_store = local.db.dhcp_store().unwrap();
+    let radius_store = local.db.radius_store().unwrap();
+    for (offset, body) in [
+        (0, structured_dns_body()),
+        (
+            1,
+            Dns {
+                ad_flag: false,
+                cd_flag: true,
+                answers: vec![],
+                authorities: vec![],
+                additionals: vec![],
+                edns: None,
+                ..dns_body()
+            },
+        ),
+    ] {
+        insert_raw_event_bytes(
+            &dns_store,
+            "src 2",
+            FIXED_TIME1_NANOS + offset,
+            &bincode::serialize(&body).unwrap(),
+        );
+    }
+    for (offset, ip_ttl) in [(2, Some(64)), (3, None)] {
+        insert_raw_event_bytes(
+            &dhcp_store,
+            "src 2",
+            FIXED_TIME1_NANOS + offset,
+            &bincode::serialize(&Dhcp {
+                ip_ttl,
+                ..dhcp_body()
+            })
+            .unwrap(),
+        );
+    }
+    insert_raw_event_bytes(
+        &radius_store,
+        "src 2",
+        FIXED_TIME1_NANOS + 4,
+        &bincode::serialize(&radius_body()).unwrap(),
+    );
+    let mut peer_server = mockito::Server::new_async().await;
+    let peer = TestSchema::new_with_graphql_peer(peer_server.socket_address().port());
+    for (root, document) in [
+        (
+            "dnsRawEvents",
+            include_str!("../client/schema/dns_raw_events.graphql"),
+        ),
+        (
+            "dhcpRawEvents",
+            include_str!("../client/schema/dhcp_raw_events.graphql"),
+        ),
+        (
+            "radiusRawEvents",
+            include_str!("../client/schema/radius_raw_events.graphql"),
+        ),
+        (
+            "networkRawEvents",
+            include_str!("../client/schema/network_raw_events.graphql"),
+        ),
+    ] {
+        let request = || {
+            Request::new(document).variables(Variables::from_json(
+                serde_json::json!({"filter": {"sensor": "src 2"}, "first": 10}),
+            ))
+        };
+        let local_response = local.schema.execute(request()).await;
+        assert!(
+            local_response.errors.is_empty(),
+            "{root}: {:?}",
+            local_response.errors
+        );
+        let expected = local_response.data.into_json().unwrap();
+        let count = match root {
+            "dnsRawEvents" | "dhcpRawEvents" => 2,
+            "radiusRawEvents" => 1,
+            _ => 5,
+        };
+        assert_eq!(expected[root]["edges"].as_array().unwrap().len(), count);
+        let mock = peer_server
+            .mock("POST", "/graphql")
+            .with_status(200)
+            .with_body(serde_json::json!({"data": expected}).to_string())
+            .create_async()
+            .await;
+        let relayed = peer.schema.execute(request()).await;
+        assert!(relayed.errors.is_empty(), "{root}: {:?}", relayed.errors);
+        assert_eq!(relayed.data.into_json().unwrap(), expected, "{root}");
+        mock.assert_async().await;
+        mock.remove_async().await;
+    }
 }

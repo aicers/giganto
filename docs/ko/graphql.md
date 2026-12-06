@@ -12,6 +12,40 @@ Playground는 별도 예외 없이 GraphQL 서버 라우트에 포함되어 있�
 
 GraphQL 서버는 `https://<HOST>:<PORT>/graphql/playground`로 접속 가능합니다.
 
+## DNS, DHCP, RADIUS 레코드
+
+`dnsRawEvents`, `dhcpRawEvents`, `radiusRawEvents`에 `NetworkFilter`를
+전달해 조회합니다. `networkRawEvents`와 클러스터 피어에서도 같은 필드를 제공합니다.
+
+`DnsRawEvent`는 `adFlag`, `cdFlag`와 DNS 메시지의 각 section에 대응하는
+`answers`, `authorities`, `additionals` 목록을 제공합니다.
+각 `DnsResourceRecord`는 `name`, 숫자인 `rtype`과 `class`, 십진수 문자열인
+`ttl`, 클라이언트의 레코드 값 텍스트인 `data`를 포함합니다.
+기존 최상위 `answer`, `ttl` 필드는 제거되었습니다.
+
+`edns`가 없으면 `null`입니다. 값이 있으면 `DnsEdns`는 숫자인
+`udpPayloadSize`, `extendedRcode`, `version`, 불리언 `dnssecOk`와
+`options`를 포함합니다. 각 `DnsEdnsOption`은 숫자인 `code`와 바이트 값
+배열인 `data`를 포함합니다. OPT 의사 레코드는 `edns`에만 있으며
+`additionals`에는 없습니다. 빈 section과 옵션 목록은 `[]`입니다.
+
+`DhcpRawEvent`에는 숫자인 `op`, `htype`, `hops`, `flags`, 서버 이름
+`sname`, 부팅 파일 이름 `file`, 숫자인 `ipTtl`이 추가됩니다.
+IP TTL을 알 수 없으면 `null`입니다. `RadiusRawEvent`에는 십진수 문자열인
+`acctStatusType`(속성 40), 주소 문자열인 `framedIp`(8), 바이트 배열인
+`callingStationId`(31), `calledStationId`(30), `nasPortId`(87),
+`acctSessionId`(44)가 추가됩니다.
+
+내보내기 프로토콜은 `dns`, `dhcp`, `radius`입니다. JSON의 새 필드명은
+snake_case이며, TTL과 accounting status는 숫자, 바이트는 숫자 배열입니다.
+EDNS 또는 IP TTL이 없으면 명시적인 `null`입니다. DNS 레코드의 `data`는
+GraphQL의 텍스트 대신 클라이언트의 외부 태그 JSON 형식을 유지합니다.
+예를 들면 `{"Address":"192.0.2.1"}` 또는 `{"Raw":[0,255]}`입니다.
+CSV는 탭으로 구분하며 클라이언트의 레코드 텍스트 형식을 사용합니다.
+
+이 레코드 본문은 giganto-client 0.36.0을 요구합니다. 이전 DNS, DHCP,
+RADIUS 인코딩과 호환되지 않으므로 마이그레이션이나 대체 디코딩 없이 재설치합니다.
+
 ## ARP 프레임
 
 `arpRawEvents`에 `NetworkFilter`를 전달해 ARP 프레임을 페이지 단위로 조회하거나,

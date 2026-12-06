@@ -4,11 +4,12 @@ use giganto_client::ingest::host_state::{
 use serde_json::{Value, json};
 
 use super::EndpointHostStateFilter;
+#[cfg(feature = "cluster")]
+use crate::graphql::sysmon::tests::endpoint::assert_relayed_from_peer;
 use crate::{
     datetime::DateTime,
     graphql::{
         endpoint_header::fixtures::{HEADER_SELECTION, full_header, full_header_graphql},
-        sysmon::tests::endpoint::assert_relayed_from_peer,
         tests::TestSchema,
     },
     storage::{RawEventStore, StorageKey},
@@ -262,6 +263,7 @@ async fn host_state_kind_filter_matches_u16_boundaries_without_wrapping() {
     }
 }
 
+#[cfg(feature = "cluster")]
 #[tokio::test]
 async fn host_state_relay_carries_every_field() {
     let peer = TestSchema::new();

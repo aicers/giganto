@@ -232,7 +232,9 @@ impl_from_giganto_packet_filter_for_graphql_client!(packets, pcaps);
 
 #[cfg(test)]
 mod tests {
-    use std::{mem, net::SocketAddr};
+    use std::mem;
+    #[cfg(feature = "cluster")]
+    use std::net::SocketAddr;
 
     use giganto_client::ingest::Packet as pk;
     use jiff::{fmt::strtime, tz::TimeZone};
@@ -404,6 +406,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "cluster")]
     async fn packets_with_data_giganto_cluster() {
         let query = r#"
         {
@@ -591,6 +594,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "cluster")]
     async fn pcap_with_data_giganto_cluster() {
         let query = r#"
         {

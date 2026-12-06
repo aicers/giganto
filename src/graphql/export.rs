@@ -32,8 +32,9 @@ use giganto_client::{
         },
         netflow::{Netflow5, Netflow9},
         network::{
-            Arp, Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns,
-            Mqtt, Nfs, Ntlm, Qclass, Qtype, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+            Arp, Bootp, Conn, DceRpc, Dhcp, Dns, DnsEdns, DnsResourceRecord, Ftp, Http, Icmp,
+            Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Qclass, Qtype, Radius, Rdp, Smb, Smtp,
+            Ssh, Tls,
         },
         statistics::Statistics,
         sysmon::{
@@ -240,7 +241,6 @@ struct DnsJsonOutput {
     orig_l2_bytes: u64,
     resp_l2_bytes: u64,
     query: String,
-    answer: Vec<String>,
     trans_id: u16,
     rtt: i64,
     qclass: String,
@@ -250,7 +250,12 @@ struct DnsJsonOutput {
     tc_flag: bool,
     rd_flag: bool,
     ra_flag: bool,
-    ttl: Vec<String>,
+    ad_flag: bool,
+    cd_flag: bool,
+    answers: Vec<DnsResourceRecord>,
+    authorities: Vec<DnsResourceRecord>,
+    additionals: Vec<DnsResourceRecord>,
+    edns: Option<DnsEdns>,
 }
 
 #[derive(Serialize, Debug)]
@@ -713,6 +718,13 @@ struct DhcpJsonOutput {
     xid: u32,
     chaddr: Vec<u8>,
     src_mac: Option<[u8; 6]>,
+    op: u8,
+    htype: u8,
+    hops: u8,
+    flags: u16,
+    sname: String,
+    file: String,
+    ip_ttl: Option<u8>,
 }
 
 #[derive(Serialize, Debug)]
@@ -760,6 +772,12 @@ struct RadiusJsonOutput {
     nas_id: Vec<u8>,
     nas_port_type: u32,
     message: String,
+    acct_status_type: u32,
+    framed_ip: String,
+    calling_station_id: Vec<u8>,
+    called_station_id: Vec<u8>,
+    nas_port_id: Vec<u8>,
+    acct_session_id: Vec<u8>,
 }
 
 #[derive(Serialize, Debug)]
@@ -1742,7 +1760,6 @@ impl JsonOutput<DnsJsonOutput> for Dns {
             orig_l2_bytes: self.orig_l2_bytes,
             resp_l2_bytes: self.resp_l2_bytes,
             query: self.query.clone(),
-            answer: self.answer.clone(),
             trans_id: self.trans_id,
             rtt: self.rtt,
             qclass: Qclass::from(self.qclass).to_string(),
@@ -1752,7 +1769,12 @@ impl JsonOutput<DnsJsonOutput> for Dns {
             tc_flag: self.tc_flag,
             rd_flag: self.rd_flag,
             ra_flag: self.ra_flag,
-            ttl: to_vec_string(&self.ttl),
+            ad_flag: self.ad_flag,
+            cd_flag: self.cd_flag,
+            answers: self.answers.clone(),
+            authorities: self.authorities.clone(),
+            additionals: self.additionals.clone(),
+            edns: self.edns.clone(),
         })
     }
 }
@@ -1977,6 +1999,13 @@ impl JsonOutput<DhcpJsonOutput> for Dhcp {
             xid: self.xid,
             chaddr: self.chaddr.clone(),
             src_mac: self.src_mac,
+            op: self.op,
+            htype: self.htype,
+            hops: self.hops,
+            flags: self.flags,
+            sname: self.sname.clone(),
+            file: self.file.clone(),
+            ip_ttl: self.ip_ttl,
         })
     }
 }
@@ -2030,6 +2059,12 @@ impl JsonOutput<RadiusJsonOutput> for Radius {
             nas_id: self.nas_id.clone(),
             nas_port_type: self.nas_port_type,
             message: self.message.clone(),
+            acct_status_type: self.acct_status_type,
+            framed_ip: self.framed_ip.to_string(),
+            calling_station_id: self.calling_station_id.clone(),
+            called_station_id: self.called_station_id.clone(),
+            nas_port_id: self.nas_port_id.clone(),
+            acct_session_id: self.acct_session_id.clone(),
         })
     }
 }
