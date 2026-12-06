@@ -955,7 +955,13 @@ where
             }
             handle_store!(endpoint_host_state_store, "endpoint host state");
         }
-        RequestStreamRecord::Pcap => {}
+        RequestStreamRecord::Pcap
+        | RequestStreamRecord::TcpSyn
+        | RequestStreamRecord::Mdns
+        | RequestStreamRecord::Nbns
+        | RequestStreamRecord::Ssdp
+        | RequestStreamRecord::Dhcpv6
+        | RequestStreamRecord::Llmnr => {}
     }
     Ok(())
 }

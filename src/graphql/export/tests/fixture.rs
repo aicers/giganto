@@ -1036,6 +1036,12 @@ pub(super) fn insert_radius_raw_event(store: &RawEventStore<Radius>, sensor: &st
         nas_id: b"nas-id".to_vec(),
         nas_port_type: 15,
         message: "radius message".to_string(),
+        acct_status_type: 3,
+        framed_ip: "10.0.0.9".parse().unwrap(),
+        calling_station_id: vec![0, 31, 255],
+        called_station_id: vec![0, 30, 254],
+        nas_port_id: vec![87, 128],
+        acct_session_id: vec![44, 129],
     };
     let value = bincode::serialize(&radius_body).unwrap();
     store.append(&key, &value).unwrap();
@@ -1586,7 +1592,6 @@ pub(super) fn insert_dns_raw_event(store: &RawEventStore<Dns>, sensor: &str, tim
         orig_l2_bytes: 100,
         resp_l2_bytes: 200,
         query: "Hello Server Hello Server Hello Server".to_string(),
-        answer: vec!["1.1.1.1".to_string()],
         trans_id: 1,
         rtt: 1,
         qclass: 0,
@@ -1596,7 +1601,20 @@ pub(super) fn insert_dns_raw_event(store: &RawEventStore<Dns>, sensor: &str, tim
         tc_flag: false,
         rd_flag: false,
         ra_flag: false,
-        ttl: vec![1; 5],
+        ad_flag: true,
+        cd_flag: true,
+        answers: vec![giganto_client::ingest::network::DnsResourceRecord {
+            name: "example.com".to_string(),
+            rtype: 1,
+            class: 1,
+            ttl: 3600,
+            data: giganto_client::ingest::network::DnsRecordData::Address(
+                "1.1.1.1".parse().unwrap(),
+            ),
+        }],
+        authorities: vec![],
+        additionals: vec![],
+        edns: None,
     };
     let ser_dns_body = bincode::serialize(&dns_body).unwrap();
 
@@ -2245,5 +2263,12 @@ pub(super) fn dhcp_raw_event_body() -> Dhcp {
         xid: 0,
         chaddr: vec![],
         src_mac: None,
+        op: 2,
+        htype: 1,
+        hops: 3,
+        flags: 32768,
+        sname: "boot.example".to_string(),
+        file: "boot.img".to_string(),
+        ip_ttl: Some(64),
     }
 }

@@ -54,7 +54,6 @@ query NetworkRawEvents(
           respL2Bytes
           proto
           query
-          answer
           transId
           rtt
           qclass
@@ -64,7 +63,39 @@ query NetworkRawEvents(
           tcFlag
           rdFlag
           raFlag
-          ttl
+          adFlag
+          cdFlag
+          answers {
+            name
+            rtype
+            class
+            ttl
+            data
+          }
+          authorities {
+            name
+            rtype
+            class
+            ttl
+            data
+          }
+          additionals {
+            name
+            rtype
+            class
+            ttl
+            data
+          }
+          edns {
+            udpPayloadSize
+            extendedRcode
+            version
+            dnssecOk
+            options {
+              code
+              data
+            }
+          }
         }
         ... on MalformedDnsRawEvent {
           time
@@ -489,6 +520,13 @@ query NetworkRawEvents(
           xid
           chaddr
           srcMac
+          op
+          htype
+          hops
+          flags
+          sname
+          file
+          ipTtl
         }
         ... on RadiusRawEvent {
           time
@@ -517,6 +555,12 @@ query NetworkRawEvents(
           nasId
           nasPortType
           message
+          acctStatusType
+          framedIp
+          callingStationId
+          calledStationId
+          nasPortId
+          acctSessionId
         }
         ... on IcmpRawEvent {
           time

@@ -34,7 +34,6 @@ query DnsRawEvents(
         respL2Bytes
         proto
         query
-        answer
         transId
         rtt
         qclass
@@ -44,7 +43,39 @@ query DnsRawEvents(
         tcFlag
         rdFlag
         raFlag
-        ttl
+        adFlag
+        cdFlag
+        answers {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        authorities {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        additionals {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        edns {
+          udpPayloadSize
+          extendedRcode
+          version
+          dnssecOk
+          options {
+            code
+            data
+          }
+        }
       }
     }
   }

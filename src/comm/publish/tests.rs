@@ -1559,7 +1559,7 @@ mod fixtures {
         let expected = build_expected_response::<Dhcp>(&ser_body, timestamp, sensor);
         assert_range_text_ends_with(
             &expected,
-            "\t2147483649\t0,26,43,60,77,94\taa:bb:cc:00:11:22",
+            "\t2147483649\t0,26,43,60,77,94\taa:bb:cc:00:11:22\t2\t1\t3\t32768\tboot.example\tboot.img\t64",
         );
         expected
     }
@@ -2997,7 +2997,6 @@ mod fixtures {
             orig_l2_bytes: 100,
             resp_l2_bytes: 200,
             query: "Hello Server".to_string(),
-            answer: vec!["1.1.1.1".to_string(), "2.2.2.2".to_string()],
             trans_id: 1,
             rtt: 1,
             qclass: 0,
@@ -3007,7 +3006,20 @@ mod fixtures {
             tc_flag: false,
             rd_flag: false,
             ra_flag: false,
-            ttl: vec![1; 5],
+            ad_flag: true,
+            cd_flag: true,
+            answers: vec![giganto_client::ingest::network::DnsResourceRecord {
+                name: "example.com".to_string(),
+                rtype: 1,
+                class: 1,
+                ttl: 3600,
+                data: giganto_client::ingest::network::DnsRecordData::Address(
+                    "1.1.1.1".parse().unwrap(),
+                ),
+            }],
+            authorities: vec![],
+            additionals: vec![],
+            edns: None,
         };
 
         bincode::serialize(&dns_body).unwrap()
@@ -3573,6 +3585,13 @@ mod fixtures {
             xid: 0x8000_0001,
             chaddr: vec![0x00, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e],
             src_mac: Some([0xaa, 0xbb, 0xcc, 0x00, 0x11, 0x22]),
+            op: 2,
+            htype: 1,
+            hops: 3,
+            flags: 32768,
+            sname: "boot.example".to_string(),
+            file: "boot.img".to_string(),
+            ip_ttl: Some(64),
         };
 
         bincode::serialize(&dhcp_body).unwrap()
@@ -3627,6 +3646,12 @@ mod fixtures {
             nas_id: "test_nas".to_string().into_bytes(),
             nas_port_type: 15,
             message: "test_message".to_string(),
+            acct_status_type: 3,
+            framed_ip: "10.0.0.9".parse().unwrap(),
+            calling_station_id: vec![0, 31, 255],
+            called_station_id: vec![0, 30, 254],
+            nas_port_id: vec![87, 128],
+            acct_session_id: vec![44, 129],
         };
 
         bincode::serialize(&radius_body).unwrap()
@@ -11211,4 +11236,91 @@ async fn closed_endpoint_subscriber_cleanup_preserves_a_replacement_sender() {
     let frame = receiver.try_recv().unwrap();
     assert!(frame.starts_with(&1_i64.to_le_bytes()));
     assert!(frame.ends_with(&[1, 2, 3]));
+}
+
+#[tokio::test]
+async fn unsupported_stream_records_succeed_without_subscribing_or_sending_records() {
+    init_crypto();
+
+    let temp_dir = tempfile::tempdir().expect("create publish temp dir");
+    let db =
+        Database::open(temp_dir.path(), &DbOptions::default()).expect("open publish test database");
+    let channels = new_stream_direct_channels();
+    let certs = build_test_certs();
+
+    let server = Server::new(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0), &certs);
+    let endpoint = Endpoint::server(server.server_config, server.server_address)
+        .expect("subscription endpoint");
+    let server_addr = endpoint.local_addr().expect("subscription local addr");
+
+    let client_endpoint = init_client();
+    let connecting = client_endpoint
+        .connect(server_addr, NODE1.server_name())
+        .expect("connecting to the subscription endpoint");
+    let (server_conn, client_conn) = tokio::join!(
+        async {
+            endpoint
+                .accept()
+                .await
+                .expect("incoming connection")
+                .await
+                .expect("server side connection")
+        },
+        async { connecting.await.expect("client side connection") },
+    );
+
+    for record in [
+        RequestStreamRecord::TcpSyn,
+        RequestStreamRecord::Mdns,
+        RequestStreamRecord::Nbns,
+        RequestStreamRecord::Ssdp,
+        RequestStreamRecord::Dhcpv6,
+        RequestStreamRecord::Llmnr,
+    ] {
+        for semi_supervised in [true, false] {
+            let result = if semi_supervised {
+                process_stream(
+                    db.clone(),
+                    server_conn.clone(),
+                    Some("sensor".to_string()),
+                    None,
+                    record,
+                    RequestSemiSupervisedStream {
+                        start: 0,
+                        sensor: Some(vec!["sensor".to_string()]),
+                    },
+                    channels.clone(),
+                    CancellationToken::new(),
+                )
+                .await
+            } else {
+                process_stream(
+                    db.clone(),
+                    server_conn.clone(),
+                    None,
+                    None,
+                    record,
+                    RequestTimeSeriesGeneratorStream {
+                        start: 0,
+                        sensor: Some("sensor".to_string()),
+                        id: "unsupported".to_string(),
+                        src_ip: None,
+                        dst_ip: None,
+                    },
+                    channels.clone(),
+                    CancellationToken::new(),
+                )
+                .await
+            };
+            assert!(result.is_ok(), "{record:?}: {result:?}");
+            assert!(channels.read().await.is_empty());
+        }
+    }
+    // Closing after all requests return lets accept_uni prove no stream was opened.
+    server_conn.close(0_u32.into(), b"done");
+    assert!(client_conn.accept_uni().await.is_err());
+    client_endpoint.close(0_u32.into(), b"done");
+    endpoint.close(0_u32.into(), b"done");
+    client_endpoint.wait_idle().await;
+    endpoint.wait_idle().await;
 }

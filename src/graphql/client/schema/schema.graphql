@@ -759,6 +759,34 @@ type DhcpRawEvent {
 	than necessarily the client. `null` when absent.
 	"""
 	srcMac: [Int!]
+	"""
+	BOOTP message operation code.
+	"""
+	op: Int!
+	"""
+	BOOTP hardware address type.
+	"""
+	htype: Int!
+	"""
+	BOOTP relay hop count.
+	"""
+	hops: Int!
+	"""
+	BOOTP flags.
+	"""
+	flags: Int!
+	"""
+	Server host name.
+	"""
+	sname: String!
+	"""
+	Boot file name.
+	"""
+	file: String!
+	"""
+	TTL of the `IPv4` packet carrying the message, or null when unknown.
+	"""
+	ipTtl: Int
 }
 
 type DhcpRawEventConnection {
@@ -788,6 +816,46 @@ type DhcpRawEventEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+EDNS metadata from the DNS OPT pseudo-record.
+"""
+type DnsEdns {
+	"""
+	Advertised UDP payload size in bytes.
+	"""
+	udpPayloadSize: Int!
+	"""
+	Extended DNS response code.
+	"""
+	extendedRcode: Int!
+	"""
+	EDNS version number.
+	"""
+	version: Int!
+	"""
+	DNSSEC OK flag from the OPT flags.
+	"""
+	dnssecOk: Boolean!
+	"""
+	EDNS options in wire order.
+	"""
+	options: [DnsEdnsOption!]!
+}
+
+"""
+An EDNS option's code and raw payload.
+"""
+type DnsEdnsOption {
+	"""
+	EDNS option code number.
+	"""
+	code: Int!
+	"""
+	Raw option payload as bytes.
+	"""
+	data: [Int!]!
 }
 
 type DnsEventEvent {
@@ -905,10 +973,6 @@ type DnsRawEvent {
 	"""
 	query: String!
 	"""
-	Answer
-	"""
-	answer: [String!]!
-	"""
 	Transaction ID
 	"""
 	transId: Int!
@@ -945,9 +1009,29 @@ type DnsRawEvent {
 	"""
 	raFlag: Boolean!
 	"""
-	Time to Live
+	Authenticated Data flag indicating DNSSEC validation.
 	"""
-	ttl: [Int!]!
+	adFlag: Boolean!
+	"""
+	Checking Disabled flag requesting no DNSSEC validation.
+	"""
+	cdFlag: Boolean!
+	"""
+	Resource records in the DNS answer section.
+	"""
+	answers: [DnsResourceRecord!]!
+	"""
+	Resource records in the DNS authority section.
+	"""
+	authorities: [DnsResourceRecord!]!
+	"""
+	Resource records in the DNS additional section, excluding OPT.
+	"""
+	additionals: [DnsResourceRecord!]!
+	"""
+	EDNS OPT pseudo-record, carried here and never in `additionals`.
+	"""
+	edns: DnsEdns
 }
 
 type DnsRawEventConnection {
@@ -977,6 +1061,32 @@ type DnsRawEventEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+A DNS resource record with its owner, metadata and value as text.
+"""
+type DnsResourceRecord {
+	"""
+	Owner name of the resource record.
+	"""
+	name: String!
+	"""
+	DNS resource record type number.
+	"""
+	rtype: Int!
+	"""
+	DNS resource record class number.
+	"""
+	class: Int!
+	"""
+	Time to live in seconds.
+	"""
+	ttl: StringNumberU32!
+	"""
+	Record value as text, using the DNS record data's Display form.
+	"""
+	data: String!
 }
 
 type DriverLoadEvent {
@@ -4351,6 +4461,30 @@ type RadiusRawEvent {
 	Message
 	"""
 	message: String!
+	"""
+	Acct-Status-Type attribute (40).
+	"""
+	acctStatusType: StringNumberU32!
+	"""
+	Framed-IP-Address attribute (8).
+	"""
+	framedIp: String!
+	"""
+	Calling-Station-Id attribute (31).
+	"""
+	callingStationId: [Int!]!
+	"""
+	Called-Station-Id attribute (30).
+	"""
+	calledStationId: [Int!]!
+	"""
+	NAS-Port-Id attribute (87).
+	"""
+	nasPortId: [Int!]!
+	"""
+	Acct-Session-Id attribute (44).
+	"""
+	acctSessionId: [Int!]!
 }
 
 type RadiusRawEventConnection {

@@ -58,6 +58,13 @@ query DhcpRawEvents(
         xid
         chaddr
         srcMac
+        op
+        htype
+        hops
+        flags
+        sname
+        file
+        ipTtl
       }
     }
   }
