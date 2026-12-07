@@ -29,8 +29,8 @@ use giganto_client::{
         log::Log,
         netflow::{Netflow5, Netflow9},
         network::{
-            Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap,
-            MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
+            Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, Llmnr,
+            MalformedDns, Mdns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
         },
         sysmon::{
             DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -260,6 +260,9 @@ fn open_kind_store<'db>(db: &'db Database, kind: &str) -> Result<KindStore<'db>,
         }
         RawEventKind::Arp => open::<Arp>(db.arp_store(), "arp", Event),
         RawEventKind::TcpSyn => open::<TcpSyn>(db.tcp_syn_store(), "tcp syn", Event),
+        RawEventKind::Mdns => open::<Mdns>(db.mdns_store(), "mdns", Event),
+        RawEventKind::Llmnr => open::<Llmnr>(db.llmnr_store(), "llmnr", Event),
+
         RawEventKind::Dhcpv6 => open::<Dhcpv6>(db.dhcpv6_store(), "dhcpv6", Event),
         RawEventKind::Radius => open::<Radius>(db.radius_store(), "radius", Event),
         RawEventKind::Icmp => open::<Icmp>(db.icmp_store(), "icmp", Event),

@@ -104,7 +104,7 @@ const PEER_CUSTOMER_DATA_DELETION_RESULT_QUERY: &str = r"
     }
 ";
 
-const PIGLET_COLUMN_FAMILIES: [&str; 24] = [
+const PIGLET_COLUMN_FAMILIES: [&str; 26] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -129,6 +129,8 @@ const PIGLET_COLUMN_FAMILIES: [&str; 24] = [
     "arp",
     "tcp syn",
     "dhcpv6",
+    "mdns",
+    "llmnr",
 ];
 
 const REPRODUCE_COLUMN_FAMILIES: [&str; 18] = [

@@ -1,0 +1,3 @@
+query SearchMdnsRawEvents($filter: SearchFilter!) {
+  searchMdnsRawEvents(filter: $filter)
+}

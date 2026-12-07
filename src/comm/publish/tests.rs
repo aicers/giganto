@@ -22,8 +22,8 @@ use giganto_client::{
         netflow::{Netflow5, Netflow9},
         network::{
             Arp, Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dhcpv6, Dns, Ftp, FtpCommand, Http,
-            Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh,
-            TcpSyn, Tls,
+            Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb,
+            Smtp, Ssh, TcpSyn, Tls,
         },
         sysmon::{
             DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -1884,6 +1884,14 @@ mod fixtures {
             build_expected: build_tcp_syn_range_expected,
         },
         RangeCaseSpec {
+            kind: "mdns",
+            build_expected: build_mdns_range_expected,
+        },
+        RangeCaseSpec {
+            kind: "llmnr",
+            build_expected: build_llmnr_range_expected,
+        },
+        RangeCaseSpec {
             kind: "dhcpv6",
             build_expected: build_dhcpv6_range_expected,
         },
@@ -2093,6 +2101,18 @@ mod fixtures {
             insert: insert_tcp_syn_stream,
             build_expected: build_expected_response::<TcpSyn>,
             validate_payload: Some(validate_csv_payload_with_sensor::<TcpSyn>),
+        },
+        RawEventCase {
+            kind: "mdns",
+            insert: insert_mdns_stream,
+            build_expected: build_expected_response::<Mdns>,
+            validate_payload: Some(validate_csv_payload_with_sensor::<Mdns>),
+        },
+        RawEventCase {
+            kind: "llmnr",
+            insert: insert_llmnr_stream,
+            build_expected: build_expected_response::<Llmnr>,
+            validate_payload: Some(validate_csv_payload_with_sensor::<Llmnr>),
         },
         RawEventCase {
             kind: "dhcpv6",
@@ -2678,6 +2698,24 @@ mod fixtures {
             timestamp,
             |db| db.tcp_syn_store().unwrap(),
             insert_tcp_syn_raw_event,
+        )
+    }
+    pub(super) fn insert_mdns_stream(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
+        insert_stream_from_store(
+            db,
+            sensor,
+            timestamp,
+            |db| db.mdns_store().unwrap(),
+            insert_mdns_raw_event,
+        )
+    }
+    pub(super) fn insert_llmnr_stream(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
+        insert_stream_from_store(
+            db,
+            sensor,
+            timestamp,
+            |db| db.llmnr_store().unwrap(),
+            insert_llmnr_raw_event,
         )
     }
 
@@ -3583,6 +3621,16 @@ mod fixtures {
         body.resp_addr = "31.3.245.133".parse().unwrap();
         bincode::serialize(&body).unwrap()
     }
+    pub(super) fn gen_mdns_raw_event() -> Vec<u8> {
+        let mut body = crate::graphql::network::tests::mdns_body(FIXED_RAW_EVENT_START_TIME_NANOS);
+        body.resp_addr = "31.3.245.133".parse().unwrap();
+        bincode::serialize(&body).unwrap()
+    }
+    pub(super) fn gen_llmnr_raw_event() -> Vec<u8> {
+        let mut body = crate::graphql::network::tests::llmnr_body(FIXED_RAW_EVENT_START_TIME_NANOS);
+        body.resp_addr = "31.3.245.133".parse().unwrap();
+        bincode::serialize(&body).unwrap()
+    }
 
     pub(super) fn build_tcp_syn_range_expected(
         db: &Database,
@@ -3591,6 +3639,22 @@ mod fixtures {
     ) -> Vec<u8> {
         let body = insert_tcp_syn_raw_event(&db.tcp_syn_store().unwrap(), sensor, timestamp);
         build_expected_response::<TcpSyn>(&body, timestamp, sensor)
+    }
+    pub(super) fn build_mdns_range_expected(
+        db: &Database,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        let body = insert_mdns_raw_event(&db.mdns_store().unwrap(), sensor, timestamp);
+        build_expected_response::<Mdns>(&body, timestamp, sensor)
+    }
+    pub(super) fn build_llmnr_range_expected(
+        db: &Database,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        let body = insert_llmnr_raw_event(&db.llmnr_store().unwrap(), sensor, timestamp);
+        build_expected_response::<Llmnr>(&body, timestamp, sensor)
     }
 
     pub(super) fn gen_dhcpv6_raw_event() -> Vec<u8> {
@@ -3901,6 +3965,20 @@ mod fixtures {
         timestamp: i64,
     ) -> Vec<u8> {
         insert_network_raw_event(store, sensor, timestamp, gen_tcp_syn_raw_event)
+    }
+    pub(super) fn insert_mdns_raw_event(
+        store: &RawEventStore<Mdns>,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        insert_network_raw_event(store, sensor, timestamp, gen_mdns_raw_event)
+    }
+    pub(super) fn insert_llmnr_raw_event(
+        store: &RawEventStore<Llmnr>,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        insert_network_raw_event(store, sensor, timestamp, gen_llmnr_raw_event)
     }
 
     pub(super) fn insert_dhcpv6_raw_event(
@@ -4573,6 +4651,18 @@ mod fixtures {
                 semi_payload: gen_tcp_syn_raw_event,
                 direct_payload: gen_tcp_syn_raw_event,
                 insert_db: insert_tcp_syn_stream,
+            },
+            NetworkStreamCase {
+                record_type: RequestStreamRecord::Mdns,
+                semi_payload: gen_mdns_raw_event,
+                direct_payload: gen_mdns_raw_event,
+                insert_db: insert_mdns_stream,
+            },
+            NetworkStreamCase {
+                record_type: RequestStreamRecord::Llmnr,
+                semi_payload: gen_llmnr_raw_event,
+                direct_payload: gen_llmnr_raw_event,
+                insert_db: insert_llmnr_stream,
             },
             NetworkStreamCase {
                 record_type: RequestStreamRecord::Dhcpv6,
@@ -11371,12 +11461,7 @@ async fn unsupported_stream_records_succeed_without_subscribing_or_sending_recor
         async { connecting.await.expect("client side connection") },
     );
 
-    for record in [
-        RequestStreamRecord::Mdns,
-        RequestStreamRecord::Nbns,
-        RequestStreamRecord::Ssdp,
-        RequestStreamRecord::Llmnr,
-    ] {
+    for record in [RequestStreamRecord::Nbns, RequestStreamRecord::Ssdp] {
         for semi_supervised in [true, false] {
             let result = if semi_supervised {
                 process_stream(
@@ -11437,6 +11522,14 @@ async fn tcp_syn_and_dhcpv6_all_sensor_streams_deliver_both_sensors() {
                 (
                     RequestStreamRecord::TcpSyn,
                     gen_tcp_syn_raw_event as fn() -> Vec<u8>,
+                ),
+                (
+                    RequestStreamRecord::Mdns,
+                    gen_mdns_raw_event as fn() -> Vec<u8>,
+                ),
+                (
+                    RequestStreamRecord::Llmnr,
+                    gen_llmnr_raw_event as fn() -> Vec<u8>,
                 ),
                 (
                     RequestStreamRecord::Dhcpv6,

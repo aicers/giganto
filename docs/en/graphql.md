@@ -132,6 +132,56 @@ serde JSON representation. `exportType: "csv"` writes tab-separated storage
 time and sensor followed by the client's text form, including JSON columns
 for DHCPv6 nested values. Statistics accepts `tcp_syn` and `dhcpv6`.
 
+## mDNS and LLMNR messages
+
+Use `mdnsRawEvents` and `llmnrRawEvents` with `NetworkFilter` for paged reads,
+or `searchMdnsRawEvents` and `searchLlmnrRawEvents` with `SearchFilter` for
+matching storage times. Cluster peers return the same fields and values.
+`networkRawEvents` includes `MdnsRawEvent` and `LlmnrRawEvent` after
+`Dhcpv6RawEvent` in its union. It orders records by storage timestamp, then
+kind number: mDNS is 23 and LLMNR is 24, without changing existing numbers.
+Union cursors are `base64(storage key):kind number`; forward and backward
+pages follow the same total order and return ascending edges. Old untagged
+cursors remain accepted. Per-kind queries use plain base64 storage-key cursors.
+Pass cursors unchanged to `after` or `before`.
+
+Each record is one message: queries, responses and unsolicited announcements
+are separate records. IPv6 messages appear only from sensors with IPv6 enabled.
+Address and port filters map to the sender's `origAddr` and `origPort` and
+the receiver's `respAddr` and `respPort`. The receiver may be a multicast group.
+
+Both objects expose these fields in order:
+
+| Field | Type and meaning |
+| --- | --- |
+| `time` | `DateTime!`, storage-key timestamp for ranges and ordering |
+| `origAddr`, `origPort` | `String!`, `Int!`, packet sender address and port |
+| `respAddr`, `respPort` | `String!`, `Int!`, packet receiver address and port |
+| `startTime` | `DateTime!`, packet time retained on key collisions |
+| `ethSrcMac` | Nullable lowercase colon-separated MAC string |
+| `transId` | `Int!`, header transaction identifier |
+| `flags` | `Int!`, header flags word as carried |
+| `questions` | `[DnsQuestion!]!`, questions in wire order |
+| `answers`, `authorities`, `additionals` | `[DnsResourceRecord!]!`, sections |
+| `edns` | Nullable `DnsEdns`, OPT outside `additionals` |
+
+`DnsQuestion` has `name: String!`, `qtype: Int!` and `qclass: Int!`.
+The question's `qclass` and resource record's `class` preserve the mDNS
+unicast-response (QU) and cache-flush bits (0x8000) as carried.
+`flags` preserves QR, opcode, AA, TC and rcode for mDNS; QR, opcode, C, TC,
+T and rcode for LLMNR. All lists may be empty. `DnsResourceRecord`, `DnsEdns`
+and `DnsEdnsOption` are shared with DNS; see [DNS records](#dns-dhcp-and-radius-records)
+for their fields. In particular, record `data` uses the client's Display text.
+
+Export protocols are `mdns` and `llmnr`, both supporting address filters.
+JSON writes `time`, `sensor`, then the record fields in order using snake_case.
+`eth_src_mac` is a lowercase colon-separated string or `null`; absent `edns`
+is `null`. Questions, record sections and EDNS use the client's default serde
+representation, as DNS export does. `exportType: "csv"` writes tab-separated
+storage time and sensor followed by the client's text form.
+Statistics accepts `mdns` and `llmnr`. Retention and sensor customer data
+deletion cover both stores.
+
 ## Endpoint host state
 
 The endpoint entry accepts senta-protocol host-state kinds 1300–1313 at schema

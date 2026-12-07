@@ -1199,6 +1199,24 @@ type DnsEventEventEdge {
 }
 
 """
+A DNS question with its name, type and class as carried.
+"""
+type DnsQuestion {
+	"""
+	Question name.
+	"""
+	name: String!
+	"""
+	DNS question type number.
+	"""
+	qtype: Int!
+	"""
+	Class as carried, preserving the mDNS unicast-response QU bit (0x8000).
+	"""
+	qclass: Int!
+}
+
+"""
 Represents an event extracted from the DNS protocol.
 """
 type DnsRawEvent {
@@ -3266,6 +3284,100 @@ type LdapRawEventEdge {
 	cursor: String!
 }
 
+"""
+A single LLMNR message, including queries, responses and unsolicited announcements.
+
+A response and its query are separate records. `IPv6` messages appear only
+from sensors with `IPv6` enabled.
+"""
+type LlmnrRawEvent {
+	"""
+	Storage-key timestamp used for ranges, cursors and merge ordering.
+	"""
+	time: DateTime!
+	"""
+	Packet sender address.
+	"""
+	origAddr: String!
+	"""
+	Packet sender port.
+	"""
+	origPort: Int!
+	"""
+	Packet receiver address, which may be the multicast group.
+	"""
+	respAddr: String!
+	"""
+	Packet receiver port.
+	"""
+	respPort: Int!
+	"""
+	Packet time supplied by the sensor, unchanged on storage-key collisions.
+	"""
+	startTime: DateTime!
+	"""
+	Lowercase colon-separated Ethernet source MAC, or null without an Ethernet header.
+	"""
+	ethSrcMac: String
+	"""
+	Header transaction identifier.
+	"""
+	transId: Int!
+	"""
+	Header flags word as carried: QR, opcode, C, TC, T and rcode.
+	"""
+	flags: Int!
+	"""
+	Questions in wire order; qclass preserves the mDNS QU bit (0x8000).
+	"""
+	questions: [DnsQuestion!]!
+	"""
+	Answer records; class preserves the mDNS cache-flush bit (0x8000).
+	"""
+	answers: [DnsResourceRecord!]!
+	"""
+	Authority records; class preserves the mDNS cache-flush bit (0x8000).
+	"""
+	authorities: [DnsResourceRecord!]!
+	"""
+	Additional records excluding the EDNS OPT pseudo-record.
+	"""
+	additionals: [DnsResourceRecord!]!
+	"""
+	EDNS OPT pseudo-record, carried here and never in additionals; null when absent.
+	"""
+	edns: DnsEdns
+}
+
+type LlmnrRawEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [LlmnrRawEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [LlmnrRawEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type LlmnrRawEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: LlmnrRawEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
 input LogFilter {
 	time: TimeRange
 	sensor: String!
@@ -3441,6 +3553,100 @@ type MalformedDnsRawEventEdge {
 	The item at the end of the edge
 	"""
 	node: MalformedDnsRawEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+A single mDNS message, including queries, responses and unsolicited announcements.
+
+A response and its query are separate records. `IPv6` messages appear only
+from sensors with `IPv6` enabled.
+"""
+type MdnsRawEvent {
+	"""
+	Storage-key timestamp used for ranges, cursors and merge ordering.
+	"""
+	time: DateTime!
+	"""
+	Packet sender address.
+	"""
+	origAddr: String!
+	"""
+	Packet sender port.
+	"""
+	origPort: Int!
+	"""
+	Packet receiver address, which may be the multicast group.
+	"""
+	respAddr: String!
+	"""
+	Packet receiver port.
+	"""
+	respPort: Int!
+	"""
+	Packet time supplied by the sensor, unchanged on storage-key collisions.
+	"""
+	startTime: DateTime!
+	"""
+	Lowercase colon-separated Ethernet source MAC, or null without an Ethernet header.
+	"""
+	ethSrcMac: String
+	"""
+	Header transaction identifier.
+	"""
+	transId: Int!
+	"""
+	Header flags word as carried: QR, opcode, AA, TC and rcode.
+	"""
+	flags: Int!
+	"""
+	Questions in wire order; qclass preserves the mDNS QU bit (0x8000).
+	"""
+	questions: [DnsQuestion!]!
+	"""
+	Answer records; class preserves the mDNS cache-flush bit (0x8000).
+	"""
+	answers: [DnsResourceRecord!]!
+	"""
+	Authority records; class preserves the mDNS cache-flush bit (0x8000).
+	"""
+	authorities: [DnsResourceRecord!]!
+	"""
+	Additional records excluding the EDNS OPT pseudo-record.
+	"""
+	additionals: [DnsResourceRecord!]!
+	"""
+	EDNS OPT pseudo-record, carried here and never in additionals; null when absent.
+	"""
+	edns: DnsEdns
+}
+
+type MdnsRawEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [MdnsRawEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [MdnsRawEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type MdnsRawEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: MdnsRawEvent!
 	"""
 	A cursor for use in pagination
 	"""
@@ -3788,7 +3994,7 @@ input NetworkFilter {
 	respPort: PortRange
 }
 
-union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent | ArpRawEvent | TcpSynRawEvent | Dhcpv6RawEvent
+union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent | ArpRawEvent | TcpSynRawEvent | Dhcpv6RawEvent | MdnsRawEvent | LlmnrRawEvent
 
 type NetworkRawEventsConnection {
 	"""
@@ -4461,6 +4667,14 @@ type Query {
 	"""
 	tcpSynRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): TcpSynRawEventConnection!
 	"""
+	Returns paginated LLMNR messages matching the network filter.
+	"""
+	llmnrRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): LlmnrRawEventConnection!
+	"""
+	Returns paginated mDNS messages matching the network filter.
+	"""
+	mdnsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): MdnsRawEventConnection!
+	"""
 	Returns paginated `DHCPv6` messages, including their relay layers and scoped options.
 	"""
 	dhcpv6RawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): Dhcpv6RawEventConnection!
@@ -4490,6 +4704,14 @@ type Query {
 	Returns storage times of TCP SYN fingerprints matching the search filter.
 	"""
 	searchTcpSynRawEvents(filter: SearchFilter!): [DateTime!]!
+	"""
+	Returns storage times of LLMNR messages matching the search filter.
+	"""
+	searchLlmnrRawEvents(filter: SearchFilter!): [DateTime!]!
+	"""
+	Returns storage times of mDNS messages matching the search filter.
+	"""
+	searchMdnsRawEvents(filter: SearchFilter!): [DateTime!]!
 	"""
 	Returns storage times of `DHCPv6` messages matching the search filter.
 	"""
@@ -4537,7 +4759,7 @@ type Query {
 	When provided, `protocols` must contain only the following `RawEventKind`
 	strings supported by the statistics API: `conn`, `dns`, `malformed_dns`,
 	`radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
-	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `endpoint_host_state`, or `statistics`.
+	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `mdns`, `llmnr`, `endpoint_host_state`, or `statistics`.
 	Invalid values are rejected at runtime.
 	"""
 	statistics(sensors: [String!]!, time: TimeRange, protocols: [String!], requestFromPeer: Boolean): [StatisticsRawEvent!]!

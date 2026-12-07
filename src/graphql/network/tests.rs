@@ -9111,6 +9111,26 @@ async fn merged_query_read_errors_for_every_kind() {
         }
     );
     check_kind!(
+        giganto_client::ingest::network::Mdns,
+        mdns_store,
+        |s: &RawEventStore<giganto_client::ingest::network::Mdns>| {
+            let mut key = b"src 1\0".to_vec();
+            key.extend_from_slice(&time.to_be_bytes());
+            s.append(&key, &bincode::serialize(&mdns_body(time)).unwrap())
+                .unwrap();
+        }
+    );
+    check_kind!(
+        giganto_client::ingest::network::Llmnr,
+        llmnr_store,
+        |s: &RawEventStore<giganto_client::ingest::network::Llmnr>| {
+            let mut key = b"src 1\0".to_vec();
+            key.extend_from_slice(&time.to_be_bytes());
+            s.append(&key, &bincode::serialize(&llmnr_body(time)).unwrap())
+                .unwrap();
+        }
+    );
+    check_kind!(
         giganto_client::ingest::network::Dhcpv6,
         dhcpv6_store,
         |s: &RawEventStore<giganto_client::ingest::network::Dhcpv6>| {
@@ -10931,5 +10951,892 @@ async fn network_union_accepts_legacy_cursors_and_rejects_invalid_kind_cursors()
             assert!(!response.errors.is_empty(), "{cursor}");
             assert_eq!(response.data, async_graphql::Value::Null);
         }
+    }
+}
+
+/// Creates a Mdns fixture with every DNS data variant and section populated.
+#[must_use]
+pub(crate) fn mdns_body(start_time: i64) -> giganto_client::ingest::network::Mdns {
+    let dns = structured_dns_body();
+    giganto_client::ingest::network::Mdns {
+        orig_addr: "192.168.4.76".parse().unwrap(),
+        orig_port: 5353,
+        resp_addr: "224.0.0.251".parse().unwrap(),
+        resp_port: 5353,
+        start_time,
+        eth_src_mac: Some([0, 26, 43, 60, 77, 94]),
+        trans_id: 65535,
+        flags: 0x8400,
+        questions: vec![
+            giganto_client::ingest::network::DnsQuestion {
+                name: "host.local".to_string(),
+                qtype: 1,
+                qclass: 32769,
+            },
+            giganto_client::ingest::network::DnsQuestion {
+                name: "_service._tcp.local".to_string(),
+                qtype: 12,
+                qclass: 1,
+            },
+        ],
+        answers: dns.answers,
+        authorities: dns.authorities,
+        additionals: dns.additionals,
+        edns: dns.edns,
+    }
+}
+
+/// Creates an empty Mdns message with nullable fields absent.
+#[must_use]
+pub(crate) fn empty_mdns_body(start_time: i64) -> giganto_client::ingest::network::Mdns {
+    giganto_client::ingest::network::Mdns {
+        eth_src_mac: None,
+        questions: vec![],
+        answers: vec![],
+        authorities: vec![],
+        additionals: vec![],
+        edns: None,
+        ..mdns_body(start_time)
+    }
+}
+
+const MDNS_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac transId flags questions { name qtype qclass } answers { name rtype class ttl data } authorities { name rtype class ttl data } additionals { name rtype class ttl data } edns { udpPayloadSize extendedRcode version dnssecOk options { code data } }";
+
+fn expected_mdns(empty: bool) -> serde_json::Value {
+    let body = if empty {
+        empty_mdns_body(FIXED_TIME1_NANOS)
+    } else {
+        mdns_body(FIXED_TIME1_NANOS)
+    };
+    let records = |records: Vec<giganto_client::ingest::network::DnsResourceRecord>| {
+        records.into_iter().map(|r| serde_json::json!({"name": r.name, "rtype": r.rtype, "class": r.class, "ttl": r.ttl.to_string(), "data": r.data.to_string()})).collect::<Vec<_>>()
+    };
+    serde_json::json!({
+        "time": FIXED_TIME1, "origAddr": body.orig_addr.to_string(), "origPort": body.orig_port,
+        "respAddr": body.resp_addr.to_string(), "respPort": body.resp_port, "startTime": FIXED_TIME1,
+        "ethSrcMac": if empty { None } else { Some("00:1a:2b:3c:4d:5e") }, "transId": body.trans_id, "flags": body.flags,
+        "questions": body.questions, "answers": records(body.answers), "authorities": records(body.authorities),
+        "additionals": records(body.additionals), "edns": body.edns.map(|e| serde_json::json!({
+            "udpPayloadSize": e.udp_payload_size, "extendedRcode": e.extended_rcode, "version": e.version, "dnssecOk": e.dnssec_ok, "options": e.options
+        }))
+    })
+}
+
+/// Creates a Llmnr fixture with every DNS data variant and section populated.
+#[must_use]
+pub(crate) fn llmnr_body(start_time: i64) -> giganto_client::ingest::network::Llmnr {
+    let dns = structured_dns_body();
+    giganto_client::ingest::network::Llmnr {
+        orig_addr: "192.168.4.76".parse().unwrap(),
+        orig_port: 5355,
+        resp_addr: "224.0.0.252".parse().unwrap(),
+        resp_port: 5355,
+        start_time,
+        eth_src_mac: Some([0, 26, 43, 60, 77, 94]),
+        trans_id: 65535,
+        flags: 0x8400,
+        questions: vec![
+            giganto_client::ingest::network::DnsQuestion {
+                name: "host.local".to_string(),
+                qtype: 1,
+                qclass: 32769,
+            },
+            giganto_client::ingest::network::DnsQuestion {
+                name: "_service._tcp.local".to_string(),
+                qtype: 12,
+                qclass: 1,
+            },
+        ],
+        answers: dns.answers,
+        authorities: dns.authorities,
+        additionals: dns.additionals,
+        edns: dns.edns,
+    }
+}
+
+/// Creates an empty Llmnr message with nullable fields absent.
+#[must_use]
+pub(crate) fn empty_llmnr_body(start_time: i64) -> giganto_client::ingest::network::Llmnr {
+    giganto_client::ingest::network::Llmnr {
+        eth_src_mac: None,
+        questions: vec![],
+        answers: vec![],
+        authorities: vec![],
+        additionals: vec![],
+        edns: None,
+        ..llmnr_body(start_time)
+    }
+}
+
+const LLMNR_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac transId flags questions { name qtype qclass } answers { name rtype class ttl data } authorities { name rtype class ttl data } additionals { name rtype class ttl data } edns { udpPayloadSize extendedRcode version dnssecOk options { code data } }";
+
+fn expected_llmnr(empty: bool) -> serde_json::Value {
+    let body = if empty {
+        empty_llmnr_body(FIXED_TIME1_NANOS)
+    } else {
+        llmnr_body(FIXED_TIME1_NANOS)
+    };
+    let records = |records: Vec<giganto_client::ingest::network::DnsResourceRecord>| {
+        records.into_iter().map(|r| serde_json::json!({"name": r.name, "rtype": r.rtype, "class": r.class, "ttl": r.ttl.to_string(), "data": r.data.to_string()})).collect::<Vec<_>>()
+    };
+    serde_json::json!({
+        "time": FIXED_TIME1, "origAddr": body.orig_addr.to_string(), "origPort": body.orig_port,
+        "respAddr": body.resp_addr.to_string(), "respPort": body.resp_port, "startTime": FIXED_TIME1,
+        "ethSrcMac": if empty { None } else { Some("00:1a:2b:3c:4d:5e") }, "transId": body.trans_id, "flags": body.flags,
+        "questions": body.questions, "answers": records(body.answers), "authorities": records(body.authorities),
+        "additionals": records(body.additionals), "edns": body.edns.map(|e| serde_json::json!({
+            "udpPayloadSize": e.udp_payload_size, "extendedRcode": e.extended_rcode, "version": e.version, "dnssecOk": e.dnssec_ok, "options": e.options
+        }))
+    })
+}
+
+#[tokio::test]
+async fn mdns_empty_values() {
+    use crate::storage::StorageKey;
+    let schema = TestSchema::new();
+    let body = empty_mdns_body(FIXED_TIME1_NANOS);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    schema
+        .db
+        .mdns_store()
+        .unwrap()
+        .append(&key, &bincode::serialize(&body).unwrap())
+        .unwrap();
+    let query = format!(
+        r#"{{ mdnsRawEvents(filter: {{ sensor: "src 1" }}) {{ edges {{ node {{ {MDNS_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    assert_eq!(
+        data["mdnsRawEvents"]["edges"][0]["node"],
+        expected_mdns(true)
+    );
+}
+
+#[tokio::test]
+async fn llmnr_empty_values() {
+    use crate::storage::StorageKey;
+    let schema = TestSchema::new();
+    let body = empty_llmnr_body(FIXED_TIME1_NANOS);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    schema
+        .db
+        .llmnr_store()
+        .unwrap()
+        .append(&key, &bincode::serialize(&body).unwrap())
+        .unwrap();
+    let query = format!(
+        r#"{{ llmnrRawEvents(filter: {{ sensor: "src 1" }}) {{ edges {{ node {{ {LLMNR_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    assert_eq!(
+        data["llmnrRawEvents"]["edges"][0]["node"],
+        expected_llmnr(true)
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn mdns_collision_pagination_search_filters_and_network_merge() {
+    use crate::{
+        datetime::DateTime,
+        storage::{StorageKey, UniqueAppend},
+    };
+
+    let schema = TestSchema::new();
+    let store = schema.db.mdns_store().unwrap();
+    let first = mdns_body(FIXED_TIME1_NANOS);
+    let mut second = first.clone();
+    second.eth_src_mac = Some([0x11; 6]);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    for (body, expected) in [
+        (&first, UniqueAppend::Stored(FIXED_TIME1_NANOS)),
+        (&second, UniqueAppend::Stored(FIXED_TIME1_NANOS + 1)),
+        (&first, UniqueAppend::Duplicate(FIXED_TIME1_NANOS)),
+    ] {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    insert_dns_raw_event(
+        &schema.db.dns_store().unwrap(),
+        "src 1",
+        FIXED_TIME1_NANOS + 2,
+    );
+    let query = format!(
+        r#"{{ mdnsRawEvents(filter: {{ sensor: "src 1" }}, first: 1) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ {MDNS_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let node = &data["mdnsRawEvents"]["edges"][0]["node"];
+    assert_eq!(node, &expected_mdns(false));
+    assert_eq!(data["mdnsRawEvents"]["pageInfo"]["hasNextPage"], true);
+    let cursor = data["mdnsRawEvents"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap();
+    let query = format!(
+        r#"{{ mdnsRawEvents(filter: {{ sensor: "src 1" }}, after: "{cursor}", first: 1) {{ edges {{ node {{ {MDNS_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let shifted = DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string();
+    let node = &data["mdnsRawEvents"]["edges"][0]["node"];
+    assert_eq!(node["time"], shifted);
+    assert_eq!(node["startTime"], FIXED_TIME1);
+    assert_eq!(node["ethSrcMac"], "11:11:11:11:11:11");
+    for filter in [
+        r#"origAddr: { start: "224.0.0.251" }"#.to_string(),
+        r#"respAddr: { end: "224.0.0.251" }"#.to_string(),
+        "origPort: { start: 60000 }".to_string(),
+        "respPort: { end: 1 }".to_string(),
+        format!(r#"time: {{ start: "{FIXED_TIME1}", end: "{FIXED_TIME1}" }}"#),
+    ] {
+        assert_raw_event_empty(
+            &schema,
+            "mdnsRawEvents",
+            &format!(r#"sensor: "src 1" {filter}"#),
+            "time",
+        )
+        .await;
+    }
+    let filter = format!(
+        r#"sensor: "src 1" time: {{ start: "{shifted}", end: "{FIXED_TIME2}" }} origAddr: {{ start: "192.168.4.76", end: "224.0.0.251" }} respAddr: {{ start: "224.0.0.251", end: "239.255.255.255" }} origPort: {{ start: 1, end: 60000 }} respPort: {{ start: 1, end: 60000 }}"#
+    );
+    assert_raw_event_expected(
+        &schema,
+        "mdnsRawEvents",
+        &filter,
+        "time",
+        &format!(r#"{{mdnsRawEvents: {{edges: [{{node: {{time: "{shifted}"}}}}]}}}}"#),
+    )
+    .await;
+    assert_raw_event_empty(&schema, "mdnsRawEvents", r#"sensor: "other""#, "time").await;
+    for (extra, matches) in [
+        ("", true),
+        (
+            r#"origAddr: { start: "192.168.4.76", end: "224.0.0.251" } respAddr: { start: "224.0.0.251", end: "239.255.255.255" }"#,
+            true,
+        ),
+        (r#"origAddr: { start: "224.0.0.251" }"#, false),
+        (r#"respAddr: { end: "224.0.0.251" }"#, false),
+        ("origPort: { start: 0 }", true),
+        ("respPort: { start: 0 }", true),
+        // Network records expose no text for keyword searches.
+        (r#"keyword: "AA:BB:CC""#, false),
+    ] {
+        let query = format!(
+            r#"{{ searchMdnsRawEvents(filter: {{ sensor: "src 1" times: ["{FIXED_TIME1}", "{shifted}", "{FIXED_TIME2}"] {extra} }}) }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let expected = if matches {
+            serde_json::json!([FIXED_TIME1, shifted])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(data["searchMdnsRawEvents"], expected);
+    }
+    for pagination in ["first: 3", "last: 3"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ edges {{ node {{ __typename ... on MdnsRawEvent {{ time startTime }} ... on DnsRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let edges = data["networkRawEvents"]["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 3);
+        assert_eq!(edges[0]["node"]["time"], FIXED_TIME1);
+        assert_eq!(edges[1]["node"]["time"], shifted);
+        assert_eq!(edges[1]["node"]["startTime"], FIXED_TIME1);
+        assert_eq!(edges[2]["node"]["__typename"], "DnsRawEvent");
+    }
+    for pagination in ["first: 1", "last: 1"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ pageInfo {{ startCursor endCursor }} edges {{ node {{ __typename }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let (argument, cursor) = if pagination.starts_with("first") {
+            ("after", "endCursor")
+        } else {
+            ("before", "startCursor")
+        };
+        let cursor = data["networkRawEvents"]["pageInfo"][cursor]
+            .as_str()
+            .unwrap();
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}, {argument}: "{cursor}") {{ edges {{ node {{ ... on MdnsRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        assert_eq!(
+            data["networkRawEvents"]["edges"][0]["node"]["time"],
+            shifted
+        );
+    }
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+async fn mdns_cluster_paged_union_and_search_preserve_fields() {
+    use serde_json::json;
+    let mut peer = mockito::Server::new_async().await;
+    let schema = TestSchema::new_with_graphql_peer(peer.socket_address().port());
+    let after = "opaque-peer-cursor:19";
+    for union in [false, true] {
+        let root = if union {
+            "networkRawEvents"
+        } else {
+            "mdnsRawEvents"
+        };
+        let mut nodes = vec![expected_mdns(false), expected_mdns(true)];
+        nodes[1]["time"] = json!("2026-01-01T00:00:00.000000001Z");
+        if union {
+            for node in &mut nodes {
+                node["__typename"] = json!("MdnsRawEvent");
+            }
+        }
+        let mock = peer.mock("POST", "/graphql")
+            .match_body(mockito::Matcher::PartialJson(json!({"variables": {"after": after, "first": 2}})))
+            .with_status(200).with_body(json!({"data": {root: {
+            "pageInfo": {"hasPreviousPage": false, "hasNextPage": false, "startCursor": "cursor1", "endCursor": "cursor2"},
+            "edges": [{"cursor": "cursor1", "node": nodes[0]}, {"cursor": "cursor2", "node": nodes[1]}]
+        }}}).to_string()).create_async().await;
+        let fields = if union {
+            format!("__typename ... on MdnsRawEvent {{ {MDNS_FIELDS} }}")
+        } else {
+            MDNS_FIELDS.to_string()
+        };
+        let data = arp_query(&schema, &format!(r#"{{ {root}(filter: {{ sensor: "src 2" }}, after: "{after}", first: 2) {{ pageInfo {{ startCursor endCursor }} edges {{ cursor node {{ {fields} }} }} }} }}"#)).await;
+        assert_eq!(data[root]["pageInfo"]["startCursor"], "cursor1");
+        assert_eq!(data[root]["pageInfo"]["endCursor"], "cursor2");
+        assert_eq!(data[root]["edges"][0]["cursor"], "cursor1");
+        assert_eq!(data[root]["edges"][1]["cursor"], "cursor2");
+        for (edge, node) in data[root]["edges"].as_array().unwrap().iter().zip(nodes) {
+            assert_eq!(edge["node"], node);
+        }
+        mock.assert_async().await;
+        mock.remove_async().await;
+    }
+    let mock = peer
+        .mock("POST", "/graphql")
+        .with_status(200)
+        .with_body(json!({"data": {"searchMdnsRawEvents": [FIXED_TIME1]}}).to_string())
+        .create_async()
+        .await;
+    let data = arp_query(
+        &schema,
+        &format!(
+            r#"{{ searchMdnsRawEvents(filter: {{ sensor: "src 2", times: ["{FIXED_TIME1}"] }}) }}"#
+        ),
+    )
+    .await;
+    assert_eq!(data["searchMdnsRawEvents"], json!([FIXED_TIME1]));
+    mock.assert_async().await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn llmnr_collision_pagination_search_filters_and_network_merge() {
+    use crate::{
+        datetime::DateTime,
+        storage::{StorageKey, UniqueAppend},
+    };
+
+    let schema = TestSchema::new();
+    let store = schema.db.llmnr_store().unwrap();
+    let first = llmnr_body(FIXED_TIME1_NANOS);
+    let mut second = first.clone();
+    second.eth_src_mac = Some([0x11; 6]);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    for (body, expected) in [
+        (&first, UniqueAppend::Stored(FIXED_TIME1_NANOS)),
+        (&second, UniqueAppend::Stored(FIXED_TIME1_NANOS + 1)),
+        (&first, UniqueAppend::Duplicate(FIXED_TIME1_NANOS)),
+    ] {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    insert_dns_raw_event(
+        &schema.db.dns_store().unwrap(),
+        "src 1",
+        FIXED_TIME1_NANOS + 2,
+    );
+    let query = format!(
+        r#"{{ llmnrRawEvents(filter: {{ sensor: "src 1" }}, first: 1) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ {LLMNR_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let node = &data["llmnrRawEvents"]["edges"][0]["node"];
+    assert_eq!(node, &expected_llmnr(false));
+    assert_eq!(data["llmnrRawEvents"]["pageInfo"]["hasNextPage"], true);
+    let cursor = data["llmnrRawEvents"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap();
+    let query = format!(
+        r#"{{ llmnrRawEvents(filter: {{ sensor: "src 1" }}, after: "{cursor}", first: 1) {{ edges {{ node {{ {LLMNR_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let shifted = DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string();
+    let node = &data["llmnrRawEvents"]["edges"][0]["node"];
+    assert_eq!(node["time"], shifted);
+    assert_eq!(node["startTime"], FIXED_TIME1);
+    assert_eq!(node["ethSrcMac"], "11:11:11:11:11:11");
+    for filter in [
+        r#"origAddr: { start: "224.0.0.252" }"#.to_string(),
+        r#"respAddr: { end: "224.0.0.252" }"#.to_string(),
+        "origPort: { start: 60000 }".to_string(),
+        "respPort: { end: 1 }".to_string(),
+        format!(r#"time: {{ start: "{FIXED_TIME1}", end: "{FIXED_TIME1}" }}"#),
+    ] {
+        assert_raw_event_empty(
+            &schema,
+            "llmnrRawEvents",
+            &format!(r#"sensor: "src 1" {filter}"#),
+            "time",
+        )
+        .await;
+    }
+    let filter = format!(
+        r#"sensor: "src 1" time: {{ start: "{shifted}", end: "{FIXED_TIME2}" }} origAddr: {{ start: "192.168.4.76", end: "224.0.0.252" }} respAddr: {{ start: "224.0.0.252", end: "239.255.255.255" }} origPort: {{ start: 1, end: 60000 }} respPort: {{ start: 1, end: 60000 }}"#
+    );
+    assert_raw_event_expected(
+        &schema,
+        "llmnrRawEvents",
+        &filter,
+        "time",
+        &format!(r#"{{llmnrRawEvents: {{edges: [{{node: {{time: "{shifted}"}}}}]}}}}"#),
+    )
+    .await;
+    assert_raw_event_empty(&schema, "llmnrRawEvents", r#"sensor: "other""#, "time").await;
+    for (extra, matches) in [
+        ("", true),
+        (
+            r#"origAddr: { start: "192.168.4.76", end: "224.0.0.252" } respAddr: { start: "224.0.0.252", end: "239.255.255.255" }"#,
+            true,
+        ),
+        (r#"origAddr: { start: "224.0.0.252" }"#, false),
+        (r#"respAddr: { end: "224.0.0.252" }"#, false),
+        ("origPort: { start: 0 }", true),
+        ("respPort: { start: 0 }", true),
+        // Network records expose no text for keyword searches.
+        (r#"keyword: "AA:BB:CC""#, false),
+    ] {
+        let query = format!(
+            r#"{{ searchLlmnrRawEvents(filter: {{ sensor: "src 1" times: ["{FIXED_TIME1}", "{shifted}", "{FIXED_TIME2}"] {extra} }}) }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let expected = if matches {
+            serde_json::json!([FIXED_TIME1, shifted])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(data["searchLlmnrRawEvents"], expected);
+    }
+    for pagination in ["first: 3", "last: 3"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ edges {{ node {{ __typename ... on LlmnrRawEvent {{ time startTime }} ... on DnsRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let edges = data["networkRawEvents"]["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 3);
+        assert_eq!(edges[0]["node"]["time"], FIXED_TIME1);
+        assert_eq!(edges[1]["node"]["time"], shifted);
+        assert_eq!(edges[1]["node"]["startTime"], FIXED_TIME1);
+        assert_eq!(edges[2]["node"]["__typename"], "DnsRawEvent");
+    }
+    for pagination in ["first: 1", "last: 1"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ pageInfo {{ startCursor endCursor }} edges {{ node {{ __typename }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let (argument, cursor) = if pagination.starts_with("first") {
+            ("after", "endCursor")
+        } else {
+            ("before", "startCursor")
+        };
+        let cursor = data["networkRawEvents"]["pageInfo"][cursor]
+            .as_str()
+            .unwrap();
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}, {argument}: "{cursor}") {{ edges {{ node {{ ... on LlmnrRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        assert_eq!(
+            data["networkRawEvents"]["edges"][0]["node"]["time"],
+            shifted
+        );
+    }
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+async fn llmnr_cluster_paged_union_and_search_preserve_fields() {
+    use serde_json::json;
+    let mut peer = mockito::Server::new_async().await;
+    let schema = TestSchema::new_with_graphql_peer(peer.socket_address().port());
+    let after = "opaque-peer-cursor:19";
+    for union in [false, true] {
+        let root = if union {
+            "networkRawEvents"
+        } else {
+            "llmnrRawEvents"
+        };
+        let mut nodes = vec![expected_llmnr(false), expected_llmnr(true)];
+        nodes[1]["time"] = json!("2026-01-01T00:00:00.000000001Z");
+        if union {
+            for node in &mut nodes {
+                node["__typename"] = json!("LlmnrRawEvent");
+            }
+        }
+        let mock = peer.mock("POST", "/graphql")
+            .match_body(mockito::Matcher::PartialJson(json!({"variables": {"after": after, "first": 2}})))
+            .with_status(200).with_body(json!({"data": {root: {
+            "pageInfo": {"hasPreviousPage": false, "hasNextPage": false, "startCursor": "cursor1", "endCursor": "cursor2"},
+            "edges": [{"cursor": "cursor1", "node": nodes[0]}, {"cursor": "cursor2", "node": nodes[1]}]
+        }}}).to_string()).create_async().await;
+        let fields = if union {
+            format!("__typename ... on LlmnrRawEvent {{ {LLMNR_FIELDS} }}")
+        } else {
+            LLMNR_FIELDS.to_string()
+        };
+        let data = arp_query(&schema, &format!(r#"{{ {root}(filter: {{ sensor: "src 2" }}, after: "{after}", first: 2) {{ pageInfo {{ startCursor endCursor }} edges {{ cursor node {{ {fields} }} }} }} }}"#)).await;
+        assert_eq!(data[root]["pageInfo"]["startCursor"], "cursor1");
+        assert_eq!(data[root]["pageInfo"]["endCursor"], "cursor2");
+        assert_eq!(data[root]["edges"][0]["cursor"], "cursor1");
+        assert_eq!(data[root]["edges"][1]["cursor"], "cursor2");
+        for (edge, node) in data[root]["edges"].as_array().unwrap().iter().zip(nodes) {
+            assert_eq!(edge["node"], node);
+        }
+        mock.assert_async().await;
+        mock.remove_async().await;
+    }
+    let mock = peer
+        .mock("POST", "/graphql")
+        .with_status(200)
+        .with_body(json!({"data": {"searchLlmnrRawEvents": [FIXED_TIME1]}}).to_string())
+        .create_async()
+        .await;
+    let data = arp_query(
+        &schema,
+        &format!(
+            r#"{{ searchLlmnrRawEvents(filter: {{ sensor: "src 2", times: ["{FIXED_TIME1}"] }}) }}"#
+        ),
+    )
+    .await;
+    assert_eq!(data["searchLlmnrRawEvents"], json!([FIXED_TIME1]));
+    mock.assert_async().await;
+}
+
+#[tokio::test]
+async fn mdns_and_llmnr_union_pagination_preserves_equal_timestamps() {
+    use crate::storage::StorageKey;
+
+    let schema = TestSchema::new();
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    insert_conn_raw_event(&schema.db.conn_store().unwrap(), "src 1", FIXED_TIME1_NANOS);
+    schema
+        .db
+        .mdns_store()
+        .unwrap()
+        .append(
+            &key,
+            &bincode::serialize(&mdns_body(FIXED_TIME1_NANOS)).unwrap(),
+        )
+        .unwrap();
+    schema
+        .db
+        .llmnr_store()
+        .unwrap()
+        .append(
+            &key,
+            &bincode::serialize(&llmnr_body(FIXED_TIME1_NANOS)).unwrap(),
+        )
+        .unwrap();
+
+    for pagination in ["first: 3", "last: 3"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ pageInfo {{ hasNextPage hasPreviousPage }} edges {{ node {{ __typename }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let connection = &data["networkRawEvents"];
+        let kinds: Vec<_> = connection["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["node"]["__typename"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["ConnRawEvent", "MdnsRawEvent", "LlmnrRawEvent"]);
+        assert_eq!(connection["pageInfo"]["hasNextPage"], false);
+        assert_eq!(connection["pageInfo"]["hasPreviousPage"], false);
+    }
+
+    for (pagination, argument, cursor_field, flag) in [
+        ("first: 1", "after", "endCursor", "hasNextPage"),
+        ("last: 1", "before", "startCursor", "hasPreviousPage"),
+    ] {
+        let mut cursor_argument = String::new();
+        let mut kinds = Vec::new();
+        for page in 0..3 {
+            let query = format!(
+                r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination} {cursor_argument}) {{ pageInfo {{ startCursor endCursor hasNextPage hasPreviousPage }} edges {{ node {{ __typename }} }} }} }}"#
+            );
+            let data = arp_query(&schema, &query).await;
+            let connection = &data["networkRawEvents"];
+            let edges = connection["edges"].as_array().unwrap();
+            assert_eq!(edges.len(), 1, "{pagination}: page {page}");
+            kinds.push(edges[0]["node"]["__typename"].as_str().unwrap().to_string());
+            assert_eq!(connection["pageInfo"][flag], page < 2);
+            let cursor = connection["pageInfo"][cursor_field].as_str().unwrap();
+            let expected_suffix = match kinds.last().unwrap().as_str() {
+                "MdnsRawEvent" => ":23",
+                "LlmnrRawEvent" => ":24",
+                _ => ":0",
+            };
+            assert!(cursor.ends_with(expected_suffix));
+            cursor_argument = format!(r#", {argument}: "{cursor}""#);
+        }
+        if pagination.starts_with("last") {
+            kinds.reverse();
+        }
+        assert_eq!(kinds, ["ConnRawEvent", "MdnsRawEvent", "LlmnrRawEvent"]);
+    }
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn mdns_and_llmnr_peer_query_documents_select_every_field() {
+    use async_graphql::{Request, Variables};
+    use serde_json::json;
+
+    use crate::{datetime::DateTime, storage::StorageKey};
+
+    let schema = TestSchema::new();
+    let shifted = DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string();
+    for (offset, empty) in [(0, false), (1, true)] {
+        let key = StorageKey::builder()
+            .start_key("src 1")
+            .end_key(FIXED_TIME1_NANOS + offset)
+            .build()
+            .key();
+        let mdns = if empty {
+            empty_mdns_body(FIXED_TIME1_NANOS)
+        } else {
+            mdns_body(FIXED_TIME1_NANOS)
+        };
+        let llmnr = if empty {
+            empty_llmnr_body(FIXED_TIME1_NANOS)
+        } else {
+            llmnr_body(FIXED_TIME1_NANOS)
+        };
+        schema
+            .db
+            .mdns_store()
+            .unwrap()
+            .append(&key, &bincode::serialize(&mdns).unwrap())
+            .unwrap();
+        schema
+            .db
+            .llmnr_store()
+            .unwrap()
+            .append(&key, &bincode::serialize(&llmnr).unwrap())
+            .unwrap();
+    }
+
+    for (document, root, kind) in [
+        (
+            include_str!("../client/schema/mdns_raw_events.graphql"),
+            "mdnsRawEvents",
+            Some("MdnsRawEvent"),
+        ),
+        (
+            include_str!("../client/schema/llmnr_raw_events.graphql"),
+            "llmnrRawEvents",
+            Some("LlmnrRawEvent"),
+        ),
+        (
+            include_str!("../client/schema/network_raw_events.graphql"),
+            "networkRawEvents",
+            None,
+        ),
+    ] {
+        let response = schema
+            .schema
+            .execute(Request::new(document).variables(Variables::from_json(
+                json!({"filter": {"sensor": "src 1"}, "first": 4}),
+            )))
+            .await;
+        assert!(response.errors.is_empty(), "{root}: {:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let mut expected = Vec::new();
+        for empty in [false, true] {
+            for event_kind in ["MdnsRawEvent", "LlmnrRawEvent"] {
+                if kind.is_some_and(|kind| kind != event_kind) {
+                    continue;
+                }
+                let mut node = if event_kind == "MdnsRawEvent" {
+                    expected_mdns(empty)
+                } else {
+                    expected_llmnr(empty)
+                };
+                if empty {
+                    node["time"] = json!(shifted);
+                }
+                if kind.is_none() {
+                    node["__typename"] = json!(event_kind);
+                }
+                expected.push(node);
+            }
+        }
+        let actual: Vec<_> = data[root]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["node"].clone())
+            .collect();
+        assert_eq!(actual, expected, "{root}");
+    }
+
+    for (document, root) in [
+        (
+            include_str!("../client/schema/search_mdns_raw_events.graphql"),
+            "searchMdnsRawEvents",
+        ),
+        (
+            include_str!("../client/schema/search_llmnr_raw_events.graphql"),
+            "searchLlmnrRawEvents",
+        ),
+    ] {
+        let response = schema.schema.execute(Request::new(document).variables(
+            Variables::from_json(json!({"filter": {"sensor": "src 1", "times": [FIXED_TIME1, shifted, FIXED_TIME2]}}))
+        )).await;
+        assert!(response.errors.is_empty(), "{root}: {:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()[root],
+            json!([FIXED_TIME1, shifted])
+        );
+    }
+}
+
+#[tokio::test]
+async fn mdns_and_llmnr_announcements_keep_all_sections_without_questions() {
+    use crate::storage::StorageKey;
+    let schema = TestSchema::new();
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    let mut mdns = mdns_body(FIXED_TIME1_NANOS);
+    mdns.questions.clear();
+    schema
+        .db
+        .mdns_store()
+        .unwrap()
+        .append(&key, &bincode::serialize(&mdns).unwrap())
+        .unwrap();
+    let mut llmnr = llmnr_body(FIXED_TIME1_NANOS);
+    llmnr.questions.clear();
+    schema
+        .db
+        .llmnr_store()
+        .unwrap()
+        .append(&key, &bincode::serialize(&llmnr).unwrap())
+        .unwrap();
+    for (root, fields, mut expected) in [
+        ("mdnsRawEvents", MDNS_FIELDS, expected_mdns(false)),
+        ("llmnrRawEvents", LLMNR_FIELDS, expected_llmnr(false)),
+    ] {
+        expected["questions"] = serde_json::json!([]);
+        let result = arp_query(
+            &schema,
+            &format!(
+                r#"{{ {root}(filter: {{sensor: "src 1"}}) {{ edges {{node {{{fields}}}}} }} }}"#
+            ),
+        )
+        .await;
+        assert_eq!(result[root]["edges"][0]["node"], expected);
+    }
+}
+
+#[tokio::test]
+async fn mdns_and_llmnr_ipv6_multicast_addresses_are_filterable() {
+    use crate::storage::StorageKey;
+
+    let schema = TestSchema::new();
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    let mut mdns = empty_mdns_body(FIXED_TIME1_NANOS);
+    mdns.orig_addr = "fe80::1".parse().unwrap();
+    mdns.resp_addr = "ff02::fb".parse().unwrap();
+    schema
+        .db
+        .mdns_store()
+        .unwrap()
+        .append(&key, &bincode::serialize(&mdns).unwrap())
+        .unwrap();
+    let mut llmnr = empty_llmnr_body(FIXED_TIME1_NANOS);
+    llmnr.orig_addr = "fe80::1".parse().unwrap();
+    llmnr.resp_addr = "ff02::1:3".parse().unwrap();
+    schema
+        .db
+        .llmnr_store()
+        .unwrap()
+        .append(&key, &bincode::serialize(&llmnr).unwrap())
+        .unwrap();
+
+    for (root, receiver, port) in [
+        ("mdnsRawEvents", "ff02::fb", 5353),
+        ("llmnrRawEvents", "ff02::1:3", 5355),
+    ] {
+        let query = format!(
+            r#"{{ {root}(filter: {{ sensor: "src 1" origAddr: {{ start: "fe80::1", end: "fe80::2" }} respAddr: {{ start: "{receiver}", end: "ff03::" }} origPort: {{ start: {port} }} respPort: {{ start: {port} }} }}) {{ edges {{ node {{ origAddr respAddr origPort respPort }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        assert_eq!(
+            data[root]["edges"],
+            serde_json::json!([{"node": {
+                "origAddr": "fe80::1", "respAddr": receiver,
+                "origPort": port, "respPort": port
+            }}])
+        );
+        assert_raw_event_empty(
+            &schema,
+            root,
+            r#"sensor: "src 1" origAddr: { start: "fe80::2" }"#,
+            "time",
+        )
+        .await;
+        assert_raw_event_empty(
+            &schema,
+            root,
+            &format!(r#"sensor: "src 1" respAddr: {{ end: "{receiver}" }}"#),
+            "time",
+        )
+        .await;
     }
 }

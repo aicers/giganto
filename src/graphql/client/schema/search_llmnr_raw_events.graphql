@@ -1,0 +1,3 @@
+query SearchLlmnrRawEvents($filter: SearchFilter!) {
+  searchLlmnrRawEvents(filter: $filter)
+}

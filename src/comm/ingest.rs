@@ -960,6 +960,34 @@ async fn handle_request(
             )
             .await?;
         }
+        RawEventKind::Mdns => {
+            handle_data(
+                send,
+                recv,
+                RawEventKind::Mdns,
+                Some(NetworkKey::new(&sensor, RequestStreamRecord::Mdns)),
+                sensor,
+                db.mdns_store()?,
+                stream_direct_channels,
+                &token,
+                ack_trans_cnt,
+            )
+            .await?;
+        }
+        RawEventKind::Llmnr => {
+            handle_data(
+                send,
+                recv,
+                RawEventKind::Llmnr,
+                Some(NetworkKey::new(&sensor, RequestStreamRecord::Llmnr)),
+                sensor,
+                db.llmnr_store()?,
+                stream_direct_channels,
+                &token,
+                ack_trans_cnt,
+            )
+            .await?;
+        }
 
         RawEventKind::Dhcpv6 => {
             handle_data(
