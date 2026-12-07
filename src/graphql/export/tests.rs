@@ -75,6 +75,8 @@ async fn ip_range_rejects_exports_before_registering_tasks() {
             "arp",
             "tcp syn",
             "dhcpv6",
+            "mdns",
+            "llmnr",
             "radius",
             "icmp",
             "network connect",
@@ -2475,6 +2477,152 @@ async fn export_dhcpv6_exact_json_and_tsv_use_storage_times() {
                 "ia_pd" => serde_json::to_string(&body.ia_pd).unwrap(),
                 "status" => serde_json::to_string(&body.status).unwrap(),
                 "options" => serde_json::to_string(&body.options).unwrap(),
+                _ => payload[field].to_string(),
+            };
+            write!(expected, ",\"{field}\":{value}").unwrap();
+        }
+        expected.push('}');
+        assert_eq!(lines[index], expected);
+    }
+}
+
+#[tokio::test]
+async fn export_mdns_exact_json_and_tsv_use_storage_times() {
+    use crate::{
+        graphql::network::tests::{empty_mdns_body, mdns_body},
+        storage::{StorageKey, UniqueAppend},
+    };
+    let schema = TestSchema::new();
+    let store = schema.db.mdns_store().unwrap();
+    let timestamp = test_event_timestamp_nanos();
+    let bodies = [mdns_body(timestamp), empty_mdns_body(timestamp)];
+    let key = StorageKey::builder()
+        .start_key("src1")
+        .end_key(timestamp)
+        .build()
+        .key();
+    for (index, body) in bodies.iter().enumerate() {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            UniqueAppend::Stored(timestamp + i64::try_from(index).unwrap())
+        );
+    }
+    let csv = export_identification_lines(&schema, "mdns", "csv").await;
+    let lines = export_identification_lines(&schema, "mdns", "json").await;
+    assert_eq!(csv.len(), 2);
+    assert_eq!(lines.len(), 2);
+    for (index, body) in bodies.iter().enumerate() {
+        let time = DateTime::from_timestamp_nanos(timestamp + i64::try_from(index).unwrap())
+            .format_unix_seconds_with_nanos();
+        assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
+        // The client's serde form is the payload contract, except Ethernet MAC strings.
+        let mut payload = serde_json::to_value(body).unwrap();
+        payload["eth_src_mac"] = if index == 0 {
+            serde_json::json!("00:1a:2b:3c:4d:5e")
+        } else {
+            serde_json::Value::Null
+        };
+        let mut expected = format!(
+            "{{\"time\":{},\"sensor\":\"src1\"",
+            serde_json::to_string(&time).unwrap()
+        );
+        for field in [
+            "orig_addr",
+            "orig_port",
+            "resp_addr",
+            "resp_port",
+            "start_time",
+            "eth_src_mac",
+            "trans_id",
+            "flags",
+            "questions",
+            "answers",
+            "authorities",
+            "additionals",
+            "edns",
+        ] {
+            let value = match field {
+                "questions" => serde_json::to_string(&body.questions).unwrap(),
+                "answers" => serde_json::to_string(&body.answers).unwrap(),
+                "authorities" => serde_json::to_string(&body.authorities).unwrap(),
+                "additionals" => serde_json::to_string(&body.additionals).unwrap(),
+                "edns" => serde_json::to_string(&body.edns).unwrap(),
+                _ => payload[field].to_string(),
+            };
+            write!(expected, ",\"{field}\":{value}").unwrap();
+        }
+        expected.push('}');
+        assert_eq!(lines[index], expected);
+    }
+}
+
+#[tokio::test]
+async fn export_llmnr_exact_json_and_tsv_use_storage_times() {
+    use crate::{
+        graphql::network::tests::{empty_llmnr_body, llmnr_body},
+        storage::{StorageKey, UniqueAppend},
+    };
+    let schema = TestSchema::new();
+    let store = schema.db.llmnr_store().unwrap();
+    let timestamp = test_event_timestamp_nanos();
+    let bodies = [llmnr_body(timestamp), empty_llmnr_body(timestamp)];
+    let key = StorageKey::builder()
+        .start_key("src1")
+        .end_key(timestamp)
+        .build()
+        .key();
+    for (index, body) in bodies.iter().enumerate() {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            UniqueAppend::Stored(timestamp + i64::try_from(index).unwrap())
+        );
+    }
+    let csv = export_identification_lines(&schema, "llmnr", "csv").await;
+    let lines = export_identification_lines(&schema, "llmnr", "json").await;
+    assert_eq!(csv.len(), 2);
+    assert_eq!(lines.len(), 2);
+    for (index, body) in bodies.iter().enumerate() {
+        let time = DateTime::from_timestamp_nanos(timestamp + i64::try_from(index).unwrap())
+            .format_unix_seconds_with_nanos();
+        assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
+        // The client's serde form is the payload contract, except Ethernet MAC strings.
+        let mut payload = serde_json::to_value(body).unwrap();
+        payload["eth_src_mac"] = if index == 0 {
+            serde_json::json!("00:1a:2b:3c:4d:5e")
+        } else {
+            serde_json::Value::Null
+        };
+        let mut expected = format!(
+            "{{\"time\":{},\"sensor\":\"src1\"",
+            serde_json::to_string(&time).unwrap()
+        );
+        for field in [
+            "orig_addr",
+            "orig_port",
+            "resp_addr",
+            "resp_port",
+            "start_time",
+            "eth_src_mac",
+            "trans_id",
+            "flags",
+            "questions",
+            "answers",
+            "authorities",
+            "additionals",
+            "edns",
+        ] {
+            let value = match field {
+                "questions" => serde_json::to_string(&body.questions).unwrap(),
+                "answers" => serde_json::to_string(&body.answers).unwrap(),
+                "authorities" => serde_json::to_string(&body.authorities).unwrap(),
+                "additionals" => serde_json::to_string(&body.additionals).unwrap(),
+                "edns" => serde_json::to_string(&body.edns).unwrap(),
                 _ => payload[field].to_string(),
             };
             write!(expected, ",\"{field}\":{value}").unwrap();

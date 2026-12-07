@@ -766,6 +766,24 @@ pub struct ArpRawEvents;
 )]
 pub struct TcpSynRawEvents;
 
+/// A cluster query for paginated LLMNR messages.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/llmnr_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct LlmnrRawEvents;
+
+/// A cluster query for paginated mDNS messages.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/mdns_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct MdnsRawEvents;
+
 /// A cluster query for paginated `DHCPv6` messages.
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -792,6 +810,24 @@ pub struct SearchArpRawEvents;
     response_derives = "Clone, Default, PartialEq"
 )]
 pub struct SearchTcpSynRawEvents;
+
+/// A cluster query for matching LLMNR storage times.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/search_llmnr_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SearchLlmnrRawEvents;
+
+/// A cluster query for matching mDNS storage times.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/search_mdns_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SearchMdnsRawEvents;
 
 /// A cluster query for matching `DHCPv6` messages event times.
 #[derive(GraphQLQuery)]

@@ -124,6 +124,55 @@ JSON 표현을 사용합니다. `exportType: "csv"`는 저장 시각과 센서 �
 클라이언트의 텍스트 표현을 탭으로 구분하여 기록하며 DHCPv6 중첩 값은 JSON
 열로 유지합니다. 통계 프로토콜 이름은 `tcp_syn`, `dhcpv6`입니다.
 
+## mDNS와 LLMNR 메시지
+
+`NetworkFilter`를 사용하는 `mdnsRawEvents`, `llmnrRawEvents`로 페이지 조회하고,
+`SearchFilter`를 사용하는 `searchMdnsRawEvents`, `searchLlmnrRawEvents`로
+일치하는 저장 시각을 찾습니다. 클러스터 피어도 같은 필드와 값을 제공합니다.
+`networkRawEvents` 합집합에는 `Dhcpv6RawEvent` 다음에 `MdnsRawEvent`,
+`LlmnrRawEvent`가 추가됩니다. 저장 시각, 종류 번호 순으로 정렬하며 기존 번호는
+유지하고 mDNS는 23, LLMNR은 24를 사용합니다. 합집합 커서는
+`base64(storage key):kind number` 형식이며 정방향·역방향 페이지 모두 같은 전체
+순서를 따르고 페이지 안의 간선은 오름차순입니다. 종류 번호가 없는 예전 커서도
+허용합니다. 종류별 조회는 저장 키의 base64 커서를 사용합니다.
+커서는 `after` 또는 `before`에 그대로 전달합니다.
+
+레코드 하나는 메시지 하나이며 질의, 응답, 자발적 공지는 각각 별도 레코드입니다.
+IPv6 메시지는 IPv6가 활성화된 센서에서만 나타납니다. 주소·포트 필터는 송신자의
+`origAddr`, `origPort`와 수신자의 `respAddr`, `respPort`에 적용합니다.
+수신자는 멀티캐스트 그룹 주소일 수 있습니다.
+
+두 객체의 필드는 다음 순서입니다.
+
+| 필드 | 타입과 의미 |
+| --- | --- |
+| `time` | `DateTime!`, 범위와 정렬에 사용하는 저장 키 시각 |
+| `origAddr`, `origPort` | `String!`, `Int!`, 패킷 송신 주소와 포트 |
+| `respAddr`, `respPort` | `String!`, `Int!`, 패킷 수신 주소와 포트 |
+| `startTime` | `DateTime!`, 충돌로 키를 옮겨도 유지하는 센서 패킷 시각 |
+| `ethSrcMac` | nullable 소문자 콜론 구분 MAC 문자열 |
+| `transId` | `Int!`, 헤더 트랜잭션 식별자 |
+| `flags` | `Int!`, 수신한 그대로의 헤더 플래그 워드 |
+| `questions` | `[DnsQuestion!]!`, 원래 순서의 질문 |
+| `answers`, `authorities`, `additionals` | `[DnsResourceRecord!]!`, DNS의 세 섹션 |
+| `edns` | nullable `DnsEdns`, `additionals`에 중복되지 않는 OPT 의사 레코드 |
+
+`DnsQuestion`은 `name: String!`, `qtype: Int!`, `qclass: Int!`를 제공합니다.
+질문의 `qclass`와 리소스 레코드의 `class`는 mDNS의 유니캐스트 응답(QU)과
+캐시 플러시 비트(0x8000)를 원래 값 그대로 유지합니다. `flags`는 mDNS에서
+QR·opcode·AA·TC·rcode, LLMNR에서 QR·opcode·C·TC·T·rcode를 보존합니다.
+모든 목록은 비어 있을 수 있습니다. `DnsResourceRecord`, `DnsEdns`,
+`DnsEdnsOption`은 DNS와 공유하며 필드는 앞의 DNS 절을 참고합니다. 레코드의 `data`는 클라이언트의 Display 텍스트입니다.
+
+내보내기 프로토콜은 주소 필터를 지원하는 `mdns`, `llmnr`입니다.
+JSON은 `time`, `sensor` 다음에 레코드 필드를 원래 순서의 snake_case 이름으로
+기록합니다. `eth_src_mac`은 소문자 콜론 구분 문자열 또는 `null`이며, 없는
+`edns`는 `null`입니다. 질문·레코드 섹션·EDNS는 DNS 내보내기처럼 클라이언트의
+기본 serde 표현을 사용합니다. `exportType: "csv"`는 저장 시각과 센서 다음에
+클라이언트의 텍스트 표현을 탭으로 구분하여 기록합니다.
+통계 이름은 `mdns`, `llmnr`이며 보존 기간 정리와 센서 고객 데이터 삭제도
+두 저장소에 적용합니다.
+
 ## 엔드포인트 호스트 상태
 
 엔드포인트 진입점은 senta-protocol 호스트 상태 종류 1300–1313을 스키마 버전

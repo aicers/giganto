@@ -15,8 +15,8 @@ use giganto_client::ingest::host_state::HostState;
 use giganto_client::ingest::log::Log;
 use giganto_client::ingest::netflow::{Netflow5, Netflow9};
 use giganto_client::ingest::network::{
-    Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns,
-    Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
+    Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, Llmnr,
+    MalformedDns, Mdns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
 };
 use giganto_client::ingest::sysmon::{
     DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -945,6 +945,8 @@ where
         RequestStreamRecord::Dhcp => handle_store!(dhcp_store, "dhcp"),
         RequestStreamRecord::Arp => handle_store!(arp_store, "arp"),
         RequestStreamRecord::TcpSyn => handle_store!(tcp_syn_store, "tcp syn"),
+        RequestStreamRecord::Mdns => handle_store!(mdns_store, "mdns"),
+        RequestStreamRecord::Llmnr => handle_store!(llmnr_store, "llmnr"),
         RequestStreamRecord::Dhcpv6 => handle_store!(dhcpv6_store, "dhcpv6"),
         RequestStreamRecord::Radius => handle_store!(radius_store, "radius"),
         RequestStreamRecord::Icmp => handle_store!(icmp_store, "icmp"),
@@ -957,11 +959,7 @@ where
             }
             handle_store!(endpoint_host_state_store, "endpoint host state");
         }
-        RequestStreamRecord::Pcap
-        | RequestStreamRecord::Mdns
-        | RequestStreamRecord::Nbns
-        | RequestStreamRecord::Ssdp
-        | RequestStreamRecord::Llmnr => {}
+        RequestStreamRecord::Pcap | RequestStreamRecord::Nbns | RequestStreamRecord::Ssdp => {}
     }
     Ok(())
 }
@@ -1667,6 +1665,36 @@ async fn handle_request(
                     )
                     .await?;
                 }
+                RawEventKind::Mdns => {
+                    process_range_data::<Mdns, u8>(
+                        &mut send,
+                        db.mdns_store()
+                            .context("opening mdns store for range reads")?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                        false,
+                    )
+                    .await?;
+                }
+                RawEventKind::Llmnr => {
+                    process_range_data::<Llmnr, u8>(
+                        &mut send,
+                        db.llmnr_store()
+                            .context("opening llmnr store for range reads")?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                        false,
+                    )
+                    .await?;
+                }
                 RawEventKind::Dhcpv6 => {
                     process_range_data::<Dhcpv6, u8>(
                         &mut send,
@@ -2251,6 +2279,32 @@ async fn handle_request(
                     process_raw_events::<TcpSyn, u8>(
                         &mut send,
                         db.tcp_syn_store()?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                    )
+                    .await?;
+                }
+                RawEventKind::Mdns => {
+                    process_raw_events::<Mdns, u8>(
+                        &mut send,
+                        db.mdns_store()?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                    )
+                    .await?;
+                }
+                RawEventKind::Llmnr => {
+                    process_raw_events::<Llmnr, u8>(
+                        &mut send,
+                        db.llmnr_store()?,
                         msg,
                         ingest_sensors,
                         peers,

@@ -21,6 +21,100 @@ query NetworkRawEvents(
     edges {
       cursor
       node {
+        ... on LlmnrRawEvent {
+          time
+          origAddr
+          origPort
+          respAddr
+          respPort
+          startTime
+          ethSrcMac
+          transId
+          flags
+          questions {
+            name
+            qtype
+            qclass
+          }
+          answers {
+            name
+            rtype
+            class
+            ttl
+            data
+          }
+          authorities {
+            name
+            rtype
+            class
+            ttl
+            data
+          }
+          additionals {
+            name
+            rtype
+            class
+            ttl
+            data
+          }
+          edns {
+            udpPayloadSize
+            extendedRcode
+            version
+            dnssecOk
+            options {
+              code
+              data
+            }
+          }
+        }
+        ... on MdnsRawEvent {
+          time
+          origAddr
+          origPort
+          respAddr
+          respPort
+          startTime
+          ethSrcMac
+          transId
+          flags
+          questions {
+            name
+            qtype
+            qclass
+          }
+          answers {
+            name
+            rtype
+            class
+            ttl
+            data
+          }
+          authorities {
+            name
+            rtype
+            class
+            ttl
+            data
+          }
+          additionals {
+            name
+            rtype
+            class
+            ttl
+            data
+          }
+          edns {
+            udpPayloadSize
+            extendedRcode
+            version
+            dnssecOk
+            options {
+              code
+              data
+            }
+          }
+        }
         __typename
         ... on ConnRawEvent {
           time

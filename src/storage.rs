@@ -26,8 +26,8 @@ use giganto_client::ingest::{
     log::{Amsi, Auditd, Etw, Journald, Log, OpLog, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
-        Arp, Bootp, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Icmp, Kerberos, Ldap,
-        MalformedDns as ClientMalformedDns, Mqtt, Nfs, Radius, Rdp, Smb, TcpSyn,
+        Arp, Bootp, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Icmp, Kerberos, Ldap, Llmnr,
+        MalformedDns as ClientMalformedDns, Mdns, Mqtt, Nfs, Radius, Rdp, Smb, TcpSyn,
     },
     statistics::Statistics,
     sysmon::{
@@ -61,7 +61,7 @@ use crate::{
     graphql::{RawEventFilter, TIMESTAMP_SIZE},
 };
 
-pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 59] = [
+pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 61] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -118,6 +118,8 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 59] = [
     "arp",
     "tcp syn",
     "dhcpv6",
+    "mdns",
+    "llmnr",
     "endpoint host state",
     "endpoint amsi",
     "endpoint etw",
@@ -826,6 +828,34 @@ impl Database {
     /// Returns an error if the tcp syn column family cannot be opened.
     pub(crate) fn tcp_syn_store(&self) -> Result<RawEventStore<'_, TcpSyn>> {
         let cf = self.get_cf_handle("tcp syn")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for mDNS messages.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the mdns column family cannot be opened.
+    pub(crate) fn mdns_store(&self) -> Result<RawEventStore<'_, Mdns>> {
+        let cf = self.get_cf_handle("mdns")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for LLMNR messages.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the llmnr column family cannot be opened.
+    pub(crate) fn llmnr_store(&self) -> Result<RawEventStore<'_, Llmnr>> {
+        let cf = self.get_cf_handle("llmnr")?;
         Ok(RawEventStore::new(
             &self.db,
             cf,
@@ -6498,6 +6528,124 @@ mod tests {
         let store = db.dhcpv6_store().unwrap();
         // Receipt time deliberately differs from every key: retention uses keys.
         let bytes = bincode::serialize(&dhcpv6_body(1)).unwrap();
+        for timestamp in [99, 100, 101] {
+            store
+                .append(&conn_key("sensor", timestamp), &bytes)
+                .unwrap();
+        }
+        super::retain_cleanup_iteration(
+            &db,
+            super::RetentionCutoffs {
+                data: 100,
+                oplog: 100,
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("sensor", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("sensor", 101));
+        assert!(records.iter().all(|(_, value)| value.as_ref() == bytes));
+    }
+
+    #[test]
+    fn mdns_column_family_is_created_without_changing_existing_records() {
+        let (dir, db) = setup_db();
+        let key = conn_key("sensor", 10);
+        db.conn_store().unwrap().append(&key, b"existing").unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("mdns").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let bytes = bincode::serialize(&crate::graphql::network::tests::mdns_body(10)).unwrap();
+        db.mdns_store().unwrap().append(&key, &bytes).unwrap();
+        drop(db);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let (_, value) = db
+            .mdns_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_ref(), bytes);
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), &key)
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn llmnr_column_family_is_created_without_changing_existing_records() {
+        let (dir, db) = setup_db();
+        let key = conn_key("sensor", 10);
+        db.conn_store().unwrap().append(&key, b"existing").unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("llmnr").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let bytes = bincode::serialize(&crate::graphql::network::tests::llmnr_body(10)).unwrap();
+        db.llmnr_store().unwrap().append(&key, &bytes).unwrap();
+        drop(db);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let (_, value) = db
+            .llmnr_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_ref(), bytes);
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), &key)
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn mdns_retention_expires_only_keys_before_the_cutoff() {
+        use crate::graphql::network::tests::mdns_body;
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "sensor");
+        let store = db.mdns_store().unwrap();
+        // Receipt time deliberately differs from every key: retention uses keys.
+        let bytes = bincode::serialize(&mdns_body(1)).unwrap();
+        for timestamp in [99, 100, 101] {
+            store
+                .append(&conn_key("sensor", timestamp), &bytes)
+                .unwrap();
+        }
+        super::retain_cleanup_iteration(
+            &db,
+            super::RetentionCutoffs {
+                data: 100,
+                oplog: 100,
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("sensor", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("sensor", 101));
+        assert!(records.iter().all(|(_, value)| value.as_ref() == bytes));
+    }
+
+    #[test]
+    fn llmnr_retention_expires_only_keys_before_the_cutoff() {
+        use crate::graphql::network::tests::llmnr_body;
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "sensor");
+        let store = db.llmnr_store().unwrap();
+        // Receipt time deliberately differs from every key: retention uses keys.
+        let bytes = bincode::serialize(&llmnr_body(1)).unwrap();
         for timestamp in [99, 100, 101] {
             store
                 .append(&conn_key("sensor", timestamp), &bytes)

@@ -33,8 +33,8 @@ use giganto_client::{
         netflow::{Netflow5, Netflow9},
         network::{
             Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, DnsEdns, DnsResourceRecord, Ftp, Http,
-            Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Qclass, Qtype, Radius, Rdp, Smb,
-            Smtp, Ssh, TcpSyn, Tls,
+            Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nfs, Ntlm, Qclass, Qtype,
+            Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
         },
         statistics::Statistics,
         sysmon::{
@@ -77,7 +77,7 @@ use crate::{
     },
 };
 
-const ADDRESS_PROTOCOL: [&str; 24] = [
+const ADDRESS_PROTOCOL: [&str; 26] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -99,6 +99,8 @@ const ADDRESS_PROTOCOL: [&str; 24] = [
     "arp",
     "tcp syn",
     "dhcpv6",
+    "mdns",
+    "llmnr",
     "radius",
     "icmp",
     "network connect",
@@ -747,6 +749,44 @@ struct TcpSynJsonOutput {
     window_scale: Option<u8>,
     mss: Option<u16>,
     options: Vec<u8>,
+}
+
+#[derive(Serialize, Debug)]
+struct MdnsJsonOutput {
+    time: String,
+    sensor: String,
+    orig_addr: String,
+    orig_port: u16,
+    resp_addr: String,
+    resp_port: u16,
+    start_time: i64,
+    eth_src_mac: Option<String>,
+    trans_id: u16,
+    flags: u16,
+    questions: Vec<giganto_client::ingest::network::DnsQuestion>,
+    answers: Vec<giganto_client::ingest::network::DnsResourceRecord>,
+    authorities: Vec<giganto_client::ingest::network::DnsResourceRecord>,
+    additionals: Vec<giganto_client::ingest::network::DnsResourceRecord>,
+    edns: Option<giganto_client::ingest::network::DnsEdns>,
+}
+
+#[derive(Serialize, Debug)]
+struct LlmnrJsonOutput {
+    time: String,
+    sensor: String,
+    orig_addr: String,
+    orig_port: u16,
+    resp_addr: String,
+    resp_port: u16,
+    start_time: i64,
+    eth_src_mac: Option<String>,
+    trans_id: u16,
+    flags: u16,
+    questions: Vec<giganto_client::ingest::network::DnsQuestion>,
+    answers: Vec<giganto_client::ingest::network::DnsResourceRecord>,
+    authorities: Vec<giganto_client::ingest::network::DnsResourceRecord>,
+    additionals: Vec<giganto_client::ingest::network::DnsResourceRecord>,
+    edns: Option<giganto_client::ingest::network::DnsEdns>,
 }
 
 #[derive(Serialize, Debug)]
@@ -2076,6 +2116,50 @@ impl JsonOutput<TcpSynJsonOutput> for TcpSyn {
     }
 }
 
+impl JsonOutput<MdnsJsonOutput> for Mdns {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<MdnsJsonOutput> {
+        Ok(MdnsJsonOutput {
+            time,
+            sensor,
+            orig_addr: self.orig_addr.to_string(),
+            orig_port: self.orig_port,
+            resp_addr: self.resp_addr.to_string(),
+            resp_port: self.resp_port,
+            start_time: self.start_time,
+            eth_src_mac: self.eth_src_mac.map(format_mac),
+            trans_id: self.trans_id,
+            flags: self.flags,
+            questions: self.questions.clone(),
+            answers: self.answers.clone(),
+            authorities: self.authorities.clone(),
+            additionals: self.additionals.clone(),
+            edns: self.edns.clone(),
+        })
+    }
+}
+
+impl JsonOutput<LlmnrJsonOutput> for Llmnr {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<LlmnrJsonOutput> {
+        Ok(LlmnrJsonOutput {
+            time,
+            sensor,
+            orig_addr: self.orig_addr.to_string(),
+            orig_port: self.orig_port,
+            resp_addr: self.resp_addr.to_string(),
+            resp_port: self.resp_port,
+            start_time: self.start_time,
+            eth_src_mac: self.eth_src_mac.map(format_mac),
+            trans_id: self.trans_id,
+            flags: self.flags,
+            questions: self.questions.clone(),
+            answers: self.answers.clone(),
+            authorities: self.authorities.clone(),
+            additionals: self.additionals.clone(),
+            edns: self.edns.clone(),
+        })
+    }
+}
+
 impl JsonOutput<Dhcpv6JsonOutput> for Dhcpv6 {
     fn convert_json_output(&self, time: String, sensor: String) -> Result<Dhcpv6JsonOutput> {
         Ok(Dhcpv6JsonOutput {
@@ -3231,6 +3315,8 @@ fn export_by_protocol(
         "dhcp" => spawn_export!(dhcp_store, process_export),
         "arp" => spawn_export!(arp_store, process_export),
         "tcp syn" => spawn_export!(tcp_syn_store, process_export),
+        "llmnr" => spawn_export!(llmnr_store, process_export),
+        "mdns" => spawn_export!(mdns_store, process_export),
         "dhcpv6" => spawn_export!(dhcpv6_store, process_export),
         "radius" => spawn_export!(radius_store, process_export),
         "icmp" => spawn_export!(icmp_store, process_export),

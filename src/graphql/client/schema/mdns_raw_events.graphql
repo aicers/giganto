@@ -1,0 +1,72 @@
+query MdnsRawEvents(
+  $filter: NetworkFilter!
+  $after: String
+  $before: String
+  $first: Int
+  $last: Int
+) {
+  mdnsRawEvents(
+    filter: $filter
+    after: $after
+    before: $before
+    first: $first
+    last: $last
+  ) {
+    pageInfo {
+      hasPreviousPage
+      hasNextPage
+      startCursor
+      endCursor
+    }
+    edges {
+      cursor
+      node {
+        time
+        origAddr
+        origPort
+        respAddr
+        respPort
+        startTime
+        ethSrcMac
+        transId
+        flags
+        questions {
+          name
+          qtype
+          qclass
+        }
+        answers {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        authorities {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        additionals {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        edns {
+          udpPayloadSize
+          extendedRcode
+          version
+          dnssecOk
+          options {
+            code
+            data
+          }
+        }
+      }
+    }
+  }
+}
