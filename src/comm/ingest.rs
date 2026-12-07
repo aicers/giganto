@@ -945,6 +945,36 @@ async fn handle_request(
             )
             .await?;
         }
+
+        RawEventKind::TcpSyn => {
+            handle_data(
+                send,
+                recv,
+                RawEventKind::TcpSyn,
+                Some(NetworkKey::new(&sensor, RequestStreamRecord::TcpSyn)),
+                sensor,
+                db.tcp_syn_store()?,
+                stream_direct_channels,
+                &token,
+                ack_trans_cnt,
+            )
+            .await?;
+        }
+
+        RawEventKind::Dhcpv6 => {
+            handle_data(
+                send,
+                recv,
+                RawEventKind::Dhcpv6,
+                Some(NetworkKey::new(&sensor, RequestStreamRecord::Dhcpv6)),
+                sensor,
+                db.dhcpv6_store()?,
+                stream_direct_channels,
+                &token,
+                ack_trans_cnt,
+            )
+            .await?;
+        }
         RawEventKind::Radius => {
             handle_data(
                 send,

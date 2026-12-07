@@ -79,6 +79,59 @@ uses the storage key, while the payload retains the original receipt time:
 JSON writes `start_time` as integer nanoseconds, and TSV uses the client's
 formatted date and time.
 
+## TCP SYN fingerprints and DHCPv6 messages
+
+Use `tcpSynRawEvents` and `dhcpv6RawEvents` with `NetworkFilter` for paged
+reads, or `searchTcpSynRawEvents` and `searchDhcpv6RawEvents` with
+`SearchFilter` for matching storage times. `networkRawEvents` includes
+`TcpSynRawEvent` and `Dhcpv6RawEvent` in timestamp order. Cursors distinguish
+events at the same time; pass them unchanged to `after` or `before`. Cluster
+peers return the same fields and values. Address and port filters map to `origAddr`,
+`respAddr`, `origPort`, and `respPort` for both kinds.
+
+Both types expose `time`, `origAddr`, `origPort`, `respAddr`, `respPort`,
+`startTime`, and `ethSrcMac`. `time` is the storage-key timestamp used for
+ranges, cursors and ordering. `startTime` retains the sensor's packet time
+when a collision moves the key to the next free nanosecond. Identical retries
+remain duplicates. MAC fields are lowercase colon-separated strings, or
+`null` when absent. Addresses are strings; `u8` and `u16` fields are `Int`,
+`u32` fields are `StringNumberU32`, and times are `DateTime`. Byte vectors
+are arrays of `Int`.
+
+`TcpSynRawEvent` is the first packet of a TCP flow when it is SYN without
+ACK. Join it to the connection record by sensor, 5-tuple and `startTime`.
+Its remaining fields are `ethDstMac`, `ipTtl` (IPv4 TTL or IPv6 hop limit),
+`df` (false for IPv6), `tcpFlags`, `window`, nullable `windowScale` and `mss`,
+and `options` (TCP option kind numbers in order, including NOP and EOL).
+
+`Dhcpv6RawEvent` is produced only by sensors with IPv6 enabled. Its remaining
+fields are `relays` (outermost first), `msgType`, `transactionId`,
+`clientDuid`, `serverDuid`, `iaNa`, `iaPd`, nullable `status`, and `options`.
+All fields after `relays` describe the innermost message. Nested objects are:
+
+- `Dhcpv6Relay`: `msgType`, `hopCount`, `linkAddr`, `peerAddr`, `options`.
+- `Dhcpv6Ia`: `iaid`, `t1`, `t2`, `addresses`, `status`, `options`.
+- `Dhcpv6Address`: `addr`, `preferredLifetime`, `validLifetime`, `status`, `options`.
+- `Dhcpv6IaPd`: `iaid`, `t1`, `t2`, `prefixes`, `status`, `options`.
+- `Dhcpv6Prefix`: `prefix`, `prefixLen`, `preferredLifetime`, `validLifetime`,
+  `status`, `options`.
+- `Dhcpv6Status`: `code`, `message`.
+- `Dhcpv6Option`: `code`, `data` (raw bytes).
+
+Each message, IA_NA, IAADDR, IA_PD and IAPREFIX scope keeps its own first
+Status Code in nullable `status` and other options in `options`. Further
+Status Codes and IA options too short to parse remain raw in the enclosing
+scope's `options`; they never move to another scope. All lists are non-null
+and may be empty.
+
+Export with `protocol: "tcp syn"` or `protocol: "dhcpv6"`. `exportType: "json"`
+writes `time`, `sensor`, then every client record field in order with
+snake_case names. MAC fields are colon-separated strings or `null`; optional
+values are `null`, bytes are number arrays, and nested values use the client's
+serde JSON representation. `exportType: "csv"` writes tab-separated storage
+time and sensor followed by the client's text form, including JSON columns
+for DHCPv6 nested values. Statistics accepts `tcp_syn` and `dhcpv6`.
+
 ## Endpoint host state
 
 The endpoint entry accepts senta-protocol host-state kinds 1300–1313 at schema

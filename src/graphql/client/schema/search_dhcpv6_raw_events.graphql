@@ -1,0 +1,3 @@
+query SearchDhcpv6RawEvents($filter: SearchFilter!) {
+  searchDhcpv6RawEvents(filter: $filter)
+}

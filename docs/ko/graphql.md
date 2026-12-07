@@ -74,6 +74,56 @@ JSON의 페이로드 필드명은 snake_case이고, MAC은 콜론으로 구분�
 페이로드는 원래 수신 시각을 유지합니다. JSON의 `start_time`은 나노초 단위 정수이고,
 TSV에서는 클라이언트의 날짜와 시각 형식으로 표시합니다.
 
+## TCP SYN 지문과 DHCPv6 메시지
+
+`NetworkFilter`를 사용하는 `tcpSynRawEvents`, `dhcpv6RawEvents`로 페이지
+조회하고, `SearchFilter`를 사용하는 `searchTcpSynRawEvents`,
+`searchDhcpv6RawEvents`로 일치하는 저장 시각을 찾습니다. `networkRawEvents`의
+합집합에는 `TcpSynRawEvent`, `Dhcpv6RawEvent`가 시각 순서로 포함되며 클러스터
+피어에서도 같은 필드와 값을 제공합니다. 커서는 같은 시각의 이벤트도 구분하므로
+`after` 또는 `before`에 그대로 전달합니다. 두 종류 모두 주소·포트 필터를
+`origAddr`, `respAddr`, `origPort`, `respPort`에 적용합니다.
+
+공통 필드는 `time`, `origAddr`, `origPort`, `respAddr`, `respPort`, `startTime`,
+`ethSrcMac`입니다. 범위·커서·정렬에는 저장 키의 시각인 `time`을 사용합니다.
+충돌로 키를 다음 빈 나노초로 옮겨도 센서의 패킷 시각인 `startTime`은 유지하고
+동일한 재전송은 중복으로 처리합니다. MAC은 소문자 콜론 구분 문자열이며 없으면
+`null`입니다. 주소는 문자열, `u8`·`u16`은 `Int`, `u32`는 `StringNumberU32`,
+시각은 `DateTime`, 바이트 벡터는 `Int` 배열입니다.
+
+`TcpSynRawEvent`는 TCP 흐름의 첫 패킷이 ACK 없는 SYN일 때 생성합니다.
+센서, 5-tuple, `startTime`으로 연결 레코드와 결합합니다. 나머지 필드는
+`ethDstMac`, `ipTtl`(IPv4 TTL 또는 IPv6 hop limit), `df`(IPv6에서는 false),
+`tcpFlags`, `window`, nullable `windowScale`·`mss`, `options`입니다.
+`options`는 NOP와 EOL을 포함한 TCP 옵션 종류 번호를 원래 순서로 담습니다.
+
+`Dhcpv6RawEvent`는 IPv6가 활성화된 센서만 생성합니다. 나머지 필드는
+`relays`(가장 바깥 계층부터), `msgType`, `transactionId`, `clientDuid`,
+`serverDuid`, `iaNa`, `iaPd`, nullable `status`, `options`입니다. `relays` 뒤의
+필드는 가장 안쪽 메시지를 설명합니다. 중첩 객체는 다음과 같습니다.
+
+- `Dhcpv6Relay`: `msgType`, `hopCount`, `linkAddr`, `peerAddr`, `options`.
+- `Dhcpv6Ia`: `iaid`, `t1`, `t2`, `addresses`, `status`, `options`.
+- `Dhcpv6Address`: `addr`, `preferredLifetime`, `validLifetime`, `status`, `options`.
+- `Dhcpv6IaPd`: `iaid`, `t1`, `t2`, `prefixes`, `status`, `options`.
+- `Dhcpv6Prefix`: `prefix`, `prefixLen`, `preferredLifetime`, `validLifetime`,
+  `status`, `options`.
+- `Dhcpv6Status`: `code`, `message`.
+- `Dhcpv6Option`: `code`, `data`(원시 바이트).
+
+메시지·IA_NA·IAADDR·IA_PD·IAPREFIX의 각 범위는 첫 Status Code를 nullable
+`status`에, 나머지 옵션을 자체 `options`에 보관합니다. 추가 Status Code와
+파싱하기에 짧은 IA 옵션은 해당 옵션을 포함한 범위의 `options`에 원시 값으로
+남기며 다른 범위로 옮기지 않습니다. 모든 목록은 null이 아니며 비어 있을 수 있습니다.
+
+내보내기는 `protocol: "tcp syn"` 또는 `protocol: "dhcpv6"`를 지정합니다.
+`exportType: "json"`은 `time`, `sensor` 다음에 클라이언트 레코드의 모든 필드를
+원래 순서의 snake_case 이름으로 기록합니다. MAC은 콜론 구분 문자열 또는
+`null`, 선택 값은 `null`, 바이트는 숫자 배열이며 중첩 값은 클라이언트의 serde
+JSON 표현을 사용합니다. `exportType: "csv"`는 저장 시각과 센서 다음에
+클라이언트의 텍스트 표현을 탭으로 구분하여 기록하며 DHCPv6 중첩 값은 JSON
+열로 유지합니다. 통계 프로토콜 이름은 `tcp_syn`, `dhcpv6`입니다.
+
 ## 엔드포인트 호스트 상태
 
 엔드포인트 진입점은 senta-protocol 호스트 상태 종류 1300–1313을 스키마 버전

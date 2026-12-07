@@ -819,6 +819,298 @@ type DhcpRawEventEdge {
 }
 
 """
+A `DHCPv6` IAADDR option (5) with its own status and options.
+"""
+type Dhcpv6Address {
+	"""
+	The assigned `IPv6` address.
+	"""
+	addr: String!
+	"""
+	The preferred lifetime in seconds.
+	"""
+	preferredLifetime: StringNumberU32!
+	"""
+	The valid lifetime in seconds.
+	"""
+	validLifetime: StringNumberU32!
+	"""
+	The first Status Code in this scope; extra Status Codes stay raw in this scope's
+	`options`, and nothing moves up a scope.
+	"""
+	status: Dhcpv6Status
+	"""
+	Other options in this scope in order, including extra Status Codes; nothing moves up to
+	an enclosing scope.
+	"""
+	options: [Dhcpv6Option!]!
+}
+
+"""
+A `DHCPv6` `IA_NA` option (3) with its own status and options.
+"""
+type Dhcpv6Ia {
+	"""
+	The identity association identifier.
+	"""
+	iaid: StringNumberU32!
+	"""
+	The renewal time in seconds.
+	"""
+	t1: StringNumberU32!
+	"""
+	The rebinding time in seconds.
+	"""
+	t2: StringNumberU32!
+	"""
+	IAADDR options (5); any shorter than their fixed part stay whole and raw in this scope's
+	`options`.
+	"""
+	addresses: [Dhcpv6Address!]!
+	"""
+	The first Status Code in this scope; extra Status Codes stay raw in this scope's
+	`options`, and nothing moves up a scope.
+	"""
+	status: Dhcpv6Status
+	"""
+	Other options in this scope in order, including extra Status Codes; nothing moves up to
+	an enclosing scope.
+	"""
+	options: [Dhcpv6Option!]!
+}
+
+"""
+A `DHCPv6` `IA_PD` option (25) with its own status and options.
+"""
+type Dhcpv6IaPd {
+	"""
+	The identity association identifier.
+	"""
+	iaid: StringNumberU32!
+	"""
+	The renewal time in seconds.
+	"""
+	t1: StringNumberU32!
+	"""
+	The rebinding time in seconds.
+	"""
+	t2: StringNumberU32!
+	"""
+	IAPREFIX options (26); any shorter than their fixed part stay whole and raw in this
+	scope's `options`.
+	"""
+	prefixes: [Dhcpv6Prefix!]!
+	"""
+	The first Status Code in this scope; extra Status Codes stay raw in this scope's
+	`options`, and nothing moves up a scope.
+	"""
+	status: Dhcpv6Status
+	"""
+	Other options in this scope in order, including extra Status Codes; nothing moves up to
+	an enclosing scope.
+	"""
+	options: [Dhcpv6Option!]!
+}
+
+"""
+A `DHCPv6` option retained as carried.
+"""
+type Dhcpv6Option {
+	"""
+	The option code.
+	"""
+	code: Int!
+	"""
+	The raw option value.
+	"""
+	data: [Int!]!
+}
+
+"""
+A `DHCPv6` IAPREFIX option (26) with its own status and options.
+"""
+type Dhcpv6Prefix {
+	"""
+	The delegated `IPv6` prefix.
+	"""
+	prefix: String!
+	"""
+	The prefix length in bits.
+	"""
+	prefixLen: Int!
+	"""
+	The preferred lifetime in seconds.
+	"""
+	preferredLifetime: StringNumberU32!
+	"""
+	The valid lifetime in seconds.
+	"""
+	validLifetime: StringNumberU32!
+	"""
+	The first Status Code in this scope; extra Status Codes stay raw in this scope's
+	`options`, and nothing moves up a scope.
+	"""
+	status: Dhcpv6Status
+	"""
+	Other options in this scope in order, including extra Status Codes; nothing moves up to
+	an enclosing scope.
+	"""
+	options: [Dhcpv6Option!]!
+}
+
+"""
+A single `DHCPv6` message, including all relay layers.
+
+Relay-Forward and Relay-Reply form one record with the relay layers in
+`relays` and the innermost message in the remaining fields.
+Each scope (message, `IA_NA`, IAADDR, `IA_PD`, IAPREFIX) holds its own Status
+Code in `status` and other options in `options`; nothing moves up a scope.
+When a scope has multiple Status Codes, the first is in `status` and the
+rest remain raw in that scope's `options`.
+An `IA_NA`, `IA_PD`, IAADDR or IAPREFIX shorter than its fixed part stays
+whole and raw in the enclosing scope's `options`.
+Produced only by sensors with `IPv6` enabled.
+"""
+type Dhcpv6RawEvent {
+	"""
+	Storage-key timestamp used for ranges, cursors and merge ordering.
+	"""
+	time: DateTime!
+	"""
+	The packet sender address.
+	"""
+	origAddr: String!
+	"""
+	The packet sender port.
+	"""
+	origPort: Int!
+	"""
+	The packet receiver address, preserving multicast and broadcast destinations.
+	"""
+	respAddr: String!
+	"""
+	The packet receiver port.
+	"""
+	respPort: Int!
+	"""
+	The packet time supplied by the sensor, unchanged on storage-key collisions.
+	"""
+	startTime: DateTime!
+	"""
+	The lowercase colon-separated Ethernet source MAC, or null without an Ethernet header.
+	"""
+	ethSrcMac: String
+	"""
+	The relay layers, outermost first; the remaining fields describe the innermost message.
+	"""
+	relays: [Dhcpv6Relay!]!
+	"""
+	The innermost message type.
+	"""
+	msgType: Int!
+	"""
+	The innermost message transaction identifier (24 bits).
+	"""
+	transactionId: StringNumberU32!
+	"""
+	The option 1 value as carried, empty when absent.
+	"""
+	clientDuid: [Int!]!
+	"""
+	The option 2 value as carried, empty when absent.
+	"""
+	serverDuid: [Int!]!
+	"""
+	The message-level `IA_NA` options (3); options shorter than the fixed part stay raw in
+	`options`.
+	"""
+	iaNa: [Dhcpv6Ia!]!
+	"""
+	The message-level `IA_PD` options (25); options shorter than the fixed part stay raw in
+	`options`.
+	"""
+	iaPd: [Dhcpv6IaPd!]!
+	"""
+	The first message-level Status Code (13), never one from a nested scope.
+	"""
+	status: Dhcpv6Status
+	"""
+	Other message-level options in order, including extra Status Codes and whole truncated
+	IAs; nested options stay in their own scope.
+	"""
+	options: [Dhcpv6Option!]!
+}
+
+type Dhcpv6RawEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [Dhcpv6RawEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [Dhcpv6RawEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type Dhcpv6RawEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: Dhcpv6RawEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+A `DHCPv6` relay layer.
+"""
+type Dhcpv6Relay {
+	"""
+	The relay message type.
+	"""
+	msgType: Int!
+	"""
+	The relay hop count.
+	"""
+	hopCount: Int!
+	"""
+	The relay link address.
+	"""
+	linkAddr: String!
+	"""
+	The relay peer address.
+	"""
+	peerAddr: String!
+	"""
+	This relay message's options in order, excluding the relayed message.
+	"""
+	options: [Dhcpv6Option!]!
+}
+
+"""
+A `DHCPv6` Status Code option (13).
+"""
+type Dhcpv6Status {
+	"""
+	The status code.
+	"""
+	code: Int!
+	"""
+	The status message decoded as lossy UTF-8.
+	"""
+	message: String!
+}
+
+"""
 EDNS metadata from the DNS OPT pseudo-record.
 """
 type DnsEdns {
@@ -3496,7 +3788,7 @@ input NetworkFilter {
 	respPort: PortRange
 }
 
-union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent | ArpRawEvent
+union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent | ArpRawEvent | TcpSynRawEvent | Dhcpv6RawEvent
 
 type NetworkRawEventsConnection {
 	"""
@@ -4164,6 +4456,14 @@ type Query {
 	bootpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): BootpRawEventConnection!
 	dhcpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): DhcpRawEventConnection!
 	arpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): ArpRawEventConnection!
+	"""
+	Returns paginated fingerprints of the first SYN without ACK in each TCP flow.
+	"""
+	tcpSynRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): TcpSynRawEventConnection!
+	"""
+	Returns paginated `DHCPv6` messages, including their relay layers and scoped options.
+	"""
+	dhcpv6RawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): Dhcpv6RawEventConnection!
 	radiusRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): RadiusRawEventConnection!
 	icmpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): IcmpRawEventConnection!
 	networkRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): NetworkRawEventsConnection!
@@ -4186,6 +4486,14 @@ type Query {
 	searchBootpRawEvents(filter: SearchFilter!): [DateTime!]!
 	searchDhcpRawEvents(filter: SearchFilter!): [DateTime!]!
 	searchArpRawEvents(filter: SearchFilter!): [DateTime!]!
+	"""
+	Returns storage times of TCP SYN fingerprints matching the search filter.
+	"""
+	searchTcpSynRawEvents(filter: SearchFilter!): [DateTime!]!
+	"""
+	Returns storage times of `DHCPv6` messages matching the search filter.
+	"""
+	searchDhcpv6RawEvents(filter: SearchFilter!): [DateTime!]!
 	searchRadiusRawEvents(filter: SearchFilter!): [DateTime!]!
 	searchIcmpRawEvents(filter: SearchFilter!): [DateTime!]!
 	"""
@@ -4229,7 +4537,7 @@ type Query {
 	When provided, `protocols` must contain only the following `RawEventKind`
 	strings supported by the statistics API: `conn`, `dns`, `malformed_dns`,
 	`radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
-	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `endpoint_host_state`, or `statistics`.
+	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `endpoint_host_state`, or `statistics`.
 	Invalid values are rejected at runtime.
 	"""
 	statistics(sensors: [String!]!, time: TimeRange, protocols: [String!], requestFromPeer: Boolean): [StatisticsRawEvent!]!
@@ -5460,6 +5768,105 @@ type SysmonServiceStateChangeEventEdge {
 	The item at the end of the edge
 	"""
 	node: SysmonServiceStateChangeEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+A fingerprint of the first packet of a TCP flow when it is SYN without ACK.
+
+SYN retransmissions and flows first seen mid-stream produce no record.
+The flow's connection record has the same `start_time`, allowing a join by
+sensor, 5-tuple and `startTime`.
+"""
+type TcpSynRawEvent {
+	"""
+	Storage-key timestamp used for ranges, cursors and merge ordering.
+	"""
+	time: DateTime!
+	"""
+	The packet sender address.
+	"""
+	origAddr: String!
+	"""
+	The packet sender port.
+	"""
+	origPort: Int!
+	"""
+	The packet receiver address, preserving multicast and broadcast destinations.
+	"""
+	respAddr: String!
+	"""
+	The packet receiver port.
+	"""
+	respPort: Int!
+	"""
+	The packet time supplied by the sensor, unchanged on storage-key collisions.
+	"""
+	startTime: DateTime!
+	"""
+	The lowercase colon-separated Ethernet source MAC, or null without an Ethernet header.
+	"""
+	ethSrcMac: String
+	"""
+	The lowercase colon-separated Ethernet destination MAC, or null without an Ethernet header.
+	"""
+	ethDstMac: String
+	"""
+	The `IPv4` TTL or `IPv6` hop limit.
+	"""
+	ipTtl: Int!
+	"""
+	The `IPv4` Don't Fragment bit; false for `IPv6`.
+	"""
+	df: Boolean!
+	"""
+	The SYN flag byte as carried, including ECE and CWR.
+	"""
+	tcpFlags: Int!
+	"""
+	The advertised TCP window.
+	"""
+	window: Int!
+	"""
+	The window scale, or `None` when absent.
+	"""
+	windowScale: Int
+	"""
+	The maximum segment size, or `None` when absent.
+	"""
+	mss: Int
+	"""
+	TCP option kind numbers in order of appearance, including NOP and EOL.
+	"""
+	options: [Int!]!
+}
+
+type TcpSynRawEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [TcpSynRawEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [TcpSynRawEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type TcpSynRawEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: TcpSynRawEvent!
 	"""
 	A cursor for use in pagination
 	"""

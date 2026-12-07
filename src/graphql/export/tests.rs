@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 #[cfg(feature = "cluster")]
 use std::net::SocketAddr;
@@ -72,6 +73,8 @@ async fn ip_range_rejects_exports_before_registering_tasks() {
             "bootp",
             "dhcp",
             "arp",
+            "tcp syn",
+            "dhcpv6",
             "radius",
             "icmp",
             "network connect",
@@ -2333,4 +2336,150 @@ async fn export_dhcp_and_radius_appended_fields() {
     assert_eq!(value["called_station_id"], serde_json::json!([0, 30, 254]));
     assert_eq!(value["nas_port_id"], serde_json::json!([87, 128]));
     assert_eq!(value["acct_session_id"], serde_json::json!([44, 129]));
+}
+
+#[tokio::test]
+async fn export_tcp_syn_exact_json_and_tsv_use_storage_times() {
+    use crate::{
+        graphql::network::tests::{empty_tcp_syn_body, tcp_syn_body},
+        storage::{StorageKey, UniqueAppend},
+    };
+    let schema = TestSchema::new();
+    let store = schema.db.tcp_syn_store().unwrap();
+    let timestamp = test_event_timestamp_nanos();
+    let bodies = [tcp_syn_body(timestamp), empty_tcp_syn_body(timestamp)];
+    let key = StorageKey::builder()
+        .start_key("src1")
+        .end_key(timestamp)
+        .build()
+        .key();
+    for (index, body) in bodies.iter().enumerate() {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            UniqueAppend::Stored(timestamp + i64::try_from(index).unwrap())
+        );
+    }
+    let csv = export_identification_lines(&schema, "tcp syn", "csv").await;
+    let lines = export_identification_lines(&schema, "tcp syn", "json").await;
+    assert_eq!(csv.len(), 2);
+    assert_eq!(lines.len(), 2);
+    for (index, body) in bodies.iter().enumerate() {
+        let time = DateTime::from_timestamp_nanos(timestamp + i64::try_from(index).unwrap())
+            .format_unix_seconds_with_nanos();
+        assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
+        // The client's serde form is the payload contract, except Ethernet MAC strings.
+        let mut payload = serde_json::to_value(body).unwrap();
+        payload["eth_src_mac"] = if index == 0 {
+            serde_json::json!("00:1a:2b:3c:4d:5e")
+        } else {
+            serde_json::Value::Null
+        };
+        payload["eth_dst_mac"] = if index == 0 {
+            serde_json::json!("ff:ff:ff:ff:ff:ff")
+        } else {
+            serde_json::Value::Null
+        };
+        let mut expected = format!(
+            "{{\"time\":{},\"sensor\":\"src1\"",
+            serde_json::to_string(&time).unwrap()
+        );
+        for field in [
+            "orig_addr",
+            "orig_port",
+            "resp_addr",
+            "resp_port",
+            "start_time",
+            "eth_src_mac",
+            "eth_dst_mac",
+            "ip_ttl",
+            "df",
+            "tcp_flags",
+            "window",
+            "window_scale",
+            "mss",
+            "options",
+        ] {
+            write!(expected, ",\"{field}\":{}", payload[field]).unwrap();
+        }
+        expected.push('}');
+        assert_eq!(lines[index], expected);
+    }
+}
+
+#[tokio::test]
+async fn export_dhcpv6_exact_json_and_tsv_use_storage_times() {
+    use crate::{
+        graphql::network::tests::{dhcpv6_body, empty_dhcpv6_body},
+        storage::{StorageKey, UniqueAppend},
+    };
+    let schema = TestSchema::new();
+    let store = schema.db.dhcpv6_store().unwrap();
+    let timestamp = test_event_timestamp_nanos();
+    let bodies = [dhcpv6_body(timestamp), empty_dhcpv6_body(timestamp)];
+    let key = StorageKey::builder()
+        .start_key("src1")
+        .end_key(timestamp)
+        .build()
+        .key();
+    for (index, body) in bodies.iter().enumerate() {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            UniqueAppend::Stored(timestamp + i64::try_from(index).unwrap())
+        );
+    }
+    let csv = export_identification_lines(&schema, "dhcpv6", "csv").await;
+    let lines = export_identification_lines(&schema, "dhcpv6", "json").await;
+    assert_eq!(csv.len(), 2);
+    assert_eq!(lines.len(), 2);
+    for (index, body) in bodies.iter().enumerate() {
+        let time = DateTime::from_timestamp_nanos(timestamp + i64::try_from(index).unwrap())
+            .format_unix_seconds_with_nanos();
+        assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
+        // The client's serde form is the payload contract, except Ethernet MAC strings.
+        let mut payload = serde_json::to_value(body).unwrap();
+        payload["eth_src_mac"] = if index == 0 {
+            serde_json::json!("00:1a:2b:3c:4d:5e")
+        } else {
+            serde_json::Value::Null
+        };
+        let mut expected = format!(
+            "{{\"time\":{},\"sensor\":\"src1\"",
+            serde_json::to_string(&time).unwrap()
+        );
+        for field in [
+            "orig_addr",
+            "orig_port",
+            "resp_addr",
+            "resp_port",
+            "start_time",
+            "eth_src_mac",
+            "relays",
+            "msg_type",
+            "transaction_id",
+            "client_duid",
+            "server_duid",
+            "ia_na",
+            "ia_pd",
+            "status",
+            "options",
+        ] {
+            let value = match field {
+                "relays" => serde_json::to_string(&body.relays).unwrap(),
+                "ia_na" => serde_json::to_string(&body.ia_na).unwrap(),
+                "ia_pd" => serde_json::to_string(&body.ia_pd).unwrap(),
+                "status" => serde_json::to_string(&body.status).unwrap(),
+                "options" => serde_json::to_string(&body.options).unwrap(),
+                _ => payload[field].to_string(),
+            };
+            write!(expected, ",\"{field}\":{value}").unwrap();
+        }
+        expected.push('}');
+        assert_eq!(lines[index], expected);
+    }
 }

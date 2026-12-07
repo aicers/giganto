@@ -757,6 +757,24 @@ pub struct EndpointAuditdEvents;
 )]
 pub struct ArpRawEvents;
 
+/// A cluster query for paginated TCP SYN fingerprints.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/tcp_syn_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct TcpSynRawEvents;
+
+/// A cluster query for paginated `DHCPv6` messages.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/dhcpv6_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct Dhcpv6RawEvents;
+
 /// A cluster query for matching ARP event times.
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -765,6 +783,24 @@ pub struct ArpRawEvents;
     response_derives = "Clone, Default, PartialEq"
 )]
 pub struct SearchArpRawEvents;
+
+/// A cluster query for matching TCP SYN fingerprints event times.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/search_tcp_syn_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SearchTcpSynRawEvents;
+
+/// A cluster query for matching `DHCPv6` messages event times.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/search_dhcpv6_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SearchDhcpv6RawEvents;
 
 /// A cluster query for endpoint host snapshots.
 #[derive(GraphQLQuery)]

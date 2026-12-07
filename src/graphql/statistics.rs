@@ -40,7 +40,7 @@ use crate::{
 
 pub const MAX_CORE_SIZE: u32 = 16; // Number of queues on the collect device's NIC
 const BYTE_TO_BIT: u128 = 8;
-const STATS_ALLOWED_KINDS: [RawEventKind; 23] = [
+const STATS_ALLOWED_KINDS: [RawEventKind; 25] = [
     RawEventKind::Conn,
     RawEventKind::Dns,
     RawEventKind::MalformedDns,
@@ -63,6 +63,8 @@ const STATS_ALLOWED_KINDS: [RawEventKind; 23] = [
     RawEventKind::Icmp,
     RawEventKind::Statistics,
     RawEventKind::Arp,
+    RawEventKind::TcpSyn,
+    RawEventKind::Dhcpv6,
     RawEventKind::HostState,
 ];
 
@@ -147,6 +149,10 @@ pub enum Protocol {
     Icmp,
     /// ARP frames
     Arp,
+    /// TCP SYN fingerprints
+    TcpSyn,
+    /// `DHCPv6` messages
+    Dhcpv6,
 }
 
 #[cfg(feature = "storage_diagnostics")]
@@ -175,6 +181,8 @@ impl Protocol {
             Self::Radius => "radius",
             Self::Icmp => "icmp",
             Self::Arp => "arp",
+            Self::TcpSyn => "tcp syn",
+            Self::Dhcpv6 => "dhcpv6",
         }
     }
 }
@@ -225,7 +233,7 @@ impl StatisticsQuery {
     /// When provided, `protocols` must contain only the following `RawEventKind`
     /// strings supported by the statistics API: `conn`, `dns`, `malformed_dns`,
     /// `radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
-    /// `ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `endpoint_host_state`, or `statistics`.
+    /// `ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `endpoint_host_state`, or `statistics`.
     /// Invalid values are rejected at runtime.
     async fn statistics(
         &self,
@@ -1604,6 +1612,8 @@ mod tests {
             Protocol::Radius,
             Protocol::Icmp,
             Protocol::Arp,
+            Protocol::TcpSyn,
+            Protocol::Dhcpv6,
         ];
 
         for protocol in protocols {
@@ -1760,5 +1770,98 @@ mod tests {
             .and_then(serde_json::Value::as_str)
             .expect("countByProtocol should be a string");
         assert_eq!(count_result, "9", "HTTP count must be 9");
+    }
+    #[tokio::test]
+    async fn statistics_with_tcp_syn_counts() {
+        let schema = TestSchema::new();
+        let store = schema.db.statistics_store().unwrap();
+        let timestamp = FIXED_STATISTICS_TIMESTAMP_NANOS;
+        insert_statistics_raw_event_kind(
+            &store,
+            timestamp,
+            "src1",
+            0,
+            60,
+            RawEventKind::TcpSyn,
+            120,
+            0,
+        );
+
+        let query = r#"
+        {
+            statistics(
+                sensors: ["src1"]
+                time: { start: "2024-03-04T05:06:00Z", end: "2024-03-04T05:06:10Z" }
+                protocols: ["tcp_syn"]
+            ) {
+                stats {
+                    detail {
+                        protocol
+                        bps
+                        pps
+                        eps
+                        count
+                        size
+                    }
+                }
+            }
+        }"#;
+        let res = schema.execute(query).await;
+        assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
+        let res_json = res.data.into_json().unwrap();
+        let detail = &res_json["statistics"][0]["stats"][0]["detail"][0];
+        assert_eq!(detail["protocol"].as_str().unwrap(), "TcpSyn");
+        assert!(detail["bps"].is_null());
+        assert!(detail["pps"].is_null());
+        assert_eq!(detail["eps"], 2.0);
+        assert_eq!(detail["count"].as_str().unwrap(), "120");
+        assert_eq!(detail["size"].as_str().unwrap(), "0");
+    }
+
+    #[tokio::test]
+    async fn statistics_with_dhcpv6_counts() {
+        let schema = TestSchema::new();
+        let store = schema.db.statistics_store().unwrap();
+        let timestamp = FIXED_STATISTICS_TIMESTAMP_NANOS;
+        insert_statistics_raw_event_kind(
+            &store,
+            timestamp,
+            "src1",
+            0,
+            60,
+            RawEventKind::Dhcpv6,
+            120,
+            0,
+        );
+
+        let query = r#"
+        {
+            statistics(
+                sensors: ["src1"]
+                time: { start: "2024-03-04T05:06:00Z", end: "2024-03-04T05:06:10Z" }
+                protocols: ["dhcpv6"]
+            ) {
+                stats {
+                    detail {
+                        protocol
+                        bps
+                        pps
+                        eps
+                        count
+                        size
+                    }
+                }
+            }
+        }"#;
+        let res = schema.execute(query).await;
+        assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
+        let res_json = res.data.into_json().unwrap();
+        let detail = &res_json["statistics"][0]["stats"][0]["detail"][0];
+        assert_eq!(detail["protocol"].as_str().unwrap(), "Dhcpv6");
+        assert!(detail["bps"].is_null());
+        assert!(detail["pps"].is_null());
+        assert_eq!(detail["eps"], 2.0);
+        assert_eq!(detail["count"].as_str().unwrap(), "120");
+        assert_eq!(detail["size"].as_str().unwrap(), "0");
     }
 }

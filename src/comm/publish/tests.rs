@@ -21,8 +21,9 @@ use giganto_client::{
         log::Log,
         netflow::{Netflow5, Netflow9},
         network::{
-            Arp, Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp,
-            Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+            Arp, Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dhcpv6, Dns, Ftp, FtpCommand, Http,
+            Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh,
+            TcpSyn, Tls,
         },
         sysmon::{
             DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -1879,6 +1880,14 @@ mod fixtures {
             build_expected: build_arp_range_expected,
         },
         RangeCaseSpec {
+            kind: "tcp_syn",
+            build_expected: build_tcp_syn_range_expected,
+        },
+        RangeCaseSpec {
+            kind: "dhcpv6",
+            build_expected: build_dhcpv6_range_expected,
+        },
+        RangeCaseSpec {
             kind: "radius",
             build_expected: build_radius_range_expected,
         },
@@ -2078,6 +2087,18 @@ mod fixtures {
             insert: insert_arp_stream,
             build_expected: build_expected_response::<Arp>,
             validate_payload: Some(validate_csv_payload_with_sensor::<Arp>),
+        },
+        RawEventCase {
+            kind: "tcp_syn",
+            insert: insert_tcp_syn_stream,
+            build_expected: build_expected_response::<TcpSyn>,
+            validate_payload: Some(validate_csv_payload_with_sensor::<TcpSyn>),
+        },
+        RawEventCase {
+            kind: "dhcpv6",
+            insert: insert_dhcpv6_stream,
+            build_expected: build_expected_response::<Dhcpv6>,
+            validate_payload: Some(validate_csv_payload_with_sensor::<Dhcpv6>),
         },
         RawEventCase {
             kind: "radius",
@@ -2647,6 +2668,26 @@ mod fixtures {
             timestamp,
             |db| db.arp_store().unwrap(),
             insert_arp_raw_event,
+        )
+    }
+
+    pub(super) fn insert_tcp_syn_stream(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
+        insert_stream_from_store(
+            db,
+            sensor,
+            timestamp,
+            |db| db.tcp_syn_store().unwrap(),
+            insert_tcp_syn_raw_event,
+        )
+    }
+
+    pub(super) fn insert_dhcpv6_stream(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
+        insert_stream_from_store(
+            db,
+            sensor,
+            timestamp,
+            |db| db.dhcpv6_store().unwrap(),
+            insert_dhcpv6_raw_event,
         )
     }
 
@@ -3536,6 +3577,39 @@ mod fixtures {
         bincode::serialize(&bootp_body).unwrap()
     }
 
+    pub(super) fn gen_tcp_syn_raw_event() -> Vec<u8> {
+        let mut body =
+            crate::graphql::network::tests::tcp_syn_body(FIXED_RAW_EVENT_START_TIME_NANOS);
+        body.resp_addr = "31.3.245.133".parse().unwrap();
+        bincode::serialize(&body).unwrap()
+    }
+
+    pub(super) fn build_tcp_syn_range_expected(
+        db: &Database,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        let body = insert_tcp_syn_raw_event(&db.tcp_syn_store().unwrap(), sensor, timestamp);
+        build_expected_response::<TcpSyn>(&body, timestamp, sensor)
+    }
+
+    pub(super) fn gen_dhcpv6_raw_event() -> Vec<u8> {
+        let mut body =
+            crate::graphql::network::tests::dhcpv6_body(FIXED_RAW_EVENT_START_TIME_NANOS);
+        body.orig_addr = "192.168.4.76".parse().unwrap();
+        body.resp_addr = "31.3.245.133".parse().unwrap();
+        bincode::serialize(&body).unwrap()
+    }
+
+    pub(super) fn build_dhcpv6_range_expected(
+        db: &Database,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        let body = insert_dhcpv6_raw_event(&db.dhcpv6_store().unwrap(), sensor, timestamp);
+        build_expected_response::<Dhcpv6>(&body, timestamp, sensor)
+    }
+
     pub(super) fn gen_arp_raw_event() -> Vec<u8> {
         bincode::serialize(&Arp {
             target_ip: "31.3.245.133".parse().unwrap(),
@@ -3819,6 +3893,22 @@ mod fixtures {
         timestamp: i64,
     ) -> Vec<u8> {
         insert_network_raw_event(store, sensor, timestamp, gen_arp_raw_event)
+    }
+
+    pub(super) fn insert_tcp_syn_raw_event(
+        store: &RawEventStore<TcpSyn>,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        insert_network_raw_event(store, sensor, timestamp, gen_tcp_syn_raw_event)
+    }
+
+    pub(super) fn insert_dhcpv6_raw_event(
+        store: &RawEventStore<Dhcpv6>,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        insert_network_raw_event(store, sensor, timestamp, gen_dhcpv6_raw_event)
     }
 
     pub(super) fn insert_icmp_raw_event(
@@ -4477,6 +4567,18 @@ mod fixtures {
                 semi_payload: gen_arp_raw_event,
                 direct_payload: gen_arp_raw_event,
                 insert_db: insert_arp_stream,
+            },
+            NetworkStreamCase {
+                record_type: RequestStreamRecord::TcpSyn,
+                semi_payload: gen_tcp_syn_raw_event,
+                direct_payload: gen_tcp_syn_raw_event,
+                insert_db: insert_tcp_syn_stream,
+            },
+            NetworkStreamCase {
+                record_type: RequestStreamRecord::Dhcpv6,
+                semi_payload: gen_dhcpv6_raw_event,
+                direct_payload: gen_dhcpv6_raw_event,
+                insert_db: insert_dhcpv6_stream,
             },
             NetworkStreamCase {
                 record_type: RequestStreamRecord::Radius,
@@ -11270,11 +11372,9 @@ async fn unsupported_stream_records_succeed_without_subscribing_or_sending_recor
     );
 
     for record in [
-        RequestStreamRecord::TcpSyn,
         RequestStreamRecord::Mdns,
         RequestStreamRecord::Nbns,
         RequestStreamRecord::Ssdp,
-        RequestStreamRecord::Dhcpv6,
         RequestStreamRecord::Llmnr,
     ] {
         for semi_supervised in [true, false] {
@@ -11323,4 +11423,37 @@ async fn unsupported_stream_records_succeed_without_subscribing_or_sending_recor
     endpoint.close(0_u32.into(), b"done");
     client_endpoint.wait_idle().await;
     endpoint.wait_idle().await;
+}
+
+#[tokio::test]
+async fn tcp_syn_and_dhcpv6_all_sensor_streams_deliver_both_sensors() {
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let request = RequestSemiSupervisedStream {
+                start: 0,
+                sensor: Some(vec!["all".to_string()]),
+            };
+            for (kind, payload) in [
+                (
+                    RequestStreamRecord::TcpSyn,
+                    gen_tcp_syn_raw_event as fn() -> Vec<u8>,
+                ),
+                (
+                    RequestStreamRecord::Dhcpv6,
+                    gen_dhcpv6_raw_event as fn() -> Vec<u8>,
+                ),
+            ] {
+                assert_semi_supervised_stream(
+                    &mut harness.publish,
+                    kind,
+                    &request,
+                    &harness.stream_direct_channels,
+                    &[SENSOR_SEMI_SUPERVISED_ONE, SENSOR_SEMI_SUPERVISED_TWO],
+                    payload,
+                )
+                .await;
+            }
+        })
+    })
+    .await;
 }
