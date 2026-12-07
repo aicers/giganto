@@ -30,7 +30,8 @@ use giganto_client::{
         netflow::{Netflow5, Netflow9},
         network::{
             Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, Llmnr,
-            MalformedDns, Mdns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
+            MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn,
+            Tls,
         },
         sysmon::{
             DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -210,6 +211,8 @@ struct KindStore<'db> {
 ///
 /// Returns the reason the request cannot be served if the kind is not served
 /// or its store cannot be opened.
+// Each supported raw event kind needs its own typed store.
+#[allow(clippy::too_many_lines)]
 fn open_kind_store<'db>(db: &'db Database, kind: &str) -> Result<KindStore<'db>, String> {
     fn open<'db, T>(
         store: Result<RawEventStore<'db, T>>,
@@ -261,6 +264,8 @@ fn open_kind_store<'db>(db: &'db Database, kind: &str) -> Result<KindStore<'db>,
         RawEventKind::Arp => open::<Arp>(db.arp_store(), "arp", Event),
         RawEventKind::TcpSyn => open::<TcpSyn>(db.tcp_syn_store(), "tcp syn", Event),
         RawEventKind::Mdns => open::<Mdns>(db.mdns_store(), "mdns", Event),
+        RawEventKind::Nbns => open::<Nbns>(db.nbns_store(), "nbns", Event),
+        RawEventKind::Ssdp => open::<Ssdp>(db.ssdp_store(), "ssdp", Event),
         RawEventKind::Llmnr => open::<Llmnr>(db.llmnr_store(), "llmnr", Event),
 
         RawEventKind::Dhcpv6 => open::<Dhcpv6>(db.dhcpv6_store(), "dhcpv6", Event),

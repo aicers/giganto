@@ -33,8 +33,8 @@ use giganto_client::{
         netflow::{Netflow5, Netflow9},
         network::{
             Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, DnsEdns, DnsResourceRecord, Ftp, Http,
-            Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nfs, Ntlm, Qclass, Qtype,
-            Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
+            Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm, Qclass, Qtype,
+            Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
         },
         statistics::Statistics,
         sysmon::{
@@ -77,7 +77,7 @@ use crate::{
     },
 };
 
-const ADDRESS_PROTOCOL: [&str; 26] = [
+const ADDRESS_PROTOCOL: [&str; 28] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -101,6 +101,8 @@ const ADDRESS_PROTOCOL: [&str; 26] = [
     "dhcpv6",
     "mdns",
     "llmnr",
+    "nbns",
+    "ssdp",
     "radius",
     "icmp",
     "network connect",
@@ -768,6 +770,38 @@ struct MdnsJsonOutput {
     authorities: Vec<giganto_client::ingest::network::DnsResourceRecord>,
     additionals: Vec<giganto_client::ingest::network::DnsResourceRecord>,
     edns: Option<giganto_client::ingest::network::DnsEdns>,
+}
+
+#[derive(Serialize, Debug)]
+struct NbnsJsonOutput {
+    time: String,
+    sensor: String,
+    orig_addr: String,
+    orig_port: u16,
+    resp_addr: String,
+    resp_port: u16,
+    start_time: i64,
+    eth_src_mac: Option<String>,
+    trans_id: u16,
+    flags: u16,
+    questions: Vec<giganto_client::ingest::network::NbnsQuestion>,
+    answers: Vec<giganto_client::ingest::network::NbnsResourceRecord>,
+    authorities: Vec<giganto_client::ingest::network::NbnsResourceRecord>,
+    additionals: Vec<giganto_client::ingest::network::NbnsResourceRecord>,
+}
+
+#[derive(Serialize, Debug)]
+struct SsdpJsonOutput {
+    time: String,
+    sensor: String,
+    orig_addr: String,
+    orig_port: u16,
+    resp_addr: String,
+    resp_port: u16,
+    start_time: i64,
+    eth_src_mac: Option<String>,
+    start_line: String,
+    headers: Vec<giganto_client::ingest::network::SsdpHeader>,
 }
 
 #[derive(Serialize, Debug)]
@@ -2138,6 +2172,44 @@ impl JsonOutput<MdnsJsonOutput> for Mdns {
     }
 }
 
+impl JsonOutput<NbnsJsonOutput> for Nbns {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<NbnsJsonOutput> {
+        Ok(NbnsJsonOutput {
+            time,
+            sensor,
+            orig_addr: self.orig_addr.to_string(),
+            orig_port: self.orig_port,
+            resp_addr: self.resp_addr.to_string(),
+            resp_port: self.resp_port,
+            start_time: self.start_time,
+            eth_src_mac: self.eth_src_mac.map(format_mac),
+            trans_id: self.trans_id,
+            flags: self.flags,
+            questions: self.questions.clone(),
+            answers: self.answers.clone(),
+            authorities: self.authorities.clone(),
+            additionals: self.additionals.clone(),
+        })
+    }
+}
+
+impl JsonOutput<SsdpJsonOutput> for Ssdp {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<SsdpJsonOutput> {
+        Ok(SsdpJsonOutput {
+            time,
+            sensor,
+            orig_addr: self.orig_addr.to_string(),
+            orig_port: self.orig_port,
+            resp_addr: self.resp_addr.to_string(),
+            resp_port: self.resp_port,
+            start_time: self.start_time,
+            eth_src_mac: self.eth_src_mac.map(format_mac),
+            start_line: self.start_line.clone(),
+            headers: self.headers.clone(),
+        })
+    }
+}
+
 impl JsonOutput<LlmnrJsonOutput> for Llmnr {
     fn convert_json_output(&self, time: String, sensor: String) -> Result<LlmnrJsonOutput> {
         Ok(LlmnrJsonOutput {
@@ -3317,6 +3389,8 @@ fn export_by_protocol(
         "tcp syn" => spawn_export!(tcp_syn_store, process_export),
         "llmnr" => spawn_export!(llmnr_store, process_export),
         "mdns" => spawn_export!(mdns_store, process_export),
+        "nbns" => spawn_export!(nbns_store, process_export),
+        "ssdp" => spawn_export!(ssdp_store, process_export),
         "dhcpv6" => spawn_export!(dhcpv6_store, process_export),
         "radius" => spawn_export!(radius_store, process_export),
         "icmp" => spawn_export!(icmp_store, process_export),

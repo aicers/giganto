@@ -77,6 +77,8 @@ async fn ip_range_rejects_exports_before_registering_tasks() {
             "dhcpv6",
             "mdns",
             "llmnr",
+            "nbns",
+            "ssdp",
             "radius",
             "icmp",
             "network connect",
@@ -2552,6 +2554,225 @@ async fn export_mdns_exact_json_and_tsv_use_storage_times() {
                 "edns" => serde_json::to_string(&body.edns).unwrap(),
                 _ => payload[field].to_string(),
             };
+            write!(expected, ",\"{field}\":{value}").unwrap();
+        }
+        expected.push('}');
+        assert_eq!(lines[index], expected);
+    }
+}
+
+#[tokio::test]
+async fn export_nbns_exact_json_and_tsv_use_storage_times() {
+    use crate::{
+        graphql::network::tests::{empty_nbns_body, nbns_body},
+        storage::{StorageKey, UniqueAppend},
+    };
+    let schema = TestSchema::new();
+    let store = schema.db.nbns_store().unwrap();
+    let timestamp = test_event_timestamp_nanos();
+    let bodies = [nbns_body(timestamp), empty_nbns_body(timestamp)];
+    let key = StorageKey::builder()
+        .start_key("src1")
+        .end_key(timestamp)
+        .build()
+        .key();
+    for (index, body) in bodies.iter().enumerate() {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            UniqueAppend::Stored(timestamp + i64::try_from(index).unwrap())
+        );
+    }
+    let csv = export_identification_lines(&schema, "nbns", "csv").await;
+    let lines = export_identification_lines(&schema, "nbns", "json").await;
+    assert_eq!(csv.len(), 2);
+    assert_eq!(lines.len(), 2);
+    for (index, body) in bodies.iter().enumerate() {
+        let time = DateTime::from_timestamp_nanos(timestamp + i64::try_from(index).unwrap())
+            .format_unix_seconds_with_nanos();
+        assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
+        // The client's serde form is the payload contract, except Ethernet MAC strings.
+        let mut payload = serde_json::to_value(body).unwrap();
+        payload["eth_src_mac"] = if index == 0 {
+            serde_json::json!("00:1a:2b:3c:4d:5e")
+        } else {
+            serde_json::Value::Null
+        };
+        let mut expected = format!(
+            "{{\"time\":{},\"sensor\":\"src1\"",
+            serde_json::to_string(&time).unwrap()
+        );
+        for field in [
+            "orig_addr",
+            "orig_port",
+            "resp_addr",
+            "resp_port",
+            "start_time",
+            "eth_src_mac",
+            "trans_id",
+            "flags",
+            "questions",
+            "answers",
+            "authorities",
+            "additionals",
+        ] {
+            let value = match field {
+                "questions" => serde_json::to_string(&body.questions).unwrap(),
+                "answers" => serde_json::to_string(&body.answers).unwrap(),
+                "authorities" => serde_json::to_string(&body.authorities).unwrap(),
+                "additionals" => serde_json::to_string(&body.additionals).unwrap(),
+                _ => payload[field].to_string(),
+            };
+            write!(expected, ",\"{field}\":{value}").unwrap();
+        }
+        expected.push('}');
+        assert_eq!(lines[index], expected);
+    }
+}
+
+#[tokio::test]
+async fn nbns_and_ssdp_exports_apply_address_and_port_filters() {
+    use crate::{
+        graphql::network::tests::{nbns_body, ssdp_body},
+        storage::StorageKey,
+    };
+
+    for (protocol, server_port) in [("nbns", 137), ("ssdp", 1900)] {
+        let schema = TestSchema::new();
+        let timestamp = test_event_timestamp_nanos();
+        for offset in [0, 1] {
+            let key = StorageKey::builder()
+                .start_key("src1")
+                .end_key(timestamp + offset)
+                .build()
+                .key();
+            let (orig_port, resp_port) = if offset == 0 {
+                (40000, server_port)
+            } else {
+                (server_port, 40000)
+            };
+            if protocol == "nbns" {
+                let mut body = nbns_body(timestamp + offset);
+                body.orig_port = orig_port;
+                body.resp_port = resp_port;
+                if offset == 1 {
+                    body.orig_addr = "192.168.4.1".parse().unwrap();
+                    body.resp_addr = "192.168.4.76".parse().unwrap();
+                }
+                schema
+                    .db
+                    .nbns_store()
+                    .unwrap()
+                    .append(&key, &bincode::serialize(&body).unwrap())
+                    .unwrap();
+            } else {
+                let mut body = ssdp_body(timestamp + offset);
+                body.orig_port = orig_port;
+                body.resp_port = resp_port;
+                if offset == 1 {
+                    body.orig_addr = "192.168.4.1".parse().unwrap();
+                    body.resp_addr = "192.168.4.76".parse().unwrap();
+                }
+                schema
+                    .db
+                    .ssdp_store()
+                    .unwrap()
+                    .append(&key, &bincode::serialize(&body).unwrap())
+                    .unwrap();
+            }
+        }
+        for export_type in ["json", "csv"] {
+            for (filter, offset) in [
+                (
+                    r#"origAddr: { start: "192.168.4.76", end: "192.168.4.77" }"#,
+                    0,
+                ),
+                (
+                    r#"respAddr: { start: "192.168.4.76", end: "192.168.4.77" }"#,
+                    1,
+                ),
+                ("origPort: { start: 40000, end: 40001 }", 0),
+                ("respPort: { start: 40000, end: 40001 }", 1),
+            ] {
+                let query = format!(
+                    r#"{{ export(filter: {{ protocol: "{protocol}" sensorId: "src1" {filter} }} exportType: "{export_type}") }}"#
+                );
+                let response = schema.execute(&query).await;
+                assert!(response.errors.is_empty(), "{:?}", response.errors);
+                let data = response.data.into_json().unwrap();
+                let token = data["export"].as_str().unwrap();
+                let output = read_export_file_with_retry(token).await;
+                let lines: Vec<_> = output.lines().collect();
+                assert_eq!(lines.len(), 1, "{protocol} {export_type}: {filter}");
+                let expected_time = DateTime::from_timestamp_nanos(timestamp + offset)
+                    .format_unix_seconds_with_nanos();
+                if export_type == "json" {
+                    let value: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+                    assert_eq!(value["time"], expected_time);
+                } else {
+                    assert_eq!(lines[0].split('\t').next().unwrap(), expected_time);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn export_ssdp_exact_json_and_tsv_use_storage_times() {
+    use crate::{
+        graphql::network::tests::{empty_ssdp_body, ssdp_body},
+        storage::{StorageKey, UniqueAppend},
+    };
+    let schema = TestSchema::new();
+    let store = schema.db.ssdp_store().unwrap();
+    let timestamp = test_event_timestamp_nanos();
+    let bodies = [ssdp_body(timestamp), empty_ssdp_body(timestamp)];
+    let key = StorageKey::builder()
+        .start_key("src1")
+        .end_key(timestamp)
+        .build()
+        .key();
+    for (index, body) in bodies.iter().enumerate() {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            UniqueAppend::Stored(timestamp + i64::try_from(index).unwrap())
+        );
+    }
+    let csv = export_identification_lines(&schema, "ssdp", "csv").await;
+    let lines = export_identification_lines(&schema, "ssdp", "json").await;
+    assert_eq!(csv.len(), 2);
+    assert_eq!(lines.len(), 2);
+    for (index, body) in bodies.iter().enumerate() {
+        let time = DateTime::from_timestamp_nanos(timestamp + i64::try_from(index).unwrap())
+            .format_unix_seconds_with_nanos();
+        assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
+        // The client's serde form is the payload contract, except Ethernet MAC strings.
+        let mut payload = serde_json::to_value(body).unwrap();
+        payload["eth_src_mac"] = if index == 0 {
+            serde_json::json!("00:1a:2b:3c:4d:5e")
+        } else {
+            serde_json::Value::Null
+        };
+        let mut expected = format!(
+            "{{\"time\":{},\"sensor\":\"src1\"",
+            serde_json::to_string(&time).unwrap()
+        );
+        for field in [
+            "orig_addr",
+            "orig_port",
+            "resp_addr",
+            "resp_port",
+            "start_time",
+            "eth_src_mac",
+            "start_line",
+            "headers",
+        ] {
+            let value = payload[field].to_string();
             write!(expected, ",\"{field}\":{value}").unwrap();
         }
         expected.push('}');

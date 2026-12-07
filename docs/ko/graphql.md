@@ -173,6 +173,93 @@ JSON은 `time`, `sensor` 다음에 레코드 필드를 원래 순서의 snake_ca
 통계 이름은 `mdns`, `llmnr`이며 보존 기간 정리와 센서 고객 데이터 삭제도
 두 저장소에 적용합니다.
 
+## NBNS와 SSDP 메시지
+
+`NetworkFilter`를 사용하는 `nbnsRawEvents`, `ssdpRawEvents`로 페이지 조회하고,
+`SearchFilter`를 사용하는 `searchNbnsRawEvents`, `searchSsdpRawEvents`로
+일치하는 저장 시각을 찾습니다. 클러스터 릴레이도 같은 필드와 값을 반환합니다.
+`networkRawEvents` 합집합은 `LlmnrRawEvent` 다음에 `NbnsRawEvent`,
+`SsdpRawEvent`를 추가합니다. 기존 번호는 유지하며 NBNS는 25, SSDP는 26입니다.
+합집합 커서는 `base64(storage key):kind number`이고 저장 시각, 종류 번호 순으로
+정렬합니다. 정방향·역방향 모두 같은 순서를 따르며 페이지 안의 간선은 오름차순입니다.
+종류 번호가 없는 예전 커서도 허용합니다. 종류별 조회는 저장 키의 base64 커서를
+사용합니다. 커서는 `after` 또는 `before`에 그대로 전달합니다.
+
+레코드 하나는 메시지 하나이며 응답과 질의는 별도 레코드입니다. NBNS(UDP 137)는
+브로드캐스트 이름 질의, 유니캐스트 응답, 노드 상태(NBSTAT) 질의와 응답을 포함합니다.
+SSDP(UDP 1900)는 `NOTIFY`, `M-SEARCH`, `HTTP/1.1 200 OK` 응답을 포함합니다.
+IPv6 SSDP는 IPv6가 활성화된 센서에서만 나타나며 `LOCATION`의 장치 설명은 가져오지
+않습니다. 주소·포트 필터는 송신자의 `origAddr`, `origPort`와 수신자의 `respAddr`,
+`respPort`에 적용합니다. 수신 주소는 브로드캐스트나 멀티캐스트일 수 있습니다.
+
+두 객체는 다음 공통 필드로 시작합니다.
+
+| 필드 | 타입과 의미 |
+| --- | --- |
+| `time` | `DateTime!`, 범위·커서·정렬에 사용하는 저장 키 시각 |
+| `origAddr`, `origPort` | `String!`, `Int!`, 송신 주소와 포트 |
+| `respAddr`, `respPort` | `String!`, `Int!`, 수신 주소와 포트 |
+| `startTime` | `DateTime!`, 충돌로 키를 옮겨도 유지하는 패킷 시각 |
+| `ethSrcMac` | nullable 소문자 콜론 구분 이더넷 송신 MAC 문자열 |
+
+`NbnsRawEvent`의 나머지 필드는 다음과 같습니다.
+
+| 필드 | 타입과 의미 |
+| --- | --- |
+| `transId` | `Int!`, 트랜잭션 식별자 |
+| `flags` | `Int!`, 수신한 opcode·NM_FLAGS(B 포함)·rcode를 담은 워드 |
+| `questions` | `[NbnsQuestion!]!`, 메시지 순서의 질문 |
+| `answers`, `authorities`, `additionals` | `[NbnsResourceRecord!]!` 섹션 |
+
+`NbnsQuestion`에는 `name: String!`, `suffix: Int!`, `scope: String!`,
+`qtype: Int!`, `qclass: Int!`가 있습니다. `name`은 첫 단계 디코딩을 거친 15바이트
+이름에서 뒤쪽 공백을 제거한 값입니다. 첫 라벨이 32바이트가 아니거나 `A`–`P` 밖의
+바이트를 포함하면 `name`에는 라벨의 원시 바이트를 손실 허용 UTF-8(lossy UTF-8)로
+디코딩한 값이 들어가고 `suffix`는 0입니다. `suffix`는 디코딩한 16번째 바이트입니다.
+첫 라벨이 32바이트가 아니거나 `A`–`P` 밖의 바이트를 포함하면 `suffix`는 0이고
+`name`에는 라벨의 원시 바이트를 lossy UTF-8로 디코딩한 값이 들어갑니다.
+`scope`는 NetBIOS 범위 식별자이며 질문 타입과 클래스는 원래 값을 유지합니다.
+
+`NbnsResourceRecord`에는 `name: String!`, `suffix: Int!`, `scope: String!`,
+`rtype: Int!`, `class: Int!`, `ttl: StringNumberU32!`(초),
+`data: NbnsRecordData!`가 있습니다. `name`은 첫 단계 디코딩을 거친 15바이트 이름에서
+뒤쪽 공백을 제거한 값입니다. 첫 라벨이 32바이트가 아니거나 `A`–`P` 밖의 바이트를
+포함하면 `name`에는 라벨의 원시 바이트를 lossy UTF-8로 디코딩한 값이 들어가고
+`suffix`는 0입니다. `suffix`는 디코딩한 16번째 바이트이며 첫 라벨이 32바이트가
+아니거나 `A`–`P` 밖의 바이트를 포함하면 0이고 `name`에는 라벨의 원시 바이트를
+lossy UTF-8로 디코딩한 값이 들어갑니다. `rtype`과 `class`는 원래 값을 유지합니다.
+`NbnsRecordData`는 다음 타입의 합집합입니다.
+
+| 타입 | 필드와 의미 |
+| --- | --- |
+| `NbnsNbData` | `addresses: [NbAddress!]!`, NB 주소 항목 |
+| `NbAddress` | `flags: Int!`, 주소 플래그; `addr: String!`, IPv4 주소 |
+| `NbnsNbstatData` | `names: [NbstatName!]!`, `unitId: String!` |
+| 노드 상태 바이트 | `NbnsNbstatData`의 `statistics: [Int!]!` |
+| `NbstatName` | `name: String!`, 뒤 공백을 제거한 15바이트 이름 |
+| 이름 접미사와 플래그 | `NbstatName`의 `suffix: Int!`(16번째 바이트), `flags: Int!` |
+| `NbnsRawData` | `data: [Int!]!`, 파싱하지 못한 레코드 데이터 |
+
+`unitId`는 노드 상태 응답이 보고한 유닛 ID(MAC)를 소문자 콜론 구분 문자열로 표현한
+값이고 `statistics`는 응답의 나머지 원시 바이트입니다. 파싱하지 못한 입력을 원시
+바이트로 보존하는 규칙의 예외는 위의 디코딩 불가능한 이름 규칙입니다. 해당 라벨은
+lossy UTF-8 이름과 0인 suffix로 보존합니다.
+
+`SsdpRawEvent`는 수신한 첫 줄인 `startLine: String!`과
+`headers: [SsdpHeader!]!`를 추가합니다. `SsdpHeader`는 `name: String!`,
+`value: String!`를 갖습니다. 헤더는 원래 순서·반복 이름·이름 대소문자를 유지하며
+별도 필드로 추출하지 않습니다. 모든 목록은 비어 있을 수 있고 바이트 벡터는
+`[Int!]!`입니다.
+
+내보내기 프로토콜은 주소 필터를 지원하는 `nbns`, `ssdp`입니다. JSON은 `time`,
+`sensor` 다음에 레코드 필드를 원래 순서의 snake_case 이름으로 기록합니다.
+`eth_src_mac`은 소문자 콜론 구분 문자열 또는 `null`입니다. 질문·레코드 섹션·헤더는
+클라이언트의 기본 serde 표현을 사용합니다. NBNS의 `data`는 외부 태그 형식이며
+바이트 벡터와 `unit_id`는 숫자 배열입니다. 빈 목록은 JSON에서 `[]`, 텍스트에서
+`-`입니다. `exportType: "csv"`는 저장 시각·센서·클라이언트의 텍스트 표현을 탭으로
+구분한 TSV를 기록합니다. 통계 이름은 `nbns`, `ssdp`이며 보존 기간 정리와 센서 고객
+데이터 삭제도 두 저장소에 적용합니다.
+
 ## 엔드포인트 호스트 상태
 
 엔드포인트 진입점은 senta-protocol 호스트 상태 종류 1300–1313을 스키마 버전

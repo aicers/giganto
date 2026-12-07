@@ -40,7 +40,7 @@ use crate::{
 
 pub const MAX_CORE_SIZE: u32 = 16; // Number of queues on the collect device's NIC
 const BYTE_TO_BIT: u128 = 8;
-const STATS_ALLOWED_KINDS: [RawEventKind; 27] = [
+const STATS_ALLOWED_KINDS: [RawEventKind; 29] = [
     RawEventKind::Conn,
     RawEventKind::Dns,
     RawEventKind::MalformedDns,
@@ -67,6 +67,8 @@ const STATS_ALLOWED_KINDS: [RawEventKind; 27] = [
     RawEventKind::Dhcpv6,
     RawEventKind::Mdns,
     RawEventKind::Llmnr,
+    RawEventKind::Nbns,
+    RawEventKind::Ssdp,
     RawEventKind::HostState,
 ];
 
@@ -159,6 +161,10 @@ pub enum Protocol {
     Mdns,
     /// Link-local multicast name resolution messages.
     Llmnr,
+    /// `NetBIOS` Name Service messages.
+    Nbns,
+    /// Simple Service Discovery Protocol messages.
+    Ssdp,
 }
 
 #[cfg(feature = "storage_diagnostics")]
@@ -191,6 +197,8 @@ impl Protocol {
             Self::Dhcpv6 => "dhcpv6",
             Self::Mdns => "mdns",
             Self::Llmnr => "llmnr",
+            Self::Nbns => "nbns",
+            Self::Ssdp => "ssdp",
         }
     }
 }
@@ -241,7 +249,7 @@ impl StatisticsQuery {
     /// When provided, `protocols` must contain only the following `RawEventKind`
     /// strings supported by the statistics API: `conn`, `dns`, `malformed_dns`,
     /// `radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
-    /// `ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `mdns`, `llmnr`, `endpoint_host_state`, or `statistics`.
+    /// `ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `mdns`, `llmnr`, `nbns`, `ssdp`, `endpoint_host_state`, or `statistics`.
     /// Invalid values are rejected at runtime.
     async fn statistics(
         &self,
@@ -1624,6 +1632,8 @@ mod tests {
             Protocol::Dhcpv6,
             Protocol::Mdns,
             Protocol::Llmnr,
+            Protocol::Nbns,
+            Protocol::Ssdp,
         ];
 
         for protocol in protocols {
@@ -1867,6 +1877,100 @@ mod tests {
         let res_json = res.data.into_json().unwrap();
         let detail = &res_json["statistics"][0]["stats"][0]["detail"][0];
         assert_eq!(detail["protocol"].as_str().unwrap(), "Mdns");
+        assert!(detail["bps"].is_null());
+        assert!(detail["pps"].is_null());
+        assert_eq!(detail["eps"], 2.0);
+        assert_eq!(detail["count"].as_str().unwrap(), "120");
+        assert_eq!(detail["size"].as_str().unwrap(), "0");
+    }
+
+    #[tokio::test]
+    async fn statistics_with_nbns_counts() {
+        let schema = TestSchema::new();
+        let store = schema.db.statistics_store().unwrap();
+        let timestamp = FIXED_STATISTICS_TIMESTAMP_NANOS;
+        insert_statistics_raw_event_kind(
+            &store,
+            timestamp,
+            "src1",
+            0,
+            60,
+            RawEventKind::Nbns,
+            120,
+            0,
+        );
+
+        let query = r#"
+        {
+            statistics(
+                sensors: ["src1"]
+                time: { start: "2024-03-04T05:06:00Z", end: "2024-03-04T05:06:10Z" }
+                protocols: ["nbns"]
+            ) {
+                stats {
+                    detail {
+                        protocol
+                        bps
+                        pps
+                        eps
+                        count
+                        size
+                    }
+                }
+            }
+        }"#;
+        let res = schema.execute(query).await;
+        assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
+        let res_json = res.data.into_json().unwrap();
+        let detail = &res_json["statistics"][0]["stats"][0]["detail"][0];
+        assert_eq!(detail["protocol"].as_str().unwrap(), "Nbns");
+        assert!(detail["bps"].is_null());
+        assert!(detail["pps"].is_null());
+        assert_eq!(detail["eps"], 2.0);
+        assert_eq!(detail["count"].as_str().unwrap(), "120");
+        assert_eq!(detail["size"].as_str().unwrap(), "0");
+    }
+
+    #[tokio::test]
+    async fn statistics_with_ssdp_counts() {
+        let schema = TestSchema::new();
+        let store = schema.db.statistics_store().unwrap();
+        let timestamp = FIXED_STATISTICS_TIMESTAMP_NANOS;
+        insert_statistics_raw_event_kind(
+            &store,
+            timestamp,
+            "src1",
+            0,
+            60,
+            RawEventKind::Ssdp,
+            120,
+            0,
+        );
+
+        let query = r#"
+        {
+            statistics(
+                sensors: ["src1"]
+                time: { start: "2024-03-04T05:06:00Z", end: "2024-03-04T05:06:10Z" }
+                protocols: ["ssdp"]
+            ) {
+                stats {
+                    detail {
+                        protocol
+                        bps
+                        pps
+                        eps
+                        count
+                        size
+                    }
+                }
+            }
+        }"#;
+        let res = schema.execute(query).await;
+        assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
+        let res_json = res.data.into_json().unwrap();
+        let detail = &res_json["statistics"][0]["stats"][0]["detail"][0];
+        assert_eq!(detail["protocol"].as_str().unwrap(), "Ssdp");
         assert!(detail["bps"].is_null());
         assert!(detail["pps"].is_null());
         assert_eq!(detail["eps"], 2.0);

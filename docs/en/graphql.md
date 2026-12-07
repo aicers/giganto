@@ -182,6 +182,95 @@ storage time and sensor followed by the client's text form.
 Statistics accepts `mdns` and `llmnr`. Retention and sensor customer data
 deletion cover both stores.
 
+## NBNS and SSDP messages
+
+Use `nbnsRawEvents` and `ssdpRawEvents` with `NetworkFilter` for paged reads,
+or `searchNbnsRawEvents` and `searchSsdpRawEvents` with `SearchFilter` for
+matching storage times. Cluster relay returns the same fields and values.
+`networkRawEvents` appends `NbnsRawEvent` and `SsdpRawEvent` after
+`LlmnrRawEvent`. Existing kind numbers stay unchanged; NBNS is 25 and SSDP 26.
+Union cursors are `base64(storage key):kind number`. Forward and backward
+pages use storage timestamp then kind number, with ascending edges within
+each page. Old untagged cursors remain accepted. Per-kind queries use plain
+base64 storage-key cursors. Pass cursors unchanged to `after` or `before`.
+
+Each record is one message: a response and its query are separate records.
+NBNS (UDP 137) includes broadcast name queries, unicast responses and node
+status (NBSTAT) queries and responses. SSDP (UDP 1900) includes `NOTIFY`,
+`M-SEARCH` and `HTTP/1.1 200 OK` responses. SSDP over IPv6 appears only from
+sensors with IPv6 enabled. The device description at `LOCATION` is not fetched.
+Address and port filters map to the sender's `origAddr` and `origPort` and
+the receiver's `respAddr` and `respPort`; the receiver may be broadcast or multicast.
+
+Both objects start with these fields, in order:
+
+| Field | Type and meaning |
+| --- | --- |
+| `time` | `DateTime!`, storage-key timestamp for ranges, cursors and ordering |
+| `origAddr`, `origPort` | `String!`, `Int!`, sender address and port |
+| `respAddr`, `respPort` | `String!`, `Int!`, receiver address and port |
+| `startTime` | `DateTime!`, packet time retained when collisions move the key |
+| `ethSrcMac` | Nullable lowercase colon-separated Ethernet source MAC string |
+
+`NbnsRawEvent` continues with:
+
+| Field | Type and meaning |
+| --- | --- |
+| `transId` | `Int!`, transaction identifier |
+| `flags` | `Int!`, carried opcode, NM_FLAGS (B included) and rcode word |
+| `questions` | `[NbnsQuestion!]!`, questions in message order |
+| `answers`, `authorities`, `additionals` | `[NbnsResourceRecord!]!` sections |
+
+`NbnsQuestion` has `name: String!`, `suffix: Int!`, `scope: String!`,
+`qtype: Int!` and `qclass: Int!`. Its `name` is the first-level-decoded
+15-byte name with trailing spaces removed; if the first label is not 32 bytes
+long or contains a byte outside `A`–`P`, `name` holds that label's raw bytes
+decoded as lossy UTF-8 and `suffix` is 0. Its `suffix` is the decoded 16th byte;
+if the first label is not 32 bytes long or contains a byte outside `A`–`P`,
+`suffix` is 0 and `name` holds the label's raw bytes decoded as lossy UTF-8.
+`scope` is the NetBIOS scope, and question type and class are carried unchanged.
+
+`NbnsResourceRecord` has `name: String!`, `suffix: Int!`, `scope: String!`,
+`rtype: Int!`, `class: Int!`, `ttl: StringNumberU32!` (seconds) and
+`data: NbnsRecordData!`. Its `name` is the first-level-decoded 15-byte name
+with trailing spaces removed; if the first label is not 32 bytes long or
+contains a byte outside `A`–`P`, `name` holds the label's raw bytes decoded as
+lossy UTF-8 and `suffix` is 0. Its `suffix` is the decoded 16th byte; if the
+first label is not 32 bytes long or contains a byte outside `A`–`P`, `suffix`
+is 0 and `name` holds the label's raw bytes decoded as lossy UTF-8.
+`rtype` and `class` preserve the carried values. `NbnsRecordData` is a union:
+
+| Type | Fields and meaning |
+| --- | --- |
+| `NbnsNbData` | `addresses: [NbAddress!]!`, NB address entries |
+| `NbAddress` | `flags: Int!`, address flags; `addr: String!`, IPv4 address |
+| `NbnsNbstatData` | `names: [NbstatName!]!`, `unitId: String!` |
+| Node status bytes | `statistics: [Int!]!` on `NbnsNbstatData` |
+| `NbstatName` | `name: String!`, trimmed 15-byte name; `suffix: Int!` |
+| Name suffix and flags | `suffix`: 16th byte; `flags: Int!` on `NbstatName` |
+| `NbnsRawData` | `data: [Int!]!`, record data that was not parsed |
+
+`unitId` is the unit ID (MAC) reported by the node status response, formatted
+as lowercase colon-separated hexadecimal. `statistics` holds the rest of that
+response raw. The undecodable-name rule above is the exception to preserving
+unparsed input as raw bytes: those labels become lossy UTF-8 names and suffix 0.
+
+`SsdpRawEvent` continues with `startLine: String!`, the first line as carried,
+and `headers: [SsdpHeader!]!`. `SsdpHeader` has `name: String!` and
+`value: String!`. Headers retain their order, repeated names and name case as
+carried; no header is extracted into its own field. Every list may be empty,
+and all byte vectors use `[Int!]!`.
+
+Export protocols are `nbns` and `ssdp`, both supporting address filters.
+JSON writes `time`, `sensor`, then the record's fields in order with snake_case
+names. `eth_src_mac` is a lowercase colon-separated string or `null`. Questions,
+record sections and headers use the client's default serde representation:
+NBNS `data` is externally tagged, and byte vectors and `unit_id` are number arrays.
+An empty list is `[]`, while the client's text form uses `-`.
+`exportType: "csv"` writes TSV: storage time, sensor, then the client's text form.
+Statistics names are `nbns` and `ssdp`; retention and sensor customer data
+deletion cover both stores.
+
 ## Endpoint host state
 
 The endpoint entry accepts senta-protocol host-state kinds 1300–1313 at schema
