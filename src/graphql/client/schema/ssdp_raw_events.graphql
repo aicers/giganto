@@ -1,0 +1,39 @@
+query SsdpRawEvents(
+  $filter: NetworkFilter!
+  $after: String
+  $before: String
+  $first: Int
+  $last: Int
+) {
+  ssdpRawEvents(
+    filter: $filter
+    after: $after
+    before: $before
+    first: $first
+    last: $last
+  ) {
+    pageInfo {
+      hasPreviousPage
+      hasNextPage
+      startCursor
+      endCursor
+    }
+    edges {
+      cursor
+      node {
+        time
+        origAddr
+        origPort
+        respAddr
+        respPort
+        startTime
+        ethSrcMac
+        startLine
+        headers {
+          name
+          value
+        }
+      }
+    }
+  }
+}

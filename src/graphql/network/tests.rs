@@ -4,6 +4,7 @@ use std::net::IpAddr;
 #[cfg(feature = "cluster")]
 use std::net::SocketAddr;
 
+use base64::{Engine, engine::general_purpose::STANDARD as base64_engine};
 use giganto_client::ingest::network::{
     Arp, Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp, Kerberos,
     Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
@@ -11117,6 +11118,58 @@ async fn mdns_empty_values() {
 }
 
 #[tokio::test]
+async fn nbns_empty_values() {
+    use crate::storage::StorageKey;
+    let schema = TestSchema::new();
+    let body = empty_nbns_body(FIXED_TIME1_NANOS);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    schema
+        .db
+        .nbns_store()
+        .unwrap()
+        .append(&key, &bincode::serialize(&body).unwrap())
+        .unwrap();
+    let query = format!(
+        r#"{{ nbnsRawEvents(filter: {{ sensor: "src 1" }}) {{ edges {{ node {{ {NBNS_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    assert_eq!(
+        data["nbnsRawEvents"]["edges"][0]["node"],
+        expected_nbns(true)
+    );
+}
+
+#[tokio::test]
+async fn ssdp_empty_values() {
+    use crate::storage::StorageKey;
+    let schema = TestSchema::new();
+    let body = empty_ssdp_body(FIXED_TIME1_NANOS);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    schema
+        .db
+        .ssdp_store()
+        .unwrap()
+        .append(&key, &bincode::serialize(&body).unwrap())
+        .unwrap();
+    let query = format!(
+        r#"{{ ssdpRawEvents(filter: {{ sensor: "src 1" }}) {{ edges {{ node {{ {SSDP_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    assert_eq!(
+        data["ssdpRawEvents"]["edges"][0]["node"],
+        expected_ssdp(true)
+    );
+}
+
+#[tokio::test]
 async fn llmnr_empty_values() {
     use crate::storage::StorageKey;
     let schema = TestSchema::new();
@@ -11284,6 +11337,290 @@ async fn mdns_collision_pagination_search_filters_and_network_merge() {
     }
 }
 
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn nbns_collision_pagination_search_filters_and_network_merge() {
+    use crate::{
+        datetime::DateTime,
+        storage::{StorageKey, UniqueAppend},
+    };
+
+    let schema = TestSchema::new();
+    let store = schema.db.nbns_store().unwrap();
+    let first = nbns_body(FIXED_TIME1_NANOS);
+    let mut second = first.clone();
+    second.eth_src_mac = Some([0x11; 6]);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    for (body, expected) in [
+        (&first, UniqueAppend::Stored(FIXED_TIME1_NANOS)),
+        (&second, UniqueAppend::Stored(FIXED_TIME1_NANOS + 1)),
+        (&first, UniqueAppend::Duplicate(FIXED_TIME1_NANOS)),
+    ] {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    insert_dns_raw_event(
+        &schema.db.dns_store().unwrap(),
+        "src 1",
+        FIXED_TIME1_NANOS + 2,
+    );
+    let query = format!(
+        r#"{{ nbnsRawEvents(filter: {{ sensor: "src 1" }}, first: 1) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ {NBNS_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let node = &data["nbnsRawEvents"]["edges"][0]["node"];
+    assert_eq!(node, &expected_nbns(false));
+    assert_eq!(data["nbnsRawEvents"]["pageInfo"]["hasNextPage"], true);
+    let cursor = data["nbnsRawEvents"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap();
+    let query = format!(
+        r#"{{ nbnsRawEvents(filter: {{ sensor: "src 1" }}, after: "{cursor}", first: 1) {{ edges {{ node {{ {NBNS_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let shifted = DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string();
+    let node = &data["nbnsRawEvents"]["edges"][0]["node"];
+    assert_eq!(node["time"], shifted);
+    assert_eq!(node["startTime"], FIXED_TIME1);
+    assert_eq!(node["ethSrcMac"], "11:11:11:11:11:11");
+    for filter in [
+        r#"origAddr: { start: "192.168.4.255" }"#.to_string(),
+        r#"respAddr: { end: "192.168.4.255" }"#.to_string(),
+        "origPort: { start: 60000 }".to_string(),
+        "respPort: { end: 1 }".to_string(),
+        format!(r#"time: {{ start: "{FIXED_TIME1}", end: "{FIXED_TIME1}" }}"#),
+    ] {
+        assert_raw_event_empty(
+            &schema,
+            "nbnsRawEvents",
+            &format!(r#"sensor: "src 1" {filter}"#),
+            "time",
+        )
+        .await;
+    }
+    let filter = format!(
+        r#"sensor: "src 1" time: {{ start: "{shifted}", end: "{FIXED_TIME2}" }} origAddr: {{ start: "192.168.4.76", end: "192.168.4.255" }} respAddr: {{ start: "192.168.4.255", end: "239.255.255.255" }} origPort: {{ start: 1, end: 60000 }} respPort: {{ start: 1, end: 60000 }}"#
+    );
+    assert_raw_event_expected(
+        &schema,
+        "nbnsRawEvents",
+        &filter,
+        "time",
+        &format!(r#"{{nbnsRawEvents: {{edges: [{{node: {{time: "{shifted}"}}}}]}}}}"#),
+    )
+    .await;
+    assert_raw_event_empty(&schema, "nbnsRawEvents", r#"sensor: "other""#, "time").await;
+    for (extra, matches) in [
+        ("", true),
+        (
+            r#"origAddr: { start: "192.168.4.76", end: "192.168.4.255" } respAddr: { start: "192.168.4.255", end: "239.255.255.255" }"#,
+            true,
+        ),
+        (r#"origAddr: { start: "192.168.4.255" }"#, false),
+        (r#"respAddr: { end: "192.168.4.255" }"#, false),
+        ("origPort: { start: 0 }", true),
+        ("respPort: { start: 0 }", true),
+        // Network records expose no text for keyword searches.
+        (r#"keyword: "AA:BB:CC""#, false),
+    ] {
+        let query = format!(
+            r#"{{ searchNbnsRawEvents(filter: {{ sensor: "src 1" times: ["{FIXED_TIME1}", "{shifted}", "{FIXED_TIME2}"] {extra} }}) }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let expected = if matches {
+            serde_json::json!([FIXED_TIME1, shifted])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(data["searchNbnsRawEvents"], expected);
+    }
+    for pagination in ["first: 3", "last: 3"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ edges {{ node {{ __typename ... on NbnsRawEvent {{ time startTime }} ... on DnsRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let edges = data["networkRawEvents"]["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 3);
+        assert_eq!(edges[0]["node"]["time"], FIXED_TIME1);
+        assert_eq!(edges[1]["node"]["time"], shifted);
+        assert_eq!(edges[1]["node"]["startTime"], FIXED_TIME1);
+        assert_eq!(edges[2]["node"]["__typename"], "DnsRawEvent");
+    }
+    for pagination in ["first: 1", "last: 1"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ pageInfo {{ startCursor endCursor }} edges {{ node {{ __typename }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let (argument, cursor) = if pagination.starts_with("first") {
+            ("after", "endCursor")
+        } else {
+            ("before", "startCursor")
+        };
+        let cursor = data["networkRawEvents"]["pageInfo"][cursor]
+            .as_str()
+            .unwrap();
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}, {argument}: "{cursor}") {{ edges {{ node {{ ... on NbnsRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        assert_eq!(
+            data["networkRawEvents"]["edges"][0]["node"]["time"],
+            shifted
+        );
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn ssdp_collision_pagination_search_filters_and_network_merge() {
+    use crate::{
+        datetime::DateTime,
+        storage::{StorageKey, UniqueAppend},
+    };
+
+    let schema = TestSchema::new();
+    let store = schema.db.ssdp_store().unwrap();
+    let first = ssdp_body(FIXED_TIME1_NANOS);
+    let mut second = first.clone();
+    second.eth_src_mac = Some([0x11; 6]);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    for (body, expected) in [
+        (&first, UniqueAppend::Stored(FIXED_TIME1_NANOS)),
+        (&second, UniqueAppend::Stored(FIXED_TIME1_NANOS + 1)),
+        (&first, UniqueAppend::Duplicate(FIXED_TIME1_NANOS)),
+    ] {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    insert_dns_raw_event(
+        &schema.db.dns_store().unwrap(),
+        "src 1",
+        FIXED_TIME1_NANOS + 2,
+    );
+    let query = format!(
+        r#"{{ ssdpRawEvents(filter: {{ sensor: "src 1" }}, first: 1) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ {SSDP_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let node = &data["ssdpRawEvents"]["edges"][0]["node"];
+    assert_eq!(node, &expected_ssdp(false));
+    assert_eq!(data["ssdpRawEvents"]["pageInfo"]["hasNextPage"], true);
+    let cursor = data["ssdpRawEvents"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap();
+    let query = format!(
+        r#"{{ ssdpRawEvents(filter: {{ sensor: "src 1" }}, after: "{cursor}", first: 1) {{ edges {{ node {{ {SSDP_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let shifted = DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string();
+    let node = &data["ssdpRawEvents"]["edges"][0]["node"];
+    assert_eq!(node["time"], shifted);
+    assert_eq!(node["startTime"], FIXED_TIME1);
+    assert_eq!(node["ethSrcMac"], "11:11:11:11:11:11");
+    for filter in [
+        r#"origAddr: { start: "239.255.255.250" }"#.to_string(),
+        r#"respAddr: { end: "239.255.255.250" }"#.to_string(),
+        "origPort: { start: 60000 }".to_string(),
+        "respPort: { end: 1 }".to_string(),
+        format!(r#"time: {{ start: "{FIXED_TIME1}", end: "{FIXED_TIME1}" }}"#),
+    ] {
+        assert_raw_event_empty(
+            &schema,
+            "ssdpRawEvents",
+            &format!(r#"sensor: "src 1" {filter}"#),
+            "time",
+        )
+        .await;
+    }
+    let filter = format!(
+        r#"sensor: "src 1" time: {{ start: "{shifted}", end: "{FIXED_TIME2}" }} origAddr: {{ start: "192.168.4.76", end: "239.255.255.250" }} respAddr: {{ start: "239.255.255.250", end: "239.255.255.255" }} origPort: {{ start: 1, end: 60000 }} respPort: {{ start: 1, end: 60000 }}"#
+    );
+    assert_raw_event_expected(
+        &schema,
+        "ssdpRawEvents",
+        &filter,
+        "time",
+        &format!(r#"{{ssdpRawEvents: {{edges: [{{node: {{time: "{shifted}"}}}}]}}}}"#),
+    )
+    .await;
+    assert_raw_event_empty(&schema, "ssdpRawEvents", r#"sensor: "other""#, "time").await;
+    for (extra, matches) in [
+        ("", true),
+        (
+            r#"origAddr: { start: "192.168.4.76", end: "239.255.255.250" } respAddr: { start: "239.255.255.250", end: "239.255.255.255" }"#,
+            true,
+        ),
+        (r#"origAddr: { start: "239.255.255.250" }"#, false),
+        (r#"respAddr: { end: "239.255.255.250" }"#, false),
+        ("origPort: { start: 0 }", true),
+        ("respPort: { start: 0 }", true),
+        // Network records expose no text for keyword searches.
+        (r#"keyword: "AA:BB:CC""#, false),
+    ] {
+        let query = format!(
+            r#"{{ searchSsdpRawEvents(filter: {{ sensor: "src 1" times: ["{FIXED_TIME1}", "{shifted}", "{FIXED_TIME2}"] {extra} }}) }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let expected = if matches {
+            serde_json::json!([FIXED_TIME1, shifted])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(data["searchSsdpRawEvents"], expected);
+    }
+    for pagination in ["first: 3", "last: 3"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ edges {{ node {{ __typename ... on SsdpRawEvent {{ time startTime }} ... on DnsRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let edges = data["networkRawEvents"]["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 3);
+        assert_eq!(edges[0]["node"]["time"], FIXED_TIME1);
+        assert_eq!(edges[1]["node"]["time"], shifted);
+        assert_eq!(edges[1]["node"]["startTime"], FIXED_TIME1);
+        assert_eq!(edges[2]["node"]["__typename"], "DnsRawEvent");
+    }
+    for pagination in ["first: 1", "last: 1"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ pageInfo {{ startCursor endCursor }} edges {{ node {{ __typename }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let (argument, cursor) = if pagination.starts_with("first") {
+            ("after", "endCursor")
+        } else {
+            ("before", "startCursor")
+        };
+        let cursor = data["networkRawEvents"]["pageInfo"][cursor]
+            .as_str()
+            .unwrap();
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}, {argument}: "{cursor}") {{ edges {{ node {{ ... on SsdpRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        assert_eq!(
+            data["networkRawEvents"]["edges"][0]["node"]["time"],
+            shifted
+        );
+    }
+}
+
 #[cfg(feature = "cluster")]
 #[tokio::test]
 async fn mdns_cluster_paged_union_and_search_preserve_fields() {
@@ -11340,6 +11677,124 @@ async fn mdns_cluster_paged_union_and_search_preserve_fields() {
     )
     .await;
     assert_eq!(data["searchMdnsRawEvents"], json!([FIXED_TIME1]));
+    mock.assert_async().await;
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+async fn nbns_cluster_paged_union_and_search_preserve_fields() {
+    use serde_json::json;
+    let mut peer = mockito::Server::new_async().await;
+    let schema = TestSchema::new_with_graphql_peer(peer.socket_address().port());
+    let after = "opaque-peer-cursor:19";
+    for union in [false, true] {
+        let root = if union {
+            "networkRawEvents"
+        } else {
+            "nbnsRawEvents"
+        };
+        let mut nodes = vec![expected_nbns(false), expected_nbns(true)];
+        nodes[1]["time"] = json!("2026-01-01T00:00:00.000000001Z");
+        if union {
+            for node in &mut nodes {
+                node["__typename"] = json!("NbnsRawEvent");
+            }
+        }
+        let mock = peer.mock("POST", "/graphql")
+            .match_body(mockito::Matcher::PartialJson(json!({"variables": {"after": after, "first": 2}})))
+            .with_status(200).with_body(json!({"data": {root: {
+            "pageInfo": {"hasPreviousPage": false, "hasNextPage": false, "startCursor": "cursor1", "endCursor": "cursor2"},
+            "edges": [{"cursor": "cursor1", "node": nodes[0]}, {"cursor": "cursor2", "node": nodes[1]}]
+        }}}).to_string()).create_async().await;
+        let fields = if union {
+            format!("__typename ... on NbnsRawEvent {{ {NBNS_FIELDS} }}")
+        } else {
+            NBNS_FIELDS.to_string()
+        };
+        let data = arp_query(&schema, &format!(r#"{{ {root}(filter: {{ sensor: "src 2" }}, after: "{after}", first: 2) {{ pageInfo {{ startCursor endCursor }} edges {{ cursor node {{ {fields} }} }} }} }}"#)).await;
+        assert_eq!(data[root]["pageInfo"]["startCursor"], "cursor1");
+        assert_eq!(data[root]["pageInfo"]["endCursor"], "cursor2");
+        assert_eq!(data[root]["edges"][0]["cursor"], "cursor1");
+        assert_eq!(data[root]["edges"][1]["cursor"], "cursor2");
+        for (edge, node) in data[root]["edges"].as_array().unwrap().iter().zip(nodes) {
+            assert_eq!(edge["node"], node);
+        }
+        mock.assert_async().await;
+        mock.remove_async().await;
+    }
+    let mock = peer
+        .mock("POST", "/graphql")
+        .with_status(200)
+        .with_body(json!({"data": {"searchNbnsRawEvents": [FIXED_TIME1]}}).to_string())
+        .create_async()
+        .await;
+    let data = arp_query(
+        &schema,
+        &format!(
+            r#"{{ searchNbnsRawEvents(filter: {{ sensor: "src 2", times: ["{FIXED_TIME1}"] }}) }}"#
+        ),
+    )
+    .await;
+    assert_eq!(data["searchNbnsRawEvents"], json!([FIXED_TIME1]));
+    mock.assert_async().await;
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+async fn ssdp_cluster_paged_union_and_search_preserve_fields() {
+    use serde_json::json;
+    let mut peer = mockito::Server::new_async().await;
+    let schema = TestSchema::new_with_graphql_peer(peer.socket_address().port());
+    let after = "opaque-peer-cursor:19";
+    for union in [false, true] {
+        let root = if union {
+            "networkRawEvents"
+        } else {
+            "ssdpRawEvents"
+        };
+        let mut nodes = vec![expected_ssdp(false), expected_ssdp(true)];
+        nodes[1]["time"] = json!("2026-01-01T00:00:00.000000001Z");
+        if union {
+            for node in &mut nodes {
+                node["__typename"] = json!("SsdpRawEvent");
+            }
+        }
+        let mock = peer.mock("POST", "/graphql")
+            .match_body(mockito::Matcher::PartialJson(json!({"variables": {"after": after, "first": 2}})))
+            .with_status(200).with_body(json!({"data": {root: {
+            "pageInfo": {"hasPreviousPage": false, "hasNextPage": false, "startCursor": "cursor1", "endCursor": "cursor2"},
+            "edges": [{"cursor": "cursor1", "node": nodes[0]}, {"cursor": "cursor2", "node": nodes[1]}]
+        }}}).to_string()).create_async().await;
+        let fields = if union {
+            format!("__typename ... on SsdpRawEvent {{ {SSDP_FIELDS} }}")
+        } else {
+            SSDP_FIELDS.to_string()
+        };
+        let data = arp_query(&schema, &format!(r#"{{ {root}(filter: {{ sensor: "src 2" }}, after: "{after}", first: 2) {{ pageInfo {{ startCursor endCursor }} edges {{ cursor node {{ {fields} }} }} }} }}"#)).await;
+        assert_eq!(data[root]["pageInfo"]["startCursor"], "cursor1");
+        assert_eq!(data[root]["pageInfo"]["endCursor"], "cursor2");
+        assert_eq!(data[root]["edges"][0]["cursor"], "cursor1");
+        assert_eq!(data[root]["edges"][1]["cursor"], "cursor2");
+        for (edge, node) in data[root]["edges"].as_array().unwrap().iter().zip(nodes) {
+            assert_eq!(edge["node"], node);
+        }
+        mock.assert_async().await;
+        mock.remove_async().await;
+    }
+    let mock = peer
+        .mock("POST", "/graphql")
+        .with_status(200)
+        .with_body(json!({"data": {"searchSsdpRawEvents": [FIXED_TIME1]}}).to_string())
+        .create_async()
+        .await;
+    let data = arp_query(
+        &schema,
+        &format!(
+            r#"{{ searchSsdpRawEvents(filter: {{ sensor: "src 2", times: ["{FIXED_TIME1}"] }}) }}"#
+        ),
+    )
+    .await;
+    assert_eq!(data["searchSsdpRawEvents"], json!([FIXED_TIME1]));
     mock.assert_async().await;
 }
 
@@ -11838,5 +12293,618 @@ async fn mdns_and_llmnr_ipv6_multicast_addresses_are_filterable() {
             "time",
         )
         .await;
+    }
+}
+
+/// Creates an NBNS response with all sections and parsed data variants.
+#[must_use]
+pub(crate) fn nbns_body(start_time: i64) -> giganto_client::ingest::network::Nbns {
+    use giganto_client::ingest::network::{
+        NbAddress, Nbns, NbnsQuestion, NbnsRecordData, NbnsResourceRecord, NbstatName,
+    };
+    let record = |name: &str, suffix, rtype, data| NbnsResourceRecord {
+        name: name.to_string(),
+        suffix,
+        scope: "office.example".to_string(),
+        rtype,
+        class: 1,
+        ttl: u32::MAX,
+        data,
+    };
+    let mut body = Nbns {
+        orig_addr: "192.168.4.76".parse().unwrap(),
+        orig_port: 137,
+        resp_addr: "192.168.4.255".parse().unwrap(),
+        resp_port: 137,
+        start_time,
+        eth_src_mac: Some([0, 26, 43, 60, 77, 94]),
+        trans_id: 65535,
+        flags: 0x8510,
+        questions: vec![
+            NbnsQuestion {
+                name: "WORKSTATION".to_string(),
+                suffix: 32,
+                scope: "office.example".to_string(),
+                qtype: 32,
+                qclass: 1,
+            },
+            NbnsQuestion {
+                name: "bad�label".to_string(),
+                suffix: 0,
+                scope: String::new(),
+                qtype: 33,
+                qclass: 1,
+            },
+        ],
+        answers: vec![record(
+            "WORKSTATION",
+            32,
+            32,
+            NbnsRecordData::Nb(vec![
+                NbAddress {
+                    flags: 0x6000,
+                    addr: "192.168.4.76".parse().unwrap(),
+                },
+                NbAddress {
+                    flags: 0x8000,
+                    addr: "192.168.4.77".parse().unwrap(),
+                },
+            ]),
+        )],
+        authorities: vec![record(
+            "WORKSTATION",
+            0,
+            33,
+            NbnsRecordData::Nbstat {
+                names: vec![
+                    NbstatName {
+                        name: "WORKSTATION".to_string(),
+                        suffix: 32,
+                        flags: 0x400,
+                    },
+                    NbstatName {
+                        name: "WORKGROUP".to_string(),
+                        suffix: 0,
+                        flags: 0x8000,
+                    },
+                ],
+                unit_id: [0, 26, 43, 60, 77, 94],
+                statistics: vec![0, 127, 255],
+            },
+        )],
+        additionals: vec![record(
+            "bad�label",
+            0,
+            65535,
+            NbnsRecordData::Raw(vec![0, 255, 9, 44]),
+        )],
+    };
+    // Exercise every generated section-specific relay conversion.
+    let records: Vec<_> = body
+        .answers
+        .iter()
+        .chain(&body.authorities)
+        .chain(&body.additionals)
+        .cloned()
+        .collect();
+    body.answers.clone_from(&records);
+    body.authorities.clone_from(&records);
+    body.additionals = records;
+    body
+}
+
+/// Creates an empty NBNS message without an Ethernet header.
+#[must_use]
+pub(crate) fn empty_nbns_body(start_time: i64) -> giganto_client::ingest::network::Nbns {
+    giganto_client::ingest::network::Nbns {
+        eth_src_mac: None,
+        questions: vec![],
+        answers: vec![],
+        authorities: vec![],
+        additionals: vec![],
+        ..nbns_body(start_time)
+    }
+}
+
+/// Creates an SSDP notification with ordered, mixed-case headers.
+#[must_use]
+pub(crate) fn ssdp_body(start_time: i64) -> giganto_client::ingest::network::Ssdp {
+    use giganto_client::ingest::network::{Ssdp, SsdpHeader};
+    Ssdp {
+        orig_addr: "192.168.4.76".parse().unwrap(),
+        orig_port: 1900,
+        resp_addr: "239.255.255.250".parse().unwrap(),
+        resp_port: 1900,
+        start_time,
+        eth_src_mac: Some([0, 26, 43, 60, 77, 94]),
+        start_line: "NOTIFY * HTTP/1.1".to_string(),
+        headers: vec![
+            SsdpHeader {
+                name: "HOST".to_string(),
+                value: "239.255.255.250:1900".to_string(),
+            },
+            SsdpHeader {
+                name: "Location".to_string(),
+                value: "http://192.168.4.76/device.xml".to_string(),
+            },
+            SsdpHeader {
+                name: "x-Test".to_string(),
+                value: "tab\tand,comma".to_string(),
+            },
+            SsdpHeader {
+                name: "HOST".to_string(),
+                value: "second".to_string(),
+            },
+        ],
+    }
+}
+
+/// Creates an empty SSDP message without an Ethernet header.
+#[must_use]
+pub(crate) fn empty_ssdp_body(start_time: i64) -> giganto_client::ingest::network::Ssdp {
+    giganto_client::ingest::network::Ssdp {
+        eth_src_mac: None,
+        headers: vec![],
+        ..ssdp_body(start_time)
+    }
+}
+
+const NBNS_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac transId flags questions { name suffix scope qtype qclass } answers { name suffix scope rtype class ttl data { __typename ... on NbnsNbData { addresses { flags addr } } ... on NbnsNbstatData { names { name suffix flags } unitId statistics } ... on NbnsRawData { data } } } authorities { name suffix scope rtype class ttl data { __typename ... on NbnsNbData { addresses { flags addr } } ... on NbnsNbstatData { names { name suffix flags } unitId statistics } ... on NbnsRawData { data } } } additionals { name suffix scope rtype class ttl data { __typename ... on NbnsNbData { addresses { flags addr } } ... on NbnsNbstatData { names { name suffix flags } unitId statistics } ... on NbnsRawData { data } } }";
+const SSDP_FIELDS: &str =
+    "time origAddr origPort respAddr respPort startTime ethSrcMac startLine headers { name value }";
+
+fn expected_nbns(empty: bool) -> serde_json::Value {
+    use giganto_client::ingest::network::NbnsRecordData;
+    use serde_json::json;
+    let body = if empty {
+        empty_nbns_body(FIXED_TIME1_NANOS)
+    } else {
+        nbns_body(FIXED_TIME1_NANOS)
+    };
+    let records = |records: Vec<giganto_client::ingest::network::NbnsResourceRecord>| {
+        records.into_iter().map(|r| {
+        let data = match r.data {
+            NbnsRecordData::Nb(addresses) => json!({"__typename": "NbnsNbData", "addresses": addresses}),
+            NbnsRecordData::Nbstat { names, unit_id: _, statistics } => json!({"__typename": "NbnsNbstatData", "names": names, "unitId": "00:1a:2b:3c:4d:5e", "statistics": statistics}),
+            NbnsRecordData::Raw(data) => json!({"__typename": "NbnsRawData", "data": data}),
+        };
+        json!({"name": r.name, "suffix": r.suffix, "scope": r.scope, "rtype": r.rtype, "class": r.class, "ttl": r.ttl.to_string(), "data": data})
+    }).collect::<Vec<_>>()
+    };
+    json!({"time": FIXED_TIME1, "origAddr": body.orig_addr.to_string(), "origPort": body.orig_port,
+        "respAddr": body.resp_addr.to_string(), "respPort": body.resp_port, "startTime": FIXED_TIME1,
+        "ethSrcMac": if empty { None } else { Some("00:1a:2b:3c:4d:5e") }, "transId": body.trans_id, "flags": body.flags,
+        "questions": body.questions, "answers": records(body.answers), "authorities": records(body.authorities), "additionals": records(body.additionals)})
+}
+
+fn expected_ssdp(empty: bool) -> serde_json::Value {
+    let body = if empty {
+        empty_ssdp_body(FIXED_TIME1_NANOS)
+    } else {
+        ssdp_body(FIXED_TIME1_NANOS)
+    };
+    serde_json::json!({"time": FIXED_TIME1, "origAddr": body.orig_addr.to_string(), "origPort": body.orig_port,
+        "respAddr": body.resp_addr.to_string(), "respPort": body.resp_port, "startTime": FIXED_TIME1,
+        "ethSrcMac": if empty { None } else { Some("00:1a:2b:3c:4d:5e") }, "startLine": body.start_line, "headers": body.headers})
+}
+
+#[tokio::test]
+async fn nbns_and_ssdp_union_pagination_preserves_equal_timestamps() {
+    use crate::storage::StorageKey;
+
+    let schema = TestSchema::new();
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    insert_conn_raw_event(&schema.db.conn_store().unwrap(), "src 1", FIXED_TIME1_NANOS);
+    schema
+        .db
+        .nbns_store()
+        .unwrap()
+        .append(
+            &key,
+            &bincode::serialize(&nbns_body(FIXED_TIME1_NANOS)).unwrap(),
+        )
+        .unwrap();
+    schema
+        .db
+        .ssdp_store()
+        .unwrap()
+        .append(
+            &key,
+            &bincode::serialize(&ssdp_body(FIXED_TIME1_NANOS)).unwrap(),
+        )
+        .unwrap();
+
+    for pagination in ["first: 3", "last: 3"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ pageInfo {{ hasNextPage hasPreviousPage }} edges {{ node {{ __typename }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let connection = &data["networkRawEvents"];
+        let kinds: Vec<_> = connection["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["node"]["__typename"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["ConnRawEvent", "NbnsRawEvent", "SsdpRawEvent"]);
+        assert_eq!(connection["pageInfo"]["hasNextPage"], false);
+        assert_eq!(connection["pageInfo"]["hasPreviousPage"], false);
+    }
+
+    for (pagination, argument, cursor_field, flag) in [
+        ("first: 1", "after", "endCursor", "hasNextPage"),
+        ("last: 1", "before", "startCursor", "hasPreviousPage"),
+    ] {
+        let mut cursor_argument = String::new();
+        let mut kinds = Vec::new();
+        for page in 0..3 {
+            let query = format!(
+                r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination} {cursor_argument}) {{ pageInfo {{ startCursor endCursor hasNextPage hasPreviousPage }} edges {{ node {{ __typename }} }} }} }}"#
+            );
+            let data = arp_query(&schema, &query).await;
+            let connection = &data["networkRawEvents"];
+            let edges = connection["edges"].as_array().unwrap();
+            assert_eq!(edges.len(), 1, "{pagination}: page {page}");
+            kinds.push(edges[0]["node"]["__typename"].as_str().unwrap().to_string());
+            assert_eq!(connection["pageInfo"][flag], page < 2);
+            let opposite_flag = if flag == "hasNextPage" {
+                "hasPreviousPage"
+            } else {
+                "hasNextPage"
+            };
+            assert_eq!(connection["pageInfo"][opposite_flag], false);
+            let cursor = connection["pageInfo"][cursor_field].as_str().unwrap();
+            let expected_suffix = match kinds.last().unwrap().as_str() {
+                "NbnsRawEvent" => ":25",
+                "SsdpRawEvent" => ":26",
+                _ => ":0",
+            };
+            assert!(cursor.ends_with(expected_suffix));
+            assert_eq!(
+                cursor.rsplit_once(':').unwrap().0,
+                base64_engine.encode(&key)
+            );
+            cursor_argument = format!(r#", {argument}: "{cursor}""#);
+        }
+        if pagination.starts_with("last") {
+            kinds.reverse();
+        }
+        assert_eq!(kinds, ["ConnRawEvent", "NbnsRawEvent", "SsdpRawEvent"]);
+    }
+}
+
+#[tokio::test]
+async fn nbns_and_ssdp_union_legacy_cursors_exclude_equal_storage_keys() {
+    use crate::{datetime::DateTime, storage::StorageKey};
+
+    let schema = TestSchema::new();
+    let keys = [0, 1].map(|offset| {
+        StorageKey::builder()
+            .start_key("src 1")
+            .end_key(FIXED_TIME1_NANOS + offset)
+            .build()
+            .key()
+    });
+    for key in &keys {
+        schema
+            .db
+            .nbns_store()
+            .unwrap()
+            .append(
+                key,
+                &bincode::serialize(&nbns_body(FIXED_TIME1_NANOS)).unwrap(),
+            )
+            .unwrap();
+        schema
+            .db
+            .ssdp_store()
+            .unwrap()
+            .append(
+                key,
+                &bincode::serialize(&ssdp_body(FIXED_TIME1_NANOS)).unwrap(),
+            )
+            .unwrap();
+    }
+    for (pagination, argument, cursor_key, expected_time) in [
+        (
+            "first: 2",
+            "after",
+            keys.first().unwrap(),
+            FIXED_TIME1_NANOS + 1,
+        ),
+        ("last: 2", "before", keys.last().unwrap(), FIXED_TIME1_NANOS),
+    ] {
+        let cursor = base64_engine.encode(cursor_key);
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}, {argument}: "{cursor}") {{
+            pageInfo {{ hasNextPage hasPreviousPage }}
+            edges {{ node {{ __typename ... on NbnsRawEvent {{ time }} ... on SsdpRawEvent {{ time }} }} }}
+        }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let connection = &data["networkRawEvents"];
+        let edges = connection["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 2);
+        for (edge, kind) in edges.iter().zip(["NbnsRawEvent", "SsdpRawEvent"]) {
+            assert_eq!(edge["node"]["__typename"], kind);
+            assert_eq!(
+                edge["node"]["time"],
+                DateTime::from_timestamp_nanos(expected_time).to_string()
+            );
+        }
+        assert_eq!(connection["pageInfo"]["hasNextPage"], false);
+        assert_eq!(connection["pageInfo"]["hasPreviousPage"], false);
+    }
+    for root in ["nbnsRawEvents", "ssdpRawEvents"] {
+        let data = arp_query(
+            &schema,
+            &format!(
+                r#"{{ {root}(filter: {{ sensor: "src 1" }}, first: 1) {{ edges {{ cursor }} }} }}"#
+            ),
+        )
+        .await;
+        assert_eq!(
+            data[root]["edges"][0]["cursor"],
+            base64_engine.encode(keys.first().unwrap())
+        );
+    }
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn nbns_and_ssdp_peer_query_documents_select_every_field() {
+    use async_graphql::{Request, Variables};
+    use serde_json::json;
+
+    use crate::{datetime::DateTime, storage::StorageKey};
+
+    let schema = TestSchema::new();
+    let shifted = DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string();
+    for (offset, empty) in [(0, false), (1, true)] {
+        let key = StorageKey::builder()
+            .start_key("src 1")
+            .end_key(FIXED_TIME1_NANOS + offset)
+            .build()
+            .key();
+        let nbns = if empty {
+            empty_nbns_body(FIXED_TIME1_NANOS)
+        } else {
+            nbns_body(FIXED_TIME1_NANOS)
+        };
+        let ssdp = if empty {
+            empty_ssdp_body(FIXED_TIME1_NANOS)
+        } else {
+            ssdp_body(FIXED_TIME1_NANOS)
+        };
+        schema
+            .db
+            .nbns_store()
+            .unwrap()
+            .append(&key, &bincode::serialize(&nbns).unwrap())
+            .unwrap();
+        schema
+            .db
+            .ssdp_store()
+            .unwrap()
+            .append(&key, &bincode::serialize(&ssdp).unwrap())
+            .unwrap();
+    }
+
+    for (document, root, kind) in [
+        (
+            include_str!("../client/schema/nbns_raw_events.graphql"),
+            "nbnsRawEvents",
+            Some("NbnsRawEvent"),
+        ),
+        (
+            include_str!("../client/schema/ssdp_raw_events.graphql"),
+            "ssdpRawEvents",
+            Some("SsdpRawEvent"),
+        ),
+        (
+            include_str!("../client/schema/network_raw_events.graphql"),
+            "networkRawEvents",
+            None,
+        ),
+    ] {
+        let response = schema
+            .schema
+            .execute(Request::new(document).variables(Variables::from_json(
+                json!({"filter": {"sensor": "src 1"}, "first": 4}),
+            )))
+            .await;
+        assert!(response.errors.is_empty(), "{root}: {:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let mut expected = Vec::new();
+        for empty in [false, true] {
+            for event_kind in ["NbnsRawEvent", "SsdpRawEvent"] {
+                if kind.is_some_and(|kind| kind != event_kind) {
+                    continue;
+                }
+                let mut node = if event_kind == "NbnsRawEvent" {
+                    expected_nbns(empty)
+                } else {
+                    expected_ssdp(empty)
+                };
+                if empty {
+                    node["time"] = json!(shifted);
+                }
+                if kind.is_none() {
+                    node["__typename"] = json!(event_kind);
+                }
+                expected.push(node);
+            }
+        }
+        let actual: Vec<_> = data[root]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["node"].clone())
+            .collect();
+        assert_eq!(actual, expected, "{root}");
+    }
+
+    for (document, root) in [
+        (
+            include_str!("../client/schema/search_nbns_raw_events.graphql"),
+            "searchNbnsRawEvents",
+        ),
+        (
+            include_str!("../client/schema/search_ssdp_raw_events.graphql"),
+            "searchSsdpRawEvents",
+        ),
+    ] {
+        let response = schema.schema.execute(Request::new(document).variables(
+            Variables::from_json(json!({"filter": {"sensor": "src 1", "times": [FIXED_TIME1, shifted, FIXED_TIME2]}}))
+        )).await;
+        assert!(response.errors.is_empty(), "{root}: {:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()[root],
+            json!([FIXED_TIME1, shifted])
+        );
+    }
+}
+
+#[tokio::test]
+async fn nbns_broadcast_queries_and_ssdp_message_forms_are_preserved() {
+    use crate::storage::StorageKey;
+    let schema = TestSchema::new();
+    let mut nbns = nbns_body(FIXED_TIME1_NANOS);
+    nbns.flags = 0x0110;
+    nbns.answers.clear();
+    nbns.authorities.clear();
+    nbns.additionals.clear();
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    schema
+        .db
+        .nbns_store()
+        .unwrap()
+        .append(&key, &bincode::serialize(&nbns).unwrap())
+        .unwrap();
+    let data = arp_query(&schema, &format!(r#"{{ nbnsRawEvents(filter: {{ sensor: "src 1" }}) {{ edges {{ node {{ {NBNS_FIELDS} }} }} }} }}"#)).await;
+    let mut expected = expected_nbns(false);
+    expected["flags"] = serde_json::json!(0x0110);
+    for section in ["answers", "authorities", "additionals"] {
+        expected[section] = serde_json::json!([]);
+    }
+    assert_eq!(data["nbnsRawEvents"]["edges"][0]["node"], expected);
+
+    let lines = [
+        "NOTIFY * HTTP/1.1",
+        "M-SEARCH * HTTP/1.1",
+        "HTTP/1.1 200 OK",
+    ];
+    for (index, line) in lines.iter().enumerate() {
+        let mut body = ssdp_body(FIXED_TIME1_NANOS);
+        body.start_line = (*line).to_string();
+        if index == 1 {
+            body.orig_addr = "fe80::1".parse().unwrap();
+            body.resp_addr = "ff02::c".parse().unwrap();
+        } else if index == 2 {
+            body.orig_addr = "192.168.4.1".parse().unwrap();
+            body.resp_addr = "192.168.4.76".parse().unwrap();
+        }
+        let timestamp = FIXED_TIME1_NANOS + i64::try_from(index).unwrap();
+        let key = StorageKey::builder()
+            .start_key("src 1")
+            .end_key(timestamp)
+            .build()
+            .key();
+        schema
+            .db
+            .ssdp_store()
+            .unwrap()
+            .append(&key, &bincode::serialize(&body).unwrap())
+            .unwrap();
+    }
+    let data = arp_query(&schema, &format!(r#"{{ ssdpRawEvents(filter: {{ sensor: "src 1" }}) {{ edges {{ node {{ {SSDP_FIELDS} }} }} }} }}"#)).await;
+    for (index, line) in lines.iter().enumerate() {
+        let node = &data["ssdpRawEvents"]["edges"][index]["node"];
+        assert_eq!(node["startLine"], *line);
+        assert_eq!(
+            node["headers"],
+            serde_json::json!(ssdp_body(FIXED_TIME1_NANOS).headers)
+        );
+        assert_eq!(node["startTime"], FIXED_TIME1);
+    }
+    assert_eq!(
+        data["ssdpRawEvents"]["edges"][1]["node"]["respAddr"],
+        "ff02::c"
+    );
+    assert_raw_event_expected(&schema, "ssdpRawEvents", r#"sensor: "src 1" origAddr: { start: "fe80::1", end: "fe80::2" } respAddr: { start: "ff02::c", end: "ff02::d" }"#, "respAddr", r#"{ssdpRawEvents: {edges: [{node: {respAddr: "ff02::c"}}]}}"#).await;
+}
+
+#[tokio::test]
+async fn nbns_and_ssdp_filters_distinguish_sender_and_receiver_ports() {
+    use crate::{datetime::DateTime, storage::StorageKey};
+
+    for (root, search, server_port) in [
+        ("nbnsRawEvents", "searchNbnsRawEvents", 137),
+        ("ssdpRawEvents", "searchSsdpRawEvents", 1900),
+    ] {
+        let schema = TestSchema::new();
+        let shifted = DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string();
+        for (offset, orig_port, resp_port) in [(0, 40000, server_port), (1, server_port, 40000)] {
+            let key = StorageKey::builder()
+                .start_key("src 1")
+                .end_key(FIXED_TIME1_NANOS + offset)
+                .build()
+                .key();
+            if root == "nbnsRawEvents" {
+                let mut body = nbns_body(FIXED_TIME1_NANOS);
+                body.orig_port = orig_port;
+                body.resp_port = resp_port;
+                schema
+                    .db
+                    .nbns_store()
+                    .unwrap()
+                    .append(&key, &bincode::serialize(&body).unwrap())
+                    .unwrap();
+            } else {
+                let mut body = ssdp_body(FIXED_TIME1_NANOS);
+                body.orig_port = orig_port;
+                body.resp_port = resp_port;
+                schema
+                    .db
+                    .ssdp_store()
+                    .unwrap()
+                    .append(&key, &bincode::serialize(&body).unwrap())
+                    .unwrap();
+            }
+        }
+
+        for (filter, time) in [
+            ("origPort: { start: 40000, end: 40001 }", FIXED_TIME1),
+            ("respPort: { start: 40000, end: 40001 }", shifted.as_str()),
+        ] {
+            for query_root in [root, "networkRawEvents"] {
+                let fields = if query_root == root {
+                    "time"
+                } else {
+                    "... on NbnsRawEvent { time } ... on SsdpRawEvent { time }"
+                };
+                let data = arp_query(&schema, &format!(
+                    r#"{{ {query_root}(filter: {{ sensor: "src 1" {filter} }}) {{ edges {{ node {{ {fields} }} }} }} }}"#
+                )).await;
+                assert_eq!(
+                    data[query_root]["edges"],
+                    serde_json::json!([{"node": {"time": time}}]),
+                    "{root}: {filter}"
+                );
+            }
+            let data = arp_query(&schema, &format!(
+                r#"{{ {search}(filter: {{ sensor: "src 1" times: ["{FIXED_TIME1}", "{shifted}"] {filter} }}) }}"#
+            )).await;
+            assert_eq!(data[search], serde_json::json!([time]), "{filter}");
+        }
     }
 }

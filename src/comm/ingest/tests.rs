@@ -114,6 +114,8 @@ const STOREABLE_RAW_EVENT_KINDS: &[RawEventKind] = &[
     RawEventKind::Dhcpv6,
     RawEventKind::Mdns,
     RawEventKind::Llmnr,
+    RawEventKind::Nbns,
+    RawEventKind::Ssdp,
     RawEventKind::Radius,
     RawEventKind::Icmp,
     RawEventKind::ProcessCreate,
@@ -471,6 +473,8 @@ fn read_raw_event_from_db(db: &Database, kind: RawEventKind) -> Option<Vec<u8>> 
         RawEventKind::Arp => read_single_raw_event(&db.arp_store().unwrap()),
         RawEventKind::TcpSyn => read_single_raw_event(&db.tcp_syn_store().unwrap()),
         RawEventKind::Mdns => read_single_raw_event(&db.mdns_store().unwrap()),
+        RawEventKind::Nbns => read_single_raw_event(&db.nbns_store().unwrap()),
+        RawEventKind::Ssdp => read_single_raw_event(&db.ssdp_store().unwrap()),
         RawEventKind::Llmnr => read_single_raw_event(&db.llmnr_store().unwrap()),
 
         RawEventKind::Dhcpv6 => read_single_raw_event(&db.dhcpv6_store().unwrap()),
@@ -638,6 +642,16 @@ fn single_event_cases() -> Vec<SingleEventCase> {
             "mdns",
             RawEventKind::Mdns,
             crate::graphql::network::tests::mdns_body(default_start_time()),
+        ),
+        single_event_case(
+            "nbns",
+            RawEventKind::Nbns,
+            crate::graphql::network::tests::nbns_body(default_start_time()),
+        ),
+        single_event_case(
+            "ssdp",
+            RawEventKind::Ssdp,
+            crate::graphql::network::tests::ssdp_body(default_start_time()),
         ),
         single_event_case(
             "llmnr",
@@ -5343,6 +5357,162 @@ async fn mdns_collisions_preserve_frames_and_stream_sensor_isolation() {
     ];
     assert_eq!(
         stored_timestamps_and_values(&harness.db.mdns_store().unwrap()),
+        expected
+    );
+    for (index, subscription) in subscriptions.iter_mut().enumerate() {
+        if index == 2 {
+            assert!(subscription.try_recv().is_err());
+            continue;
+        }
+        for (time, bytes) in &expected {
+            let frame = subscription.try_recv().unwrap();
+            assert_eq!(
+                decode_semi_supervised_frame(&frame),
+                (*time, test_sensor_name(), bytes.clone())
+            );
+        }
+        assert!(subscription.try_recv().is_err());
+    }
+    send.finish().unwrap();
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn nbns_collisions_preserve_frames_and_stream_sensor_isolation() {
+    use crate::graphql::network::tests::nbns_body;
+
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let mut subscriptions = Vec::new();
+    for target_sensor in [
+        test_sensor_name(),
+        "all".to_string(),
+        "other-sensor".to_string(),
+    ] {
+        let (subscriber, subscription) = mpsc::unbounded_channel();
+        harness.server.stream_direct_channels.write().await.insert(
+            StreamChannelKey::SemiSupervised {
+                publisher_sensor: "nbns-subscriber".to_string(),
+                target_sensor,
+                record_type: RequestStreamRecord::Nbns,
+            },
+            subscriber,
+        );
+        subscriptions.push(subscription);
+    }
+    let timestamp = next_timestamp();
+    let first = nbns_body(timestamp);
+    let mut second = first.clone();
+    second.eth_src_mac = Some([0x11; 6]);
+    let mut third = first.clone();
+    third.eth_src_mac = Some([0x22; 6]);
+    let first_bytes = bincode::serialize(&first).unwrap();
+    let second_bytes = bincode::serialize(&second).unwrap();
+    let third_bytes = bincode::serialize(&third).unwrap();
+    let (mut send, mut recv) = harness.open_bi().await;
+    send_record_header(&mut send, RawEventKind::Nbns)
+        .await
+        .unwrap();
+    assert_eq!(
+        send_batch_and_receive_ack(
+            &mut send,
+            &mut recv,
+            &[
+                (timestamp, first_bytes.clone()),
+                (timestamp, second_bytes.clone()),
+                (timestamp, third_bytes.clone()),
+                (timestamp, second_bytes.clone()),
+                (timestamp, third_bytes.clone()),
+                (timestamp, first_bytes.clone()),
+            ]
+        )
+        .await,
+        timestamp
+    );
+    let expected = vec![
+        (timestamp, first_bytes),
+        (timestamp + 1, second_bytes),
+        (timestamp + 2, third_bytes),
+    ];
+    assert_eq!(
+        stored_timestamps_and_values(&harness.db.nbns_store().unwrap()),
+        expected
+    );
+    for (index, subscription) in subscriptions.iter_mut().enumerate() {
+        if index == 2 {
+            assert!(subscription.try_recv().is_err());
+            continue;
+        }
+        for (time, bytes) in &expected {
+            let frame = subscription.try_recv().unwrap();
+            assert_eq!(
+                decode_semi_supervised_frame(&frame),
+                (*time, test_sensor_name(), bytes.clone())
+            );
+        }
+        assert!(subscription.try_recv().is_err());
+    }
+    send.finish().unwrap();
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn ssdp_collisions_preserve_frames_and_stream_sensor_isolation() {
+    use crate::graphql::network::tests::ssdp_body;
+
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let mut subscriptions = Vec::new();
+    for target_sensor in [
+        test_sensor_name(),
+        "all".to_string(),
+        "other-sensor".to_string(),
+    ] {
+        let (subscriber, subscription) = mpsc::unbounded_channel();
+        harness.server.stream_direct_channels.write().await.insert(
+            StreamChannelKey::SemiSupervised {
+                publisher_sensor: "ssdp-subscriber".to_string(),
+                target_sensor,
+                record_type: RequestStreamRecord::Ssdp,
+            },
+            subscriber,
+        );
+        subscriptions.push(subscription);
+    }
+    let timestamp = next_timestamp();
+    let first = ssdp_body(timestamp);
+    let mut second = first.clone();
+    second.eth_src_mac = Some([0x11; 6]);
+    let mut third = first.clone();
+    third.eth_src_mac = Some([0x22; 6]);
+    let first_bytes = bincode::serialize(&first).unwrap();
+    let second_bytes = bincode::serialize(&second).unwrap();
+    let third_bytes = bincode::serialize(&third).unwrap();
+    let (mut send, mut recv) = harness.open_bi().await;
+    send_record_header(&mut send, RawEventKind::Ssdp)
+        .await
+        .unwrap();
+    assert_eq!(
+        send_batch_and_receive_ack(
+            &mut send,
+            &mut recv,
+            &[
+                (timestamp, first_bytes.clone()),
+                (timestamp, second_bytes.clone()),
+                (timestamp, third_bytes.clone()),
+                (timestamp, second_bytes.clone()),
+                (timestamp, third_bytes.clone()),
+                (timestamp, first_bytes.clone()),
+            ]
+        )
+        .await,
+        timestamp
+    );
+    let expected = vec![
+        (timestamp, first_bytes),
+        (timestamp + 1, second_bytes),
+        (timestamp + 2, third_bytes),
+    ];
+    assert_eq!(
+        stored_timestamps_and_values(&harness.db.ssdp_store().unwrap()),
         expected
     );
     for (index, subscription) in subscriptions.iter_mut().enumerate() {

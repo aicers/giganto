@@ -1,0 +1,3 @@
+query SearchSsdpRawEvents($filter: SearchFilter!) {
+  searchSsdpRawEvents(filter: $filter)
+}

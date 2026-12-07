@@ -3817,6 +3817,243 @@ type Mutation {
 	endpointConfirmActiveList(version: StringNumberU64!): EndpointListAck!
 }
 
+"""
+A `NetBIOS` `IPv4` address entry.
+"""
+type NbAddress {
+	"""
+	Address flags word as carried.
+	"""
+	flags: Int!
+	"""
+	`IPv4` address.
+	"""
+	addr: String!
+}
+
+"""
+NB address entries.
+"""
+type NbnsNbData {
+	"""
+	Address entries in record order.
+	"""
+	addresses: [NbAddress!]!
+}
+
+"""
+A `NetBIOS` node status response.
+"""
+type NbnsNbstatData {
+	"""
+	Registered names in response order.
+	"""
+	names: [NbstatName!]!
+	"""
+	Unit ID (MAC) reported by the node status response, in lowercase colon-separated hexadecimal.
+	"""
+	unitId: String!
+	"""
+	Rest of the node status response, as raw bytes.
+	"""
+	statistics: [Int!]!
+}
+
+"""
+A `NetBIOS` Name Service question.
+"""
+type NbnsQuestion {
+	"""
+	First-level-decoded 15-byte name with trailing spaces removed.
+	If the first label is not 32 bytes long or contains a byte outside `A`–`P`,
+	name holds that label's raw bytes decoded as lossy UTF-8 and suffix is 0.
+	"""
+	name: String!
+	"""
+	Decoded 16th byte. If the first label is not 32 bytes long or contains
+	a byte outside `A`–`P`, suffix is 0 and name holds that label's raw bytes
+	decoded as lossy UTF-8.
+	"""
+	suffix: Int!
+	"""
+	`NetBIOS` scope identifier.
+	"""
+	scope: String!
+	"""
+	Question type number as carried.
+	"""
+	qtype: Int!
+	"""
+	Question class as carried.
+	"""
+	qclass: Int!
+}
+
+"""
+Record data that was not parsed.
+
+Undecodable owner names are the exception to keeping unparsed input as raw
+bytes: a first label not 32 bytes long or containing a byte outside `A`–`P`
+is kept as lossy UTF-8 in name with suffix 0.
+"""
+type NbnsRawData {
+	"""
+	Unparsed resource record data bytes.
+	"""
+	data: [Int!]!
+}
+
+"""
+A single `NetBIOS` Name Service message.
+
+Broadcast name queries, unicast responses and node status queries and
+responses are supported. A response and its query are separate records.
+"""
+type NbnsRawEvent {
+	"""
+	Storage-key timestamp used for ranges, cursors and merge ordering.
+	"""
+	time: DateTime!
+	"""
+	Packet sender address.
+	"""
+	origAddr: String!
+	"""
+	Packet sender port.
+	"""
+	origPort: Int!
+	"""
+	Packet receiver address, which may be a broadcast or multicast address.
+	"""
+	respAddr: String!
+	"""
+	Packet receiver port.
+	"""
+	respPort: Int!
+	"""
+	Packet time supplied by the sensor, unchanged on storage-key collisions.
+	"""
+	startTime: DateTime!
+	"""
+	Lowercase colon-separated Ethernet source MAC, or null without an Ethernet header.
+	"""
+	ethSrcMac: String
+	"""
+	Header transaction identifier.
+	"""
+	transId: Int!
+	"""
+	Header word holding opcode, `NM_FLAGS` (including B) and rcode as carried.
+	"""
+	flags: Int!
+	"""
+	Questions in message order.
+	"""
+	questions: [NbnsQuestion!]!
+	"""
+	Answer records in message order.
+	"""
+	answers: [NbnsResourceRecord!]!
+	"""
+	Authority records in message order.
+	"""
+	authorities: [NbnsResourceRecord!]!
+	"""
+	Additional records in message order.
+	"""
+	additionals: [NbnsResourceRecord!]!
+}
+
+type NbnsRawEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [NbnsRawEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [NbnsRawEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type NbnsRawEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: NbnsRawEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+`NetBIOS` Name Service resource record data.
+"""
+union NbnsRecordData = NbnsNbData | NbnsNbstatData | NbnsRawData
+
+"""
+A `NetBIOS` Name Service resource record.
+"""
+type NbnsResourceRecord {
+	"""
+	First-level-decoded 15-byte name with trailing spaces removed.
+	If the first label is not 32 bytes long or contains a byte outside `A`–`P`,
+	name holds that label's raw bytes decoded as lossy UTF-8 and suffix is 0.
+	"""
+	name: String!
+	"""
+	Decoded 16th byte. If the first label is not 32 bytes long or contains
+	a byte outside `A`–`P`, suffix is 0 and name holds that label's raw bytes
+	decoded as lossy UTF-8.
+	"""
+	suffix: Int!
+	"""
+	`NetBIOS` scope identifier.
+	"""
+	scope: String!
+	"""
+	Resource record type number as carried.
+	"""
+	rtype: Int!
+	"""
+	Resource record class as carried.
+	"""
+	class: Int!
+	"""
+	Time to live in seconds.
+	"""
+	ttl: StringNumberU32!
+	"""
+	Parsed address or node status data, or unparsed record bytes.
+	"""
+	data: NbnsRecordData!
+}
+
+"""
+A registered name in a `NetBIOS` node status response.
+"""
+type NbstatName {
+	"""
+	Registered 15-byte name with trailing spaces removed.
+	"""
+	name: String!
+	"""
+	16th byte of the registered name.
+	"""
+	suffix: Int!
+	"""
+	Name flags word as carried.
+	"""
+	flags: Int!
+}
+
 type Netflow5RawEvent {
 	time: DateTime!
 	srcAddr: String!
@@ -3994,7 +4231,7 @@ input NetworkFilter {
 	respPort: PortRange
 }
 
-union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent | ArpRawEvent | TcpSynRawEvent | Dhcpv6RawEvent | MdnsRawEvent | LlmnrRawEvent
+union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent | ArpRawEvent | TcpSynRawEvent | Dhcpv6RawEvent | MdnsRawEvent | LlmnrRawEvent | NbnsRawEvent | SsdpRawEvent
 
 type NetworkRawEventsConnection {
 	"""
@@ -4675,6 +4912,14 @@ type Query {
 	"""
 	mdnsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): MdnsRawEventConnection!
 	"""
+	Returns paginated NBNS messages matching the network filter.
+	"""
+	nbnsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): NbnsRawEventConnection!
+	"""
+	Returns paginated SSDP messages matching the network filter.
+	"""
+	ssdpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): SsdpRawEventConnection!
+	"""
 	Returns paginated `DHCPv6` messages, including their relay layers and scoped options.
 	"""
 	dhcpv6RawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): Dhcpv6RawEventConnection!
@@ -4712,6 +4957,14 @@ type Query {
 	Returns storage times of mDNS messages matching the search filter.
 	"""
 	searchMdnsRawEvents(filter: SearchFilter!): [DateTime!]!
+	"""
+	Returns storage times of NBNS messages matching the search filter.
+	"""
+	searchNbnsRawEvents(filter: SearchFilter!): [DateTime!]!
+	"""
+	Returns storage times of SSDP messages matching the search filter.
+	"""
+	searchSsdpRawEvents(filter: SearchFilter!): [DateTime!]!
 	"""
 	Returns storage times of `DHCPv6` messages matching the search filter.
 	"""
@@ -4759,7 +5012,7 @@ type Query {
 	When provided, `protocols` must contain only the following `RawEventKind`
 	strings supported by the statistics API: `conn`, `dns`, `malformed_dns`,
 	`radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
-	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `mdns`, `llmnr`, `endpoint_host_state`, or `statistics`.
+	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `mdns`, `llmnr`, `nbns`, `ssdp`, `endpoint_host_state`, or `statistics`.
 	Invalid values are rejected at runtime.
 	"""
 	statistics(sensors: [String!]!, time: TimeRange, protocols: [String!], requestFromPeer: Boolean): [StatisticsRawEvent!]!
@@ -5654,6 +5907,94 @@ type SmtpRawEventEdge {
 	The item at the end of the edge
 	"""
 	node: SmtpRawEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+An SSDP header with its original name case.
+"""
+type SsdpHeader {
+	"""
+	Header name as carried.
+	"""
+	name: String!
+	"""
+	Header value as carried.
+	"""
+	value: String!
+}
+
+"""
+A single SSDP message: NOTIFY, M-SEARCH or an HTTP/1.1 200 OK response.
+
+A response and its query are separate records. The device description at
+`LOCATION` is not fetched. `IPv6` messages appear only from sensors with `IPv6` enabled.
+"""
+type SsdpRawEvent {
+	"""
+	Storage-key timestamp used for ranges, cursors and merge ordering.
+	"""
+	time: DateTime!
+	"""
+	Packet sender address.
+	"""
+	origAddr: String!
+	"""
+	Packet sender port.
+	"""
+	origPort: Int!
+	"""
+	Packet receiver address, which may be a broadcast or multicast address.
+	"""
+	respAddr: String!
+	"""
+	Packet receiver port.
+	"""
+	respPort: Int!
+	"""
+	Packet time supplied by the sensor, unchanged on storage-key collisions.
+	"""
+	startTime: DateTime!
+	"""
+	Lowercase colon-separated Ethernet source MAC, or null without an Ethernet header.
+	"""
+	ethSrcMac: String
+	"""
+	First line as carried.
+	"""
+	startLine: String!
+	"""
+	Headers in their original order and name case, with no header extracted into its own field.
+	"""
+	headers: [SsdpHeader!]!
+}
+
+type SsdpRawEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [SsdpRawEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [SsdpRawEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type SsdpRawEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: SsdpRawEvent!
 	"""
 	A cursor for use in pagination
 	"""

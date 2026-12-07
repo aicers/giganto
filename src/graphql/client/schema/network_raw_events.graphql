@@ -775,6 +775,125 @@ query NetworkRawEvents(
           dataLen
           payload
         }
+        ... on NbnsRawEvent {
+          time
+          origAddr
+          origPort
+          respAddr
+          respPort
+          startTime
+          ethSrcMac
+          transId
+          flags
+          questions {
+            name
+            suffix
+            scope
+            qtype
+            qclass
+          }
+          answers {
+            name
+            suffix
+            scope
+            rtype
+            class
+            ttl
+            data {
+              __typename
+              ... on NbnsNbData {
+                addresses {
+                  flags
+                  addr
+                }
+              }
+              ... on NbnsNbstatData {
+                names {
+                  name
+                  suffix
+                  flags
+                }
+                unitId
+                statistics
+              }
+              ... on NbnsRawData {
+                data
+              }
+            }
+          }
+          authorities {
+            name
+            suffix
+            scope
+            rtype
+            class
+            ttl
+            data {
+              __typename
+              ... on NbnsNbData {
+                addresses {
+                  flags
+                  addr
+                }
+              }
+              ... on NbnsNbstatData {
+                names {
+                  name
+                  suffix
+                  flags
+                }
+                unitId
+                statistics
+              }
+              ... on NbnsRawData {
+                data
+              }
+            }
+          }
+          additionals {
+            name
+            suffix
+            scope
+            rtype
+            class
+            ttl
+            data {
+              __typename
+              ... on NbnsNbData {
+                addresses {
+                  flags
+                  addr
+                }
+              }
+              ... on NbnsNbstatData {
+                names {
+                  name
+                  suffix
+                  flags
+                }
+                unitId
+                statistics
+              }
+              ... on NbnsRawData {
+                data
+              }
+            }
+          }
+        }
+        ... on SsdpRawEvent {
+          time
+          origAddr
+          origPort
+          respAddr
+          respPort
+          startTime
+          ethSrcMac
+          startLine
+          headers {
+            name
+            value
+          }
+        }
       }
     }
   }

@@ -1,0 +1,3 @@
+query SearchNbnsRawEvents($filter: SearchFilter!) {
+  searchNbnsRawEvents(filter: $filter)
+}

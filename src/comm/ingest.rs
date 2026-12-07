@@ -974,6 +974,34 @@ async fn handle_request(
             )
             .await?;
         }
+        RawEventKind::Nbns => {
+            handle_data(
+                send,
+                recv,
+                RawEventKind::Nbns,
+                Some(NetworkKey::new(&sensor, RequestStreamRecord::Nbns)),
+                sensor,
+                db.nbns_store()?,
+                stream_direct_channels,
+                &token,
+                ack_trans_cnt,
+            )
+            .await?;
+        }
+        RawEventKind::Ssdp => {
+            handle_data(
+                send,
+                recv,
+                RawEventKind::Ssdp,
+                Some(NetworkKey::new(&sensor, RequestStreamRecord::Ssdp)),
+                sensor,
+                db.ssdp_store()?,
+                stream_direct_channels,
+                &token,
+                ack_trans_cnt,
+            )
+            .await?;
+        }
         RawEventKind::Llmnr => {
             handle_data(
                 send,

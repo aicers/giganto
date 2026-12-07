@@ -10,7 +10,7 @@ use async_graphql::{
 use base64::Engine;
 use giganto_client::ingest::network::{
     Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, Llmnr,
-    MalformedDns, Mdns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
+    MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
 };
 #[cfg(feature = "cluster")]
 use giganto_proc_macro::ConvertGraphQLEdgesNode;
@@ -37,29 +37,30 @@ use crate::graphql::client::{
         ArpRawEvents, BootpRawEvents, ConnRawEvents, DceRpcRawEvents, DhcpRawEvents,
         Dhcpv6RawEvents, DnsRawEvents, FtpRawEvents, HttpRawEvents, IcmpRawEvents,
         KerberosRawEvents, LdapRawEvents, LlmnrRawEvents, MalformedDnsRawEvents, MdnsRawEvents,
-        MqttRawEvents, NetworkRawEvents as GraphQlNetworkRawEvents, NfsRawEvents, NtlmRawEvents,
-        RadiusRawEvents, RdpRawEvents, SearchArpRawEvents, SearchBootpRawEvents,
+        MqttRawEvents, NbnsRawEvents, NetworkRawEvents as GraphQlNetworkRawEvents, NfsRawEvents,
+        NtlmRawEvents, RadiusRawEvents, RdpRawEvents, SearchArpRawEvents, SearchBootpRawEvents,
         SearchConnRawEvents, SearchDceRpcRawEvents, SearchDhcpRawEvents, SearchDhcpv6RawEvents,
         SearchDnsRawEvents, SearchFtpRawEvents, SearchHttpRawEvents, SearchIcmpRawEvents,
         SearchKerberosRawEvents, SearchLdapRawEvents, SearchLlmnrRawEvents,
-        SearchMalformedDnsRawEvents, SearchMdnsRawEvents, SearchMqttRawEvents, SearchNfsRawEvents,
-        SearchNtlmRawEvents, SearchRadiusRawEvents, SearchRdpRawEvents, SearchSmbRawEvents,
-        SearchSmtpRawEvents, SearchSshRawEvents, SearchTcpSynRawEvents, SearchTlsRawEvents,
-        SmbRawEvents, SmtpRawEvents, SshRawEvents, TcpSynRawEvents, TlsRawEvents, arp_raw_events,
-        bootp_raw_events, conn_raw_events, dce_rpc_raw_events, dhcp_raw_events, dhcpv6_raw_events,
-        dns_raw_events, ftp_raw_events, http_raw_events, icmp_raw_events, kerberos_raw_events,
-        ldap_raw_events, llmnr_raw_events, malformed_dns_raw_events, mdns_raw_events,
-        mqtt_raw_events, network_raw_events, nfs_raw_events, ntlm_raw_events, radius_raw_events,
+        SearchMalformedDnsRawEvents, SearchMdnsRawEvents, SearchMqttRawEvents, SearchNbnsRawEvents,
+        SearchNfsRawEvents, SearchNtlmRawEvents, SearchRadiusRawEvents, SearchRdpRawEvents,
+        SearchSmbRawEvents, SearchSmtpRawEvents, SearchSsdpRawEvents, SearchSshRawEvents,
+        SearchTcpSynRawEvents, SearchTlsRawEvents, SmbRawEvents, SmtpRawEvents, SsdpRawEvents,
+        SshRawEvents, TcpSynRawEvents, TlsRawEvents, arp_raw_events, bootp_raw_events,
+        conn_raw_events, dce_rpc_raw_events, dhcp_raw_events, dhcpv6_raw_events, dns_raw_events,
+        ftp_raw_events, http_raw_events, icmp_raw_events, kerberos_raw_events, ldap_raw_events,
+        llmnr_raw_events, malformed_dns_raw_events, mdns_raw_events, mqtt_raw_events,
+        nbns_raw_events, network_raw_events, nfs_raw_events, ntlm_raw_events, radius_raw_events,
         rdp_raw_events, search_arp_raw_events, search_bootp_raw_events, search_conn_raw_events,
         search_dce_rpc_raw_events, search_dhcp_raw_events, search_dhcpv6_raw_events,
         search_dns_raw_events, search_ftp_raw_events, search_http_raw_events,
         search_icmp_raw_events, search_kerberos_raw_events, search_ldap_raw_events,
         search_llmnr_raw_events, search_malformed_dns_raw_events, search_mdns_raw_events,
-        search_mqtt_raw_events, search_nfs_raw_events, search_ntlm_raw_events,
-        search_radius_raw_events, search_rdp_raw_events, search_smb_raw_events,
-        search_smtp_raw_events, search_ssh_raw_events, search_tcp_syn_raw_events,
-        search_tls_raw_events, smb_raw_events, smtp_raw_events, ssh_raw_events, tcp_syn_raw_events,
-        tls_raw_events,
+        search_mqtt_raw_events, search_nbns_raw_events, search_nfs_raw_events,
+        search_ntlm_raw_events, search_radius_raw_events, search_rdp_raw_events,
+        search_smb_raw_events, search_smtp_raw_events, search_ssdp_raw_events,
+        search_ssh_raw_events, search_tcp_syn_raw_events, search_tls_raw_events, smb_raw_events,
+        smtp_raw_events, ssdp_raw_events, ssh_raw_events, tcp_syn_raw_events, tls_raw_events,
     },
 };
 use crate::{
@@ -1773,6 +1774,465 @@ impl FromKeyValue<Llmnr> for LlmnrRawEvent {
     }
 }
 
+/// A single `NetBIOS` Name Service message.
+///
+/// Broadcast name queries, unicast responses and node status queries and
+/// responses are supported. A response and its query are separate records.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNode,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEvent
+]))]
+struct NbnsRawEvent {
+    /// Storage-key timestamp used for ranges, cursors and merge ordering.
+    time: DateTime,
+    /// Packet sender address.
+    orig_addr: String,
+    /// Packet sender port.
+    orig_port: u16,
+    /// Packet receiver address, which may be a broadcast or multicast address.
+    resp_addr: String,
+    /// Packet receiver port.
+    resp_port: u16,
+    /// Packet time supplied by the sensor, unchanged on storage-key collisions.
+    start_time: DateTime,
+    /// Lowercase colon-separated Ethernet source MAC, or null without an Ethernet header.
+    eth_src_mac: Option<String>,
+    /// Header transaction identifier.
+    trans_id: u16,
+    /// Header word holding opcode, `NM_FLAGS` (including B) and rcode as carried.
+    flags: u16,
+    /// Questions in message order.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    questions: Vec<NbnsQuestion>,
+    /// Answer records in message order.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    answers: Vec<NbnsResourceRecord>,
+    /// Authority records in message order.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    authorities: Vec<NbnsResourceRecord>,
+    /// Additional records in message order.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    additionals: Vec<NbnsResourceRecord>,
+}
+
+/// A `NetBIOS` Name Service question.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeQuestions,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventQuestions
+]))]
+struct NbnsQuestion {
+    /// First-level-decoded 15-byte name with trailing spaces removed.
+    /// If the first label is not 32 bytes long or contains a byte outside `A`–`P`,
+    /// name holds that label's raw bytes decoded as lossy UTF-8 and suffix is 0.
+    name: String,
+    /// Decoded 16th byte. If the first label is not 32 bytes long or contains
+    /// a byte outside `A`–`P`, suffix is 0 and name holds that label's raw bytes
+    /// decoded as lossy UTF-8.
+    suffix: u8,
+    /// `NetBIOS` scope identifier.
+    scope: String,
+    /// Question type number as carried.
+    qtype: u16,
+    /// Question class as carried.
+    qclass: u16,
+}
+
+/// A `NetBIOS` Name Service resource record.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswers,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthorities,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionals,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswers,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthorities,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionals
+]))]
+struct NbnsResourceRecord {
+    /// First-level-decoded 15-byte name with trailing spaces removed.
+    /// If the first label is not 32 bytes long or contains a byte outside `A`–`P`,
+    /// name holds that label's raw bytes decoded as lossy UTF-8 and suffix is 0.
+    name: String,
+    /// Decoded 16th byte. If the first label is not 32 bytes long or contains
+    /// a byte outside `A`–`P`, suffix is 0 and name holds that label's raw bytes
+    /// decoded as lossy UTF-8.
+    suffix: u8,
+    /// `NetBIOS` scope identifier.
+    scope: String,
+    /// Resource record type number as carried.
+    rtype: u16,
+    /// Resource record class as carried.
+    class: u16,
+    /// Time to live in seconds.
+    ttl: StringNumberU32,
+    /// Parsed address or node status data, or unparsed record bytes.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    data: NbnsRecordData,
+}
+
+/// `NetBIOS` Name Service resource record data.
+#[derive(Union, Debug)]
+enum NbnsRecordData {
+    Nb(NbnsNbData),
+    Nbstat(NbnsNbstatData),
+    Raw(NbnsRawData),
+}
+
+/// NB address entries.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersDataOnNbnsNbData,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesDataOnNbnsNbData,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsDataOnNbnsNbData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersDataOnNbnsNbData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesDataOnNbnsNbData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsDataOnNbnsNbData
+]))]
+struct NbnsNbData {
+    /// Address entries in record order.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    addresses: Vec<NbAddress>,
+}
+
+/// A `NetBIOS` `IPv4` address entry.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersDataOnNbnsNbDataAddresses,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesDataOnNbnsNbDataAddresses,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsDataOnNbnsNbDataAddresses,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersDataOnNbnsNbDataAddresses,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesDataOnNbnsNbDataAddresses,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsDataOnNbnsNbDataAddresses
+]))]
+struct NbAddress {
+    /// Address flags word as carried.
+    flags: u16,
+    /// `IPv4` address.
+    addr: String,
+}
+
+/// A `NetBIOS` node status response.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersDataOnNbnsNbstatData,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesDataOnNbnsNbstatData,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsDataOnNbnsNbstatData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersDataOnNbnsNbstatData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesDataOnNbnsNbstatData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsDataOnNbnsNbstatData
+]))]
+struct NbnsNbstatData {
+    /// Registered names in response order.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    names: Vec<NbstatName>,
+    /// Unit ID (MAC) reported by the node status response, in lowercase colon-separated hexadecimal.
+    unit_id: String,
+    /// Rest of the node status response, as raw bytes.
+    statistics: Vec<u8>,
+}
+
+/// A registered name in a `NetBIOS` node status response.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersDataOnNbnsNbstatDataNames,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesDataOnNbnsNbstatDataNames,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsDataOnNbnsNbstatDataNames,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersDataOnNbnsNbstatDataNames,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesDataOnNbnsNbstatDataNames,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsDataOnNbnsNbstatDataNames
+]))]
+struct NbstatName {
+    /// Registered 15-byte name with trailing spaces removed.
+    name: String,
+    /// 16th byte of the registered name.
+    suffix: u8,
+    /// Name flags word as carried.
+    flags: u16,
+}
+
+/// Record data that was not parsed.
+///
+/// Undecodable owner names are the exception to keeping unparsed input as raw
+/// bytes: a first label not 32 bytes long or containing a byte outside `A`–`P`
+/// is kept as lossy UTF-8 in name with suffix 0.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersDataOnNbnsRawData,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesDataOnNbnsRawData,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsDataOnNbnsRawData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersDataOnNbnsRawData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesDataOnNbnsRawData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsDataOnNbnsRawData
+]))]
+struct NbnsRawData {
+    /// Unparsed resource record data bytes.
+    data: Vec<u8>,
+}
+
+impl FromKeyValue<Nbns> for NbnsRawEvent {
+    fn from_key_value(key: &[u8], val: Nbns) -> Result<Self> {
+        Ok(Self {
+            time: get_time_from_key(key)?,
+            orig_addr: val.orig_addr.to_string(),
+            orig_port: val.orig_port,
+            resp_addr: val.resp_addr.to_string(),
+            resp_port: val.resp_port,
+            start_time: DateTime::from_timestamp_nanos(val.start_time),
+            eth_src_mac: val.eth_src_mac.map(format_mac),
+            trans_id: val.trans_id,
+            flags: val.flags,
+            questions: val.questions.into_iter().map(Into::into).collect(),
+            answers: val.answers.into_iter().map(Into::into).collect(),
+            authorities: val.authorities.into_iter().map(Into::into).collect(),
+            additionals: val.additionals.into_iter().map(Into::into).collect(),
+        })
+    }
+}
+
+impl FromKeyValue<Ssdp> for SsdpRawEvent {
+    fn from_key_value(key: &[u8], val: Ssdp) -> Result<Self> {
+        Ok(Self {
+            time: get_time_from_key(key)?,
+            orig_addr: val.orig_addr.to_string(),
+            orig_port: val.orig_port,
+            resp_addr: val.resp_addr.to_string(),
+            resp_port: val.resp_port,
+            start_time: DateTime::from_timestamp_nanos(val.start_time),
+            eth_src_mac: val.eth_src_mac.map(format_mac),
+            start_line: val.start_line,
+            headers: val.headers.into_iter().map(Into::into).collect(),
+        })
+    }
+}
+
+impl From<giganto_client::ingest::network::NbnsQuestion> for NbnsQuestion {
+    fn from(value: giganto_client::ingest::network::NbnsQuestion) -> Self {
+        Self {
+            name: value.name,
+            suffix: value.suffix,
+            scope: value.scope,
+            qtype: value.qtype,
+            qclass: value.qclass,
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::NbnsResourceRecord> for NbnsResourceRecord {
+    fn from(value: giganto_client::ingest::network::NbnsResourceRecord) -> Self {
+        Self {
+            name: value.name,
+            suffix: value.suffix,
+            scope: value.scope,
+            rtype: value.rtype,
+            class: value.class,
+            ttl: value.ttl.into(),
+            data: value.data.into(),
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::NbAddress> for NbAddress {
+    fn from(value: giganto_client::ingest::network::NbAddress) -> Self {
+        Self {
+            flags: value.flags,
+            addr: value.addr.to_string(),
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::NbstatName> for NbstatName {
+    fn from(value: giganto_client::ingest::network::NbstatName) -> Self {
+        Self {
+            name: value.name,
+            suffix: value.suffix,
+            flags: value.flags,
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::SsdpHeader> for SsdpHeader {
+    fn from(value: giganto_client::ingest::network::SsdpHeader) -> Self {
+        Self {
+            name: value.name,
+            value: value.value,
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::NbnsRecordData> for NbnsRecordData {
+    fn from(value: giganto_client::ingest::network::NbnsRecordData) -> Self {
+        use giganto_client::ingest::network::NbnsRecordData as Data;
+        match value {
+            Data::Nb(addresses) => Self::Nb(NbnsNbData {
+                addresses: addresses.into_iter().map(Into::into).collect(),
+            }),
+            Data::Nbstat {
+                names,
+                unit_id,
+                statistics,
+            } => Self::Nbstat(NbnsNbstatData {
+                names: names.into_iter().map(Into::into).collect(),
+                unit_id: format_mac(unit_id),
+                statistics,
+            }),
+            Data::Raw(data) => Self::Raw(NbnsRawData { data }),
+        }
+    }
+}
+
+#[cfg(feature = "cluster")]
+impl From<nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersData> for NbnsRecordData {
+    fn from(value: nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersData) -> Self {
+        match value {
+            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersData::NbnsNbData(data) => {
+                Self::Nb(data.into())
+            }
+            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersData::NbnsNbstatData(
+                data,
+            ) => Self::Nbstat(data.into()),
+            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersData::NbnsRawData(data) => {
+                Self::Raw(data.into())
+            }
+        }
+    }
+}
+
+#[cfg(feature = "cluster")]
+impl From<nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesData> for NbnsRecordData {
+    fn from(value: nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesData) -> Self {
+        match value {
+            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesData::NbnsNbData(
+                data,
+            ) => Self::Nb(data.into()),
+            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesData::NbnsNbstatData(
+                data,
+            ) => Self::Nbstat(data.into()),
+            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesData::NbnsRawData(
+                data,
+            ) => Self::Raw(data.into()),
+        }
+    }
+}
+
+#[cfg(feature = "cluster")]
+impl From<nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsData> for NbnsRecordData {
+    fn from(value: nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsData) -> Self {
+        match value {
+            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsData::NbnsNbData(
+                data,
+            ) => Self::Nb(data.into()),
+            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsData::NbnsNbstatData(
+                data,
+            ) => Self::Nbstat(data.into()),
+            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsData::NbnsRawData(
+                data,
+            ) => Self::Raw(data.into()),
+        }
+    }
+}
+
+#[cfg(feature = "cluster")]
+impl From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersData>
+    for NbnsRecordData
+{
+    fn from(
+        value: network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersData,
+    ) -> Self {
+        match value {
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersData::NbnsNbData(data) => Self::Nb(data.into()),
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersData::NbnsNbstatData(data) => Self::Nbstat(data.into()),
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersData::NbnsRawData(data) => Self::Raw(data.into()),
+        }
+    }
+}
+
+#[cfg(feature = "cluster")]
+impl
+    From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesData>
+    for NbnsRecordData
+{
+    fn from(
+        value: network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesData,
+    ) -> Self {
+        match value {
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesData::NbnsNbData(data) => Self::Nb(data.into()),
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesData::NbnsNbstatData(data) => Self::Nbstat(data.into()),
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesData::NbnsRawData(data) => Self::Raw(data.into()),
+        }
+    }
+}
+
+#[cfg(feature = "cluster")]
+impl
+    From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsData>
+    for NbnsRecordData
+{
+    fn from(
+        value: network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsData,
+    ) -> Self {
+        match value {
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsData::NbnsNbData(data) => Self::Nb(data.into()),
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsData::NbnsNbstatData(data) => Self::Nbstat(data.into()),
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsData::NbnsRawData(data) => Self::Raw(data.into()),
+        }
+    }
+}
+
+/// A single SSDP message: NOTIFY, M-SEARCH or an HTTP/1.1 200 OK response.
+///
+/// A response and its query are separate records. The device description at
+/// `LOCATION` is not fetched. `IPv6` messages appear only from sensors with `IPv6` enabled.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    ssdp_raw_events::SsdpRawEventsSsdpRawEventsEdgesNode,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSsdpRawEvent
+]))]
+struct SsdpRawEvent {
+    /// Storage-key timestamp used for ranges, cursors and merge ordering.
+    time: DateTime,
+    /// Packet sender address.
+    orig_addr: String,
+    /// Packet sender port.
+    orig_port: u16,
+    /// Packet receiver address, which may be a broadcast or multicast address.
+    resp_addr: String,
+    /// Packet receiver port.
+    resp_port: u16,
+    /// Packet time supplied by the sensor, unchanged on storage-key collisions.
+    start_time: DateTime,
+    /// Lowercase colon-separated Ethernet source MAC, or null without an Ethernet header.
+    eth_src_mac: Option<String>,
+    /// First line as carried.
+    start_line: String,
+    /// Headers in their original order and name case, with no header extracted into its own field.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    headers: Vec<SsdpHeader>,
+}
+
+/// An SSDP header with its original name case.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    ssdp_raw_events::SsdpRawEventsSsdpRawEventsEdgesNodeHeaders,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSsdpRawEventHeaders
+]))]
+struct SsdpHeader {
+    /// Header name as carried.
+    name: String,
+    /// Header value as carried.
+    value: String,
+}
+
 /// A DNS question with its name, type and class as carried.
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
@@ -2219,6 +2679,8 @@ enum NetworkRawEvents {
     Dhcpv6RawEvent(Dhcpv6RawEvent),
     MdnsRawEvent(MdnsRawEvent),
     LlmnrRawEvent(LlmnrRawEvent),
+    NbnsRawEvent(NbnsRawEvent),
+    SsdpRawEvent(SsdpRawEvent),
 }
 
 #[cfg(feature = "cluster")]
@@ -2290,6 +2752,12 @@ impl From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode> for Net
             }
             network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::MdnsRawEvent(event) => {
                 NetworkRawEvents::MdnsRawEvent(event.into())
+            }
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::NbnsRawEvent(event) => {
+                NetworkRawEvents::NbnsRawEvent(event.into())
+            }
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::SsdpRawEvent(event) => {
+                NetworkRawEvents::SsdpRawEvent(event.into())
             }
             network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::Dhcpv6RawEvent(
                 event,
@@ -3274,6 +3742,34 @@ async fn handle_paged_mdns_raw_events(
 
     handle_paged_events(store, filter, after, before, first, last).await
 }
+/// Returns NBNS messages matching the filter.
+async fn handle_paged_nbns_raw_events(
+    ctx: &Context<'_>,
+    filter: NetworkFilter,
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+) -> Result<Connection<String, NbnsRawEvent>> {
+    let db = ctx.data::<Database>()?;
+    let store = db.nbns_store()?;
+
+    handle_paged_events(store, filter, after, before, first, last).await
+}
+/// Returns SSDP messages matching the filter.
+async fn handle_paged_ssdp_raw_events(
+    ctx: &Context<'_>,
+    filter: NetworkFilter,
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+) -> Result<Connection<String, SsdpRawEvent>> {
+    let db = ctx.data::<Database>()?;
+    let store = db.ssdp_store()?;
+
+    handle_paged_events(store, filter, after, before, first, last).await
+}
 async fn handle_paged_dhcpv6_raw_events(
     ctx: &Context<'_>,
     filter: NetworkFilter,
@@ -3346,6 +3842,8 @@ enum NetworkEventKind {
     Icmp = 22,
     Mdns = 23,
     Llmnr = 24,
+    Nbns = 25,
+    Ssdp = 26,
 }
 
 fn network_cursor(key: &[u8], kind: NetworkEventKind) -> String {
@@ -3627,6 +4125,24 @@ async fn handle_network_raw_events(
                 last,
                 NetworkEventKind::Mdns,
             )?;
+            let (nbns_iter, _) = get_network_iter(
+                &db.nbns_store()?,
+                &filter,
+                after.as_deref(),
+                before.as_deref(),
+                first,
+                last,
+                NetworkEventKind::Nbns,
+            )?;
+            let (ssdp_iter, _) = get_network_iter(
+                &db.ssdp_store()?,
+                &filter,
+                after.as_deref(),
+                before.as_deref(),
+                first,
+                last,
+                NetworkEventKind::Ssdp,
+            )?;
             let (dhcpv6_iter, _) = get_network_iter(
                 &db.dhcpv6_store()?,
                 &filter,
@@ -3685,6 +4201,8 @@ async fn handle_network_raw_events(
                 tcp_syn_iter,
                 llmnr_iter,
                 mdns_iter,
+                nbns_iter,
+                ssdp_iter,
                 dhcpv6_iter,
                 radius_iter,
                 icmp_iter,
@@ -4282,6 +4800,58 @@ impl NetworkQuery {
             mdns_raw_events::Variables,
             mdns_raw_events::ResponseData,
             mdns_raw_events
+        )
+    }
+    /// Returns paginated NBNS messages matching the network filter.
+    async fn nbns_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: NetworkFilter,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<String, NbnsRawEvent>> {
+        let handler = handle_paged_nbns_raw_events;
+        paged_events_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            after,
+            before,
+            first,
+            last,
+            handler,
+            NbnsRawEvents,
+            nbns_raw_events::Variables,
+            nbns_raw_events::ResponseData,
+            nbns_raw_events
+        )
+    }
+    /// Returns paginated SSDP messages matching the network filter.
+    async fn ssdp_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: NetworkFilter,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<String, SsdpRawEvent>> {
+        let handler = handle_paged_ssdp_raw_events;
+        paged_events_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            after,
+            before,
+            first,
+            last,
+            handler,
+            SsdpRawEvents,
+            ssdp_raw_events::Variables,
+            ssdp_raw_events::ResponseData,
+            ssdp_raw_events
         )
     }
     /// Returns paginated `DHCPv6` messages, including their relay layers and scoped options.
@@ -4997,6 +5567,62 @@ impl NetworkQuery {
             search_mdns_raw_events
         )
     }
+    /// Returns storage times of NBNS messages matching the search filter.
+    async fn search_nbns_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SearchFilter,
+    ) -> Result<Vec<DateTime>> {
+        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+            let db = ctx.data::<Database>()?;
+            let store = db.nbns_store()?;
+            let exist_data = store
+                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
+                .into_iter()
+                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
+
+            Ok(collect_exist_times::<Nbns>(&exist_data, filter))
+        };
+
+        events_vec_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            handler,
+            SearchNbnsRawEvents,
+            search_nbns_raw_events::Variables,
+            search_nbns_raw_events::ResponseData,
+            search_nbns_raw_events
+        )
+    }
+    /// Returns storage times of SSDP messages matching the search filter.
+    async fn search_ssdp_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SearchFilter,
+    ) -> Result<Vec<DateTime>> {
+        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+            let db = ctx.data::<Database>()?;
+            let store = db.ssdp_store()?;
+            let exist_data = store
+                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
+                .into_iter()
+                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
+
+            Ok(collect_exist_times::<Ssdp>(&exist_data, filter))
+        };
+
+        events_vec_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            handler,
+            SearchSsdpRawEvents,
+            search_ssdp_raw_events::Variables,
+            search_ssdp_raw_events::ResponseData,
+            search_ssdp_raw_events
+        )
+    }
     /// Returns storage times of `DHCPv6` messages matching the search filter.
     async fn search_dhcpv6_raw_events(
         &self,
@@ -5112,6 +5738,8 @@ fn network_connection(
     mut tcp_syn_iter: Peekable<FilteredIter<TcpSyn>>,
     mut llmnr_iter: Peekable<FilteredIter<Llmnr>>,
     mut mdns_iter: Peekable<FilteredIter<Mdns>>,
+    mut nbns_iter: Peekable<FilteredIter<Nbns>>,
+    mut ssdp_iter: Peekable<FilteredIter<Ssdp>>,
     mut dhcpv6_iter: Peekable<FilteredIter<Dhcpv6>>,
     mut radius_iter: Peekable<FilteredIter<Radius>>,
     mut icmp_iter: Peekable<FilteredIter<Icmp>>,
@@ -5211,6 +5839,14 @@ fn network_connection(
         .next()
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
+    let mut nbns_data = nbns_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut ssdp_data = ssdp_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
     let mut dhcpv6_data = dhcpv6_iter
         .next()
         .transpose()
@@ -5248,6 +5884,8 @@ fn network_connection(
                 && tcp_syn_data.is_none()
                 && llmnr_data.is_none()
                 && mdns_data.is_none()
+                && nbns_data.is_none()
+                && ssdp_data.is_none()
                 && dhcpv6_data.is_none()
                 && radius_data.is_none()
                 && icmp_data.is_none())
@@ -5274,6 +5912,8 @@ fn network_connection(
                 || tcp_syn_data.is_some()
                 || llmnr_data.is_some()
                 || mdns_data.is_some()
+                || nbns_data.is_some()
+                || ssdp_data.is_some()
                 || dhcpv6_data.is_some()
                 || radius_data.is_some()
                 || icmp_data.is_some()
@@ -5417,6 +6057,16 @@ fn network_connection(
         } else {
             min_max_time(is_forward)
         };
+        let nbns_ts = if let Some((ref key, _)) = nbns_data {
+            get_time_from_key(key)?
+        } else {
+            min_max_time(is_forward)
+        };
+        let ssdp_ts = if let Some((ref key, _)) = ssdp_data {
+            get_time_from_key(key)?
+        } else {
+            min_max_time(is_forward)
+        };
         let dhcpv6_ts = if let Some((ref key, _)) = dhcpv6_data {
             get_time_from_key(key)?
         } else {
@@ -5468,6 +6118,8 @@ fn network_connection(
             (tcp_syn_ts, NetworkEventKind::TcpSyn, tcp_syn_data.is_some()),
             (llmnr_ts, NetworkEventKind::Llmnr, llmnr_data.is_some()),
             (mdns_ts, NetworkEventKind::Mdns, mdns_data.is_some()),
+            (nbns_ts, NetworkEventKind::Nbns, nbns_data.is_some()),
+            (ssdp_ts, NetworkEventKind::Ssdp, ssdp_data.is_some()),
             (dhcpv6_ts, NetworkEventKind::Dhcpv6, dhcpv6_data.is_some()),
             (radius_ts, NetworkEventKind::Radius, radius_data.is_some()),
             (icmp_ts, NetworkEventKind::Icmp, icmp_data.is_some()),
@@ -5759,6 +6411,30 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
+            NetworkEventKind::Nbns => {
+                if let Some((key, value)) = nbns_data {
+                    result_vec.push(Edge::new(
+                        network_cursor(&key, selected),
+                        NetworkRawEvents::NbnsRawEvent(NbnsRawEvent::from_key_value(&key, value)?),
+                    ));
+                    nbns_data = nbns_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
+                }
+            }
+            NetworkEventKind::Ssdp => {
+                if let Some((key, value)) = ssdp_data {
+                    result_vec.push(Edge::new(
+                        network_cursor(&key, selected),
+                        NetworkRawEvents::SsdpRawEvent(SsdpRawEvent::from_key_value(&key, value)?),
+                    ));
+                    ssdp_data = ssdp_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
+                }
+            }
             NetworkEventKind::Dhcpv6 => {
                 if let Some((key, value)) = dhcpv6_data {
                     result_vec.push(Edge::new(
@@ -5833,6 +6509,8 @@ impl_from_giganto_range_structs_for_graphql_client!(
     tcp_syn_raw_events,
     llmnr_raw_events,
     mdns_raw_events,
+    nbns_raw_events,
+    ssdp_raw_events,
     dhcpv6_raw_events,
     radius_raw_events,
     icmp_raw_events,
@@ -5858,6 +6536,8 @@ impl_from_giganto_range_structs_for_graphql_client!(
     search_tcp_syn_raw_events,
     search_llmnr_raw_events,
     search_mdns_raw_events,
+    search_nbns_raw_events,
+    search_ssdp_raw_events,
     search_dhcpv6_raw_events,
     search_radius_raw_events,
     search_icmp_raw_events
@@ -5888,6 +6568,8 @@ impl_from_giganto_network_filter_for_graphql_client!(
     tcp_syn_raw_events,
     llmnr_raw_events,
     mdns_raw_events,
+    nbns_raw_events,
+    ssdp_raw_events,
     dhcpv6_raw_events,
     radius_raw_events,
     icmp_raw_events
@@ -5917,6 +6599,8 @@ impl_from_giganto_search_filter_for_graphql_client!(
     search_tcp_syn_raw_events,
     search_llmnr_raw_events,
     search_mdns_raw_events,
+    search_nbns_raw_events,
+    search_ssdp_raw_events,
     search_dhcpv6_raw_events,
     search_radius_raw_events,
     search_icmp_raw_events

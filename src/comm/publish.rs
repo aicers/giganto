@@ -16,7 +16,7 @@ use giganto_client::ingest::log::Log;
 use giganto_client::ingest::netflow::{Netflow5, Netflow9};
 use giganto_client::ingest::network::{
     Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, Llmnr,
-    MalformedDns, Mdns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
+    MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
 };
 use giganto_client::ingest::sysmon::{
     DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -946,6 +946,8 @@ where
         RequestStreamRecord::Arp => handle_store!(arp_store, "arp"),
         RequestStreamRecord::TcpSyn => handle_store!(tcp_syn_store, "tcp syn"),
         RequestStreamRecord::Mdns => handle_store!(mdns_store, "mdns"),
+        RequestStreamRecord::Nbns => handle_store!(nbns_store, "nbns"),
+        RequestStreamRecord::Ssdp => handle_store!(ssdp_store, "ssdp"),
         RequestStreamRecord::Llmnr => handle_store!(llmnr_store, "llmnr"),
         RequestStreamRecord::Dhcpv6 => handle_store!(dhcpv6_store, "dhcpv6"),
         RequestStreamRecord::Radius => handle_store!(radius_store, "radius"),
@@ -959,7 +961,7 @@ where
             }
             handle_store!(endpoint_host_state_store, "endpoint host state");
         }
-        RequestStreamRecord::Pcap | RequestStreamRecord::Nbns | RequestStreamRecord::Ssdp => {}
+        RequestStreamRecord::Pcap => {}
     }
     Ok(())
 }
@@ -1680,6 +1682,36 @@ async fn handle_request(
                     )
                     .await?;
                 }
+                RawEventKind::Nbns => {
+                    process_range_data::<Nbns, u8>(
+                        &mut send,
+                        db.nbns_store()
+                            .context("opening nbns store for range reads")?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                        false,
+                    )
+                    .await?;
+                }
+                RawEventKind::Ssdp => {
+                    process_range_data::<Ssdp, u8>(
+                        &mut send,
+                        db.ssdp_store()
+                            .context("opening ssdp store for range reads")?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                        false,
+                    )
+                    .await?;
+                }
                 RawEventKind::Llmnr => {
                     process_range_data::<Llmnr, u8>(
                         &mut send,
@@ -2292,6 +2324,32 @@ async fn handle_request(
                     process_raw_events::<Mdns, u8>(
                         &mut send,
                         db.mdns_store()?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                    )
+                    .await?;
+                }
+                RawEventKind::Nbns => {
+                    process_raw_events::<Nbns, u8>(
+                        &mut send,
+                        db.nbns_store()?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                    )
+                    .await?;
+                }
+                RawEventKind::Ssdp => {
+                    process_raw_events::<Ssdp, u8>(
+                        &mut send,
+                        db.ssdp_store()?,
                         msg,
                         ingest_sensors,
                         peers,

@@ -27,7 +27,7 @@ use giganto_client::ingest::{
     netflow::{Netflow5, Netflow9},
     network::{
         Arp, Bootp, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Icmp, Kerberos, Ldap, Llmnr,
-        MalformedDns as ClientMalformedDns, Mdns, Mqtt, Nfs, Radius, Rdp, Smb, TcpSyn,
+        MalformedDns as ClientMalformedDns, Mdns, Mqtt, Nbns, Nfs, Radius, Rdp, Smb, Ssdp, TcpSyn,
     },
     statistics::Statistics,
     sysmon::{
@@ -61,7 +61,7 @@ use crate::{
     graphql::{RawEventFilter, TIMESTAMP_SIZE},
 };
 
-pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 61] = [
+pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 63] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -120,6 +120,8 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 61] = [
     "dhcpv6",
     "mdns",
     "llmnr",
+    "nbns",
+    "ssdp",
     "endpoint host state",
     "endpoint amsi",
     "endpoint etw",
@@ -842,6 +844,32 @@ impl Database {
     /// Returns an error if the mdns column family cannot be opened.
     pub(crate) fn mdns_store(&self) -> Result<RawEventStore<'_, Mdns>> {
         let cf = self.get_cf_handle("mdns")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+    /// Returns the store for NBNS messages.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the nbns column family cannot be opened.
+    pub(crate) fn nbns_store(&self) -> Result<RawEventStore<'_, Nbns>> {
+        let cf = self.get_cf_handle("nbns")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+    /// Returns the store for SSDP messages.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ssdp column family cannot be opened.
+    pub(crate) fn ssdp_store(&self) -> Result<RawEventStore<'_, Ssdp>> {
+        let cf = self.get_cf_handle("ssdp")?;
         Ok(RawEventStore::new(
             &self.db,
             cf,
@@ -6580,6 +6608,66 @@ mod tests {
     }
 
     #[test]
+    fn nbns_column_family_is_created_without_changing_existing_records() {
+        let (dir, db) = setup_db();
+        let key = conn_key("sensor", 10);
+        db.conn_store().unwrap().append(&key, b"existing").unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("nbns").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let bytes = bincode::serialize(&crate::graphql::network::tests::nbns_body(10)).unwrap();
+        db.nbns_store().unwrap().append(&key, &bytes).unwrap();
+        drop(db);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let (_, value) = db
+            .nbns_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_ref(), bytes);
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), &key)
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn ssdp_column_family_is_created_without_changing_existing_records() {
+        let (dir, db) = setup_db();
+        let key = conn_key("sensor", 10);
+        db.conn_store().unwrap().append(&key, b"existing").unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("ssdp").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let bytes = bincode::serialize(&crate::graphql::network::tests::ssdp_body(10)).unwrap();
+        db.ssdp_store().unwrap().append(&key, &bytes).unwrap();
+        drop(db);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let (_, value) = db
+            .ssdp_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_ref(), bytes);
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), &key)
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
     fn llmnr_column_family_is_created_without_changing_existing_records() {
         let (dir, db) = setup_db();
         let key = conn_key("sensor", 10);
@@ -6617,6 +6705,64 @@ mod tests {
         let store = db.mdns_store().unwrap();
         // Receipt time deliberately differs from every key: retention uses keys.
         let bytes = bincode::serialize(&mdns_body(1)).unwrap();
+        for timestamp in [99, 100, 101] {
+            store
+                .append(&conn_key("sensor", timestamp), &bytes)
+                .unwrap();
+        }
+        super::retain_cleanup_iteration(
+            &db,
+            super::RetentionCutoffs {
+                data: 100,
+                oplog: 100,
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("sensor", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("sensor", 101));
+        assert!(records.iter().all(|(_, value)| value.as_ref() == bytes));
+    }
+
+    #[test]
+    fn nbns_retention_expires_only_keys_before_the_cutoff() {
+        use crate::graphql::network::tests::nbns_body;
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "sensor");
+        let store = db.nbns_store().unwrap();
+        // Receipt time deliberately differs from every key: retention uses keys.
+        let bytes = bincode::serialize(&nbns_body(1)).unwrap();
+        for timestamp in [99, 100, 101] {
+            store
+                .append(&conn_key("sensor", timestamp), &bytes)
+                .unwrap();
+        }
+        super::retain_cleanup_iteration(
+            &db,
+            super::RetentionCutoffs {
+                data: 100,
+                oplog: 100,
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("sensor", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("sensor", 101));
+        assert!(records.iter().all(|(_, value)| value.as_ref() == bytes));
+    }
+
+    #[test]
+    fn ssdp_retention_expires_only_keys_before_the_cutoff() {
+        use crate::graphql::network::tests::ssdp_body;
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "sensor");
+        let store = db.ssdp_store().unwrap();
+        // Receipt time deliberately differs from every key: retention uses keys.
+        let bytes = bincode::serialize(&ssdp_body(1)).unwrap();
         for timestamp in [99, 100, 101] {
             store
                 .append(&conn_key("sensor", timestamp), &bytes)

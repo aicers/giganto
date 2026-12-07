@@ -22,8 +22,8 @@ use giganto_client::{
         netflow::{Netflow5, Netflow9},
         network::{
             Arp, Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dhcpv6, Dns, Ftp, FtpCommand, Http,
-            Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb,
-            Smtp, Ssh, TcpSyn, Tls,
+            Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm, Radius, Rdp,
+            Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
         },
         sysmon::{
             DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -1888,6 +1888,14 @@ mod fixtures {
             build_expected: build_mdns_range_expected,
         },
         RangeCaseSpec {
+            kind: "nbns",
+            build_expected: build_nbns_range_expected,
+        },
+        RangeCaseSpec {
+            kind: "ssdp",
+            build_expected: build_ssdp_range_expected,
+        },
+        RangeCaseSpec {
             kind: "llmnr",
             build_expected: build_llmnr_range_expected,
         },
@@ -2107,6 +2115,18 @@ mod fixtures {
             insert: insert_mdns_stream,
             build_expected: build_expected_response::<Mdns>,
             validate_payload: Some(validate_csv_payload_with_sensor::<Mdns>),
+        },
+        RawEventCase {
+            kind: "nbns",
+            insert: insert_nbns_stream,
+            build_expected: build_expected_response::<Nbns>,
+            validate_payload: Some(validate_csv_payload_with_sensor::<Nbns>),
+        },
+        RawEventCase {
+            kind: "ssdp",
+            insert: insert_ssdp_stream,
+            build_expected: build_expected_response::<Ssdp>,
+            validate_payload: Some(validate_csv_payload_with_sensor::<Ssdp>),
         },
         RawEventCase {
             kind: "llmnr",
@@ -2707,6 +2727,26 @@ mod fixtures {
             timestamp,
             |db| db.mdns_store().unwrap(),
             insert_mdns_raw_event,
+        )
+    }
+
+    pub(super) fn insert_nbns_stream(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
+        insert_stream_from_store(
+            db,
+            sensor,
+            timestamp,
+            |db| db.nbns_store().unwrap(),
+            insert_nbns_raw_event,
+        )
+    }
+
+    pub(super) fn insert_ssdp_stream(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
+        insert_stream_from_store(
+            db,
+            sensor,
+            timestamp,
+            |db| db.ssdp_store().unwrap(),
+            insert_ssdp_raw_event,
         )
     }
     pub(super) fn insert_llmnr_stream(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
@@ -3626,6 +3666,18 @@ mod fixtures {
         body.resp_addr = "31.3.245.133".parse().unwrap();
         bincode::serialize(&body).unwrap()
     }
+
+    pub(super) fn gen_nbns_raw_event() -> Vec<u8> {
+        let mut body = crate::graphql::network::tests::nbns_body(FIXED_RAW_EVENT_START_TIME_NANOS);
+        body.resp_addr = "31.3.245.133".parse().unwrap();
+        bincode::serialize(&body).unwrap()
+    }
+
+    pub(super) fn gen_ssdp_raw_event() -> Vec<u8> {
+        let mut body = crate::graphql::network::tests::ssdp_body(FIXED_RAW_EVENT_START_TIME_NANOS);
+        body.resp_addr = "31.3.245.133".parse().unwrap();
+        bincode::serialize(&body).unwrap()
+    }
     pub(super) fn gen_llmnr_raw_event() -> Vec<u8> {
         let mut body = crate::graphql::network::tests::llmnr_body(FIXED_RAW_EVENT_START_TIME_NANOS);
         body.resp_addr = "31.3.245.133".parse().unwrap();
@@ -3647,6 +3699,24 @@ mod fixtures {
     ) -> Vec<u8> {
         let body = insert_mdns_raw_event(&db.mdns_store().unwrap(), sensor, timestamp);
         build_expected_response::<Mdns>(&body, timestamp, sensor)
+    }
+
+    pub(super) fn build_nbns_range_expected(
+        db: &Database,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        let body = insert_nbns_raw_event(&db.nbns_store().unwrap(), sensor, timestamp);
+        build_expected_response::<Nbns>(&body, timestamp, sensor)
+    }
+
+    pub(super) fn build_ssdp_range_expected(
+        db: &Database,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        let body = insert_ssdp_raw_event(&db.ssdp_store().unwrap(), sensor, timestamp);
+        build_expected_response::<Ssdp>(&body, timestamp, sensor)
     }
     pub(super) fn build_llmnr_range_expected(
         db: &Database,
@@ -3972,6 +4042,22 @@ mod fixtures {
         timestamp: i64,
     ) -> Vec<u8> {
         insert_network_raw_event(store, sensor, timestamp, gen_mdns_raw_event)
+    }
+
+    pub(super) fn insert_nbns_raw_event(
+        store: &RawEventStore<Nbns>,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        insert_network_raw_event(store, sensor, timestamp, gen_nbns_raw_event)
+    }
+
+    pub(super) fn insert_ssdp_raw_event(
+        store: &RawEventStore<Ssdp>,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        insert_network_raw_event(store, sensor, timestamp, gen_ssdp_raw_event)
     }
     pub(super) fn insert_llmnr_raw_event(
         store: &RawEventStore<Llmnr>,
@@ -4657,6 +4743,18 @@ mod fixtures {
                 semi_payload: gen_mdns_raw_event,
                 direct_payload: gen_mdns_raw_event,
                 insert_db: insert_mdns_stream,
+            },
+            NetworkStreamCase {
+                record_type: RequestStreamRecord::Nbns,
+                semi_payload: gen_nbns_raw_event,
+                direct_payload: gen_nbns_raw_event,
+                insert_db: insert_nbns_stream,
+            },
+            NetworkStreamCase {
+                record_type: RequestStreamRecord::Ssdp,
+                semi_payload: gen_ssdp_raw_event,
+                direct_payload: gen_ssdp_raw_event,
+                insert_db: insert_ssdp_stream,
             },
             NetworkStreamCase {
                 record_type: RequestStreamRecord::Llmnr,
@@ -11461,7 +11559,7 @@ async fn unsupported_stream_records_succeed_without_subscribing_or_sending_recor
         async { connecting.await.expect("client side connection") },
     );
 
-    for record in [RequestStreamRecord::Nbns, RequestStreamRecord::Ssdp] {
+    for record in [RequestStreamRecord::Pcap] {
         for semi_supervised in [true, false] {
             let result = if semi_supervised {
                 process_stream(
@@ -11526,6 +11624,14 @@ async fn tcp_syn_and_dhcpv6_all_sensor_streams_deliver_both_sensors() {
                 (
                     RequestStreamRecord::Mdns,
                     gen_mdns_raw_event as fn() -> Vec<u8>,
+                ),
+                (
+                    RequestStreamRecord::Nbns,
+                    gen_nbns_raw_event as fn() -> Vec<u8>,
+                ),
+                (
+                    RequestStreamRecord::Ssdp,
+                    gen_ssdp_raw_event as fn() -> Vec<u8>,
                 ),
                 (
                     RequestStreamRecord::Llmnr,
