@@ -469,6 +469,107 @@ query NetworkRawEvents(
           sname
           file
         }
+        ... on TcpSynRawEvent {
+          time
+          origAddr
+          origPort
+          respAddr
+          respPort
+          startTime
+          ethSrcMac
+          ethDstMac
+          ipTtl
+          df
+          tcpFlags
+          window
+          windowScale
+          mss
+          options
+        }
+        ... on Dhcpv6RawEvent {
+          time
+          origAddr
+          origPort
+          respAddr
+          respPort
+          startTime
+          ethSrcMac
+          relays {
+            msgType
+            hopCount
+            linkAddr
+            peerAddr
+            options {
+              code
+              data
+            }
+          }
+          msgType
+          transactionId
+          clientDuid
+          serverDuid
+          iaNa {
+            iaid
+            t1
+            t2
+            addresses {
+              addr
+              preferredLifetime
+              validLifetime
+              status {
+                code
+                message
+              }
+              options {
+                code
+                data
+              }
+            }
+            status {
+              code
+              message
+            }
+            options {
+              code
+              data
+            }
+          }
+          iaPd {
+            iaid
+            t1
+            t2
+            prefixes {
+              prefix
+              prefixLen
+              preferredLifetime
+              validLifetime
+              status {
+                code
+                message
+              }
+              options {
+                code
+                data
+              }
+            }
+            status {
+              code
+              message
+            }
+            options {
+              code
+              data
+            }
+          }
+          status {
+            code
+            message
+          }
+          options {
+            code
+            data
+          }
+        }
         ... on ArpRawEvent {
           time
           startTime

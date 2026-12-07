@@ -727,7 +727,7 @@ where
     F: RawEventFilter + KeyExtractor,
 {
     let (filtered_iter, cursor, size) =
-        get_filtered_iter(store, filter, after, before, first, last)?;
+        get_filtered_iter(store, filter, after, before, first, last, false)?;
     let mut filtered_iter = filtered_iter.peekable();
     if let Some(cursor) = cursor
         && let Some(Ok((key, _))) = filtered_iter.peek()
@@ -746,6 +746,7 @@ fn get_filtered_iter<'c, T, F>(
     before: Option<&str>,
     first: Option<usize>,
     last: Option<usize>,
+    include_cursor: bool,
 ) -> Result<(FilteredIter<'c, T, F>, Option<Vec<u8>>, usize)>
 where
     T: DeserializeOwned + EventFilter + 'c,
@@ -790,7 +791,14 @@ where
     } else {
         Direction::Forward
     };
-    let iter = store.timestamp_range_raw_iter(&prefix, start, end, cursor.as_deref(), direction);
+    let iter = store.timestamp_range_raw_iter(
+        &prefix,
+        start,
+        end,
+        cursor.as_deref(),
+        direction,
+        include_cursor,
+    );
     let iter = FilteredIter::new(iter, filter);
 
     Ok((iter, cursor, size))

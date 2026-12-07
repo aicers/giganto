@@ -9010,6 +9010,8 @@ async fn merged_queries_return_storage_errors_after_record() {
 
 /// Every kind `networkRawEvents` merges reports a storage error from its
 /// first read and from the read after its record was added to the page.
+// Keep the complete kind matrix together so missing coverage is visible.
+#[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn merged_query_read_errors_for_every_kind() {
     macro_rules! check_kind {
@@ -9098,6 +9100,26 @@ async fn merged_query_read_errors_for_every_kind() {
         s.append(&key, &bincode::serialize(&arp_body(time)).unwrap())
             .unwrap();
     });
+    check_kind!(
+        giganto_client::ingest::network::TcpSyn,
+        tcp_syn_store,
+        |s: &RawEventStore<giganto_client::ingest::network::TcpSyn>| {
+            let mut key = b"src 1\0".to_vec();
+            key.extend_from_slice(&time.to_be_bytes());
+            s.append(&key, &bincode::serialize(&tcp_syn_body(time)).unwrap())
+                .unwrap();
+        }
+    );
+    check_kind!(
+        giganto_client::ingest::network::Dhcpv6,
+        dhcpv6_store,
+        |s: &RawEventStore<giganto_client::ingest::network::Dhcpv6>| {
+            let mut key = b"src 1\0".to_vec();
+            key.extend_from_slice(&time.to_be_bytes());
+            s.append(&key, &bincode::serialize(&dhcpv6_body(time)).unwrap())
+                .unwrap();
+        }
+    );
     check_kind!(Radius, radius_store, |s| {
         insert_radius_raw_event(s, "src 1", time);
     });
@@ -9701,5 +9723,1213 @@ async fn structured_records_relay_matches_local_queries() {
         assert_eq!(relayed.data.into_json().unwrap(), expected, "{root}");
         mock.assert_async().await;
         mock.remove_async().await;
+    }
+}
+
+/// Creates a `TcpSyn` fixture with every field populated.
+#[must_use]
+pub(crate) fn tcp_syn_body(start_time: i64) -> giganto_client::ingest::network::TcpSyn {
+    let mut body: giganto_client::ingest::network::TcpSyn =
+        serde_json::from_value(serde_json::json!({
+            "orig_addr": "192.168.4.76",
+            "orig_port": 46378,
+            "resp_addr": "192.168.4.77",
+            "resp_port": 80,
+            "start_time": 0,
+            "eth_src_mac": [
+                0,
+                26,
+                43,
+                60,
+                77,
+                94
+            ],
+            "eth_dst_mac": [
+                255,
+                255,
+                255,
+                255,
+                255,
+                255
+            ],
+            "ip_ttl": 64,
+            "df": true,
+            "tcp_flags": 194,
+            "window": 65535,
+            "window_scale": 14,
+            "mss": 1460,
+            "options": [
+                2,
+                1,
+                3,
+                0
+            ]
+        }))
+        .unwrap();
+    body.start_time = start_time;
+    body
+}
+
+/// Creates a TCP SYN fixture with absent options and empty lists.
+#[must_use]
+pub(crate) fn empty_tcp_syn_body(start_time: i64) -> giganto_client::ingest::network::TcpSyn {
+    let mut body: giganto_client::ingest::network::TcpSyn =
+        serde_json::from_value(serde_json::json!({
+            "orig_addr": "192.168.4.76",
+            "orig_port": 46378,
+            "resp_addr": "192.168.4.77",
+            "resp_port": 80,
+            "start_time": 0,
+            "eth_src_mac": null,
+            "eth_dst_mac": null,
+            "ip_ttl": 64,
+            "df": true,
+            "tcp_flags": 194,
+            "window": 65535,
+            "window_scale": null,
+            "mss": null,
+            "options": []
+        }))
+        .unwrap();
+    body.start_time = start_time;
+    body
+}
+
+const TCP_SYN_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac ethDstMac ipTtl df tcpFlags window windowScale mss options";
+
+fn expected_tcp_syn(empty: bool) -> serde_json::Value {
+    if empty {
+        serde_json::json!({
+            "origAddr": "192.168.4.76",
+            "origPort": 46378,
+            "respAddr": "192.168.4.77",
+            "respPort": 80,
+            "startTime": "2026-01-01T00:00:00Z",
+            "ethSrcMac": null,
+            "ethDstMac": null,
+            "ipTtl": 64,
+            "df": true,
+            "tcpFlags": 194,
+            "window": 65535,
+            "windowScale": null,
+            "mss": null,
+            "options": [],
+            "time": "2026-01-01T00:00:00Z"
+        })
+    } else {
+        serde_json::json!({
+            "origAddr": "192.168.4.76",
+            "origPort": 46378,
+            "respAddr": "192.168.4.77",
+            "respPort": 80,
+            "startTime": "2026-01-01T00:00:00Z",
+            "ethSrcMac": "00:1a:2b:3c:4d:5e",
+            "ethDstMac": "ff:ff:ff:ff:ff:ff",
+            "ipTtl": 64,
+            "df": true,
+            "tcpFlags": 194,
+            "window": 65535,
+            "windowScale": 14,
+            "mss": 1460,
+            "options": [
+                2,
+                1,
+                3,
+                0
+            ],
+            "time": "2026-01-01T00:00:00Z"
+        })
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn tcp_syn_collision_pagination_search_filters_and_network_merge() {
+    use crate::{
+        datetime::DateTime,
+        storage::{StorageKey, UniqueAppend},
+    };
+
+    let schema = TestSchema::new();
+    let store = schema.db.tcp_syn_store().unwrap();
+    let first = tcp_syn_body(FIXED_TIME1_NANOS);
+    let mut second = first.clone();
+    second.eth_src_mac = Some([0x11; 6]);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    for (body, expected) in [
+        (&first, UniqueAppend::Stored(FIXED_TIME1_NANOS)),
+        (&second, UniqueAppend::Stored(FIXED_TIME1_NANOS + 1)),
+        (&first, UniqueAppend::Duplicate(FIXED_TIME1_NANOS)),
+    ] {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    insert_dns_raw_event(
+        &schema.db.dns_store().unwrap(),
+        "src 1",
+        FIXED_TIME1_NANOS + 2,
+    );
+    let query = format!(
+        r#"{{ tcpSynRawEvents(filter: {{ sensor: "src 1" }}, first: 1) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ {TCP_SYN_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let node = &data["tcpSynRawEvents"]["edges"][0]["node"];
+    assert_eq!(node, &expected_tcp_syn(false));
+    assert_eq!(data["tcpSynRawEvents"]["pageInfo"]["hasNextPage"], true);
+    let cursor = data["tcpSynRawEvents"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap();
+    let query = format!(
+        r#"{{ tcpSynRawEvents(filter: {{ sensor: "src 1" }}, after: "{cursor}", first: 1) {{ edges {{ node {{ {TCP_SYN_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let shifted = DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string();
+    let node = &data["tcpSynRawEvents"]["edges"][0]["node"];
+    assert_eq!(node["time"], shifted);
+    assert_eq!(node["startTime"], FIXED_TIME1);
+    assert_eq!(node["ethSrcMac"], "11:11:11:11:11:11");
+    for filter in [
+        r#"origAddr: { start: "192.168.4.77" }"#.to_string(),
+        r#"respAddr: { end: "192.168.4.77" }"#.to_string(),
+        "origPort: { start: 60000 }".to_string(),
+        "respPort: { end: 1 }".to_string(),
+        format!(r#"time: {{ start: "{FIXED_TIME1}", end: "{FIXED_TIME1}" }}"#),
+    ] {
+        assert_raw_event_empty(
+            &schema,
+            "tcpSynRawEvents",
+            &format!(r#"sensor: "src 1" {filter}"#),
+            "time",
+        )
+        .await;
+    }
+    let filter = format!(
+        r#"sensor: "src 1" time: {{ start: "{shifted}", end: "{FIXED_TIME2}" }} origAddr: {{ start: "192.168.4.76", end: "192.168.4.77" }} respAddr: {{ start: "192.168.4.77", end: "192.168.4.78" }} origPort: {{ start: 1, end: 60000 }} respPort: {{ start: 1, end: 60000 }}"#
+    );
+    assert_raw_event_expected(
+        &schema,
+        "tcpSynRawEvents",
+        &filter,
+        "time",
+        &format!(r#"{{tcpSynRawEvents: {{edges: [{{node: {{time: "{shifted}"}}}}]}}}}"#),
+    )
+    .await;
+    assert_raw_event_empty(&schema, "tcpSynRawEvents", r#"sensor: "other""#, "time").await;
+    for (extra, matches) in [
+        ("", true),
+        (
+            r#"origAddr: { start: "192.168.4.76", end: "192.168.4.77" } respAddr: { start: "192.168.4.77", end: "192.168.4.78" }"#,
+            true,
+        ),
+        (r#"origAddr: { start: "192.168.4.77" }"#, false),
+        (r#"respAddr: { end: "192.168.4.77" }"#, false),
+        ("origPort: { start: 0 }", true),
+        ("respPort: { start: 0 }", true),
+        // Network records expose no text for keyword searches.
+        (r#"keyword: "AA:BB:CC""#, false),
+    ] {
+        let query = format!(
+            r#"{{ searchTcpSynRawEvents(filter: {{ sensor: "src 1" times: ["{FIXED_TIME1}", "{shifted}", "{FIXED_TIME2}"] {extra} }}) }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let expected = if matches {
+            serde_json::json!([FIXED_TIME1, shifted])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(data["searchTcpSynRawEvents"], expected);
+    }
+    for pagination in ["first: 3", "last: 3"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ edges {{ node {{ __typename ... on TcpSynRawEvent {{ time startTime }} ... on DnsRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let edges = data["networkRawEvents"]["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 3);
+        assert_eq!(edges[0]["node"]["time"], FIXED_TIME1);
+        assert_eq!(edges[1]["node"]["time"], shifted);
+        assert_eq!(edges[1]["node"]["startTime"], FIXED_TIME1);
+        assert_eq!(edges[2]["node"]["__typename"], "DnsRawEvent");
+    }
+    for pagination in ["first: 1", "last: 1"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ pageInfo {{ startCursor endCursor }} edges {{ node {{ __typename }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let (argument, cursor) = if pagination.starts_with("first") {
+            ("after", "endCursor")
+        } else {
+            ("before", "startCursor")
+        };
+        let cursor = data["networkRawEvents"]["pageInfo"][cursor]
+            .as_str()
+            .unwrap();
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}, {argument}: "{cursor}") {{ edges {{ node {{ ... on TcpSynRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        assert_eq!(
+            data["networkRawEvents"]["edges"][0]["node"]["time"],
+            shifted
+        );
+    }
+}
+
+#[tokio::test]
+async fn tcp_syn_empty_values() {
+    use crate::storage::StorageKey;
+    let schema = TestSchema::new();
+    let body = empty_tcp_syn_body(FIXED_TIME1_NANOS);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    schema
+        .db
+        .tcp_syn_store()
+        .unwrap()
+        .append(&key, &bincode::serialize(&body).unwrap())
+        .unwrap();
+    let query = format!(
+        r#"{{ tcpSynRawEvents(filter: {{ sensor: "src 1" }}) {{ edges {{ node {{ {TCP_SYN_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    assert_eq!(
+        data["tcpSynRawEvents"]["edges"][0]["node"],
+        expected_tcp_syn(true)
+    );
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+async fn tcp_syn_cluster_paged_union_and_search_preserve_fields() {
+    use serde_json::json;
+    let mut peer = mockito::Server::new_async().await;
+    let schema = TestSchema::new_with_graphql_peer(peer.socket_address().port());
+    let after = "opaque-peer-cursor:19";
+    for union in [false, true] {
+        let root = if union {
+            "networkRawEvents"
+        } else {
+            "tcpSynRawEvents"
+        };
+        let mut nodes = vec![expected_tcp_syn(false), expected_tcp_syn(true)];
+        nodes[1]["time"] = json!("2026-01-01T00:00:00.000000001Z");
+        if union {
+            for node in &mut nodes {
+                node["__typename"] = json!("TcpSynRawEvent");
+            }
+        }
+        let mock = peer.mock("POST", "/graphql")
+            .match_body(mockito::Matcher::PartialJson(json!({"variables": {"after": after, "first": 2}})))
+            .with_status(200).with_body(json!({"data": {root: {
+            "pageInfo": {"hasPreviousPage": false, "hasNextPage": false, "startCursor": "cursor1", "endCursor": "cursor2"},
+            "edges": [{"cursor": "cursor1", "node": nodes[0]}, {"cursor": "cursor2", "node": nodes[1]}]
+        }}}).to_string()).create_async().await;
+        let fields = if union {
+            format!("__typename ... on TcpSynRawEvent {{ {TCP_SYN_FIELDS} }}")
+        } else {
+            TCP_SYN_FIELDS.to_string()
+        };
+        let data = arp_query(&schema, &format!(r#"{{ {root}(filter: {{ sensor: "src 2" }}, after: "{after}", first: 2) {{ pageInfo {{ startCursor endCursor }} edges {{ cursor node {{ {fields} }} }} }} }}"#)).await;
+        assert_eq!(data[root]["pageInfo"]["startCursor"], "cursor1");
+        assert_eq!(data[root]["pageInfo"]["endCursor"], "cursor2");
+        assert_eq!(data[root]["edges"][0]["cursor"], "cursor1");
+        assert_eq!(data[root]["edges"][1]["cursor"], "cursor2");
+        for (edge, node) in data[root]["edges"].as_array().unwrap().iter().zip(nodes) {
+            assert_eq!(edge["node"], node);
+        }
+        mock.assert_async().await;
+        mock.remove_async().await;
+    }
+    let mock = peer
+        .mock("POST", "/graphql")
+        .with_status(200)
+        .with_body(json!({"data": {"searchTcpSynRawEvents": [FIXED_TIME1]}}).to_string())
+        .create_async()
+        .await;
+    let data = arp_query(&schema, &format!(r#"{{ searchTcpSynRawEvents(filter: {{ sensor: "src 2", times: ["{FIXED_TIME1}"] }}) }}"#)).await;
+    assert_eq!(data["searchTcpSynRawEvents"], json!([FIXED_TIME1]));
+    mock.assert_async().await;
+}
+
+/// Creates a `Dhcpv6` fixture with every field populated.
+#[must_use]
+// Keep the complete relay and scope fixture together for review.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn dhcpv6_body(start_time: i64) -> giganto_client::ingest::network::Dhcpv6 {
+    let mut body: giganto_client::ingest::network::Dhcpv6 =
+        serde_json::from_value(serde_json::json!({
+            "orig_addr": "2001:db8::76",
+            "orig_port": 547,
+            "resp_addr": "2001:db8::77",
+            "resp_port": 546,
+            "start_time": 0,
+            "eth_src_mac": [
+                0,
+                26,
+                43,
+                60,
+                77,
+                94
+            ],
+            "relays": [
+                {
+                    "msg_type": 12,
+                    "hop_count": 2,
+                    "link_addr": "2001:db8::1",
+                    "peer_addr": "2001:db8::2",
+                    "options": [
+                        {
+                            "code": 101,
+                            "data": [
+                                0,
+                                128,
+                                255
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "msg_type": 13,
+                    "hop_count": 1,
+                    "link_addr": "::",
+                    "peer_addr": "fe80::1",
+                    "options": [
+                        {
+                            "code": 102,
+                            "data": [
+                                0,
+                                128,
+                                255
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "msg_type": 7,
+            "transaction_id": 16_777_215,
+            "client_duid": [
+                0,
+                1,
+                255
+            ],
+            "server_duid": [
+                0,
+                2,
+                128
+            ],
+            "ia_na": [
+                {
+                    "iaid": u32::MAX,
+                    "t1": 100,
+                    "t2": 200,
+                    "addresses": [
+                        {
+                            "addr": "2001:db8::10",
+                            "preferred_lifetime": u32::MAX,
+                            "valid_lifetime": 4000,
+                            "status": {
+                                "code": 3,
+                                "message": "scope 3"
+                            },
+                            "options": [
+                                {
+                                    "code": 103,
+                                    "data": [
+                                        0,
+                                        128,
+                                        255
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "status": {
+                        "code": 2,
+                        "message": "scope 2"
+                    },
+                    "options": [
+                        {
+                            "code": 104,
+                            "data": [
+                                0,
+                                128,
+                                255
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "ia_pd": [
+                {
+                    "iaid": 10,
+                    "t1": 300,
+                    "t2": 400,
+                    "prefixes": [
+                        {
+                            "prefix": "2001:db8:100::",
+                            "prefix_len": 56,
+                            "preferred_lifetime": 3000,
+                            "valid_lifetime": u32::MAX,
+                            "status": {
+                                "code": 5,
+                                "message": "scope 5"
+                            },
+                            "options": [
+                                {
+                                    "code": 105,
+                                    "data": [
+                                        0,
+                                        128,
+                                        255
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "status": {
+                        "code": 4,
+                        "message": "scope 4"
+                    },
+                    "options": [
+                        {
+                            "code": 106,
+                            "data": [
+                                0,
+                                128,
+                                255
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "status": {
+                "code": 1,
+                "message": "scope 1"
+            },
+            "options": [
+                {
+                    "code": 13,
+                    "data": [
+                        0,
+                        6,
+                        101
+                    ]
+                },
+                {
+                    "code": 3,
+                    "data": [
+                        1,
+                        2
+                    ]
+                },
+                {
+                    "code": 25,
+                    "data": [
+                        3
+                    ]
+                },
+                {
+                    "code": 26,
+                    "data": [
+                        4
+                    ]
+                },
+                {
+                    "code": 5,
+                    "data": [
+                        5
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+    body.start_time = start_time;
+    body
+}
+
+/// Creates a `DHCPv6` fixture with absent options and empty lists.
+#[must_use]
+pub(crate) fn empty_dhcpv6_body(start_time: i64) -> giganto_client::ingest::network::Dhcpv6 {
+    let mut body: giganto_client::ingest::network::Dhcpv6 =
+        serde_json::from_value(serde_json::json!({
+            "orig_addr": "2001:db8::76",
+            "orig_port": 547,
+            "resp_addr": "2001:db8::77",
+            "resp_port": 546,
+            "start_time": 0,
+            "eth_src_mac": null,
+            "relays": [],
+            "msg_type": 7,
+            "transaction_id": 16_777_215,
+            "client_duid": [],
+            "server_duid": [],
+            "ia_na": [],
+            "ia_pd": [],
+            "status": null,
+            "options": []
+        }))
+        .unwrap();
+    body.start_time = start_time;
+    body
+}
+
+const DHCPV6_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac relays { msgType hopCount linkAddr peerAddr options { code data } } msgType transactionId clientDuid serverDuid iaNa { iaid t1 t2 addresses { addr preferredLifetime validLifetime status { code message } options { code data } } status { code message } options { code data } } iaPd { iaid t1 t2 prefixes { prefix prefixLen preferredLifetime validLifetime status { code message } options { code data } } status { code message } options { code data } } status { code message } options { code data }";
+
+// Spell out every GraphQL value independently of the conversion code.
+#[allow(clippy::too_many_lines)]
+fn expected_dhcpv6(empty: bool) -> serde_json::Value {
+    if empty {
+        serde_json::json!({
+            "origAddr": "2001:db8::76",
+            "origPort": 547,
+            "respAddr": "2001:db8::77",
+            "respPort": 546,
+            "startTime": "2026-01-01T00:00:00Z",
+            "ethSrcMac": null,
+            "relays": [],
+            "msgType": 7,
+            "transactionId": "16777215",
+            "clientDuid": [],
+            "serverDuid": [],
+            "iaNa": [],
+            "iaPd": [],
+            "status": null,
+            "options": [],
+            "time": "2026-01-01T00:00:00Z"
+        })
+    } else {
+        serde_json::json!({
+            "origAddr": "2001:db8::76",
+            "origPort": 547,
+            "respAddr": "2001:db8::77",
+            "respPort": 546,
+            "startTime": "2026-01-01T00:00:00Z",
+            "ethSrcMac": "00:1a:2b:3c:4d:5e",
+            "relays": [
+                {
+                    "msgType": 12,
+                    "hopCount": 2,
+                    "linkAddr": "2001:db8::1",
+                    "peerAddr": "2001:db8::2",
+                    "options": [
+                        {
+                            "code": 101,
+                            "data": [
+                                0,
+                                128,
+                                255
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "msgType": 13,
+                    "hopCount": 1,
+                    "linkAddr": "::",
+                    "peerAddr": "fe80::1",
+                    "options": [
+                        {
+                            "code": 102,
+                            "data": [
+                                0,
+                                128,
+                                255
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "msgType": 7,
+            "transactionId": "16777215",
+            "clientDuid": [
+                0,
+                1,
+                255
+            ],
+            "serverDuid": [
+                0,
+                2,
+                128
+            ],
+            "iaNa": [
+                {
+                    "iaid": "4294967295",
+                    "t1": "100",
+                    "t2": "200",
+                    "addresses": [
+                        {
+                            "addr": "2001:db8::10",
+                            "preferredLifetime": "4294967295",
+                            "validLifetime": "4000",
+                            "status": {
+                                "code": 3,
+                                "message": "scope 3"
+                            },
+                            "options": [
+                                {
+                                    "code": 103,
+                                    "data": [
+                                        0,
+                                        128,
+                                        255
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "status": {
+                        "code": 2,
+                        "message": "scope 2"
+                    },
+                    "options": [
+                        {
+                            "code": 104,
+                            "data": [
+                                0,
+                                128,
+                                255
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "iaPd": [
+                {
+                    "iaid": "10",
+                    "t1": "300",
+                    "t2": "400",
+                    "prefixes": [
+                        {
+                            "prefix": "2001:db8:100::",
+                            "prefixLen": 56,
+                            "preferredLifetime": "3000",
+                            "validLifetime": "4294967295",
+                            "status": {
+                                "code": 5,
+                                "message": "scope 5"
+                            },
+                            "options": [
+                                {
+                                    "code": 105,
+                                    "data": [
+                                        0,
+                                        128,
+                                        255
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                    "status": {
+                        "code": 4,
+                        "message": "scope 4"
+                    },
+                    "options": [
+                        {
+                            "code": 106,
+                            "data": [
+                                0,
+                                128,
+                                255
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "status": {
+                "code": 1,
+                "message": "scope 1"
+            },
+            "options": [
+                {
+                    "code": 13,
+                    "data": [
+                        0,
+                        6,
+                        101
+                    ]
+                },
+                {
+                    "code": 3,
+                    "data": [
+                        1,
+                        2
+                    ]
+                },
+                {
+                    "code": 25,
+                    "data": [
+                        3
+                    ]
+                },
+                {
+                    "code": 26,
+                    "data": [
+                        4
+                    ]
+                },
+                {
+                    "code": 5,
+                    "data": [
+                        5
+                    ]
+                }
+            ],
+            "time": "2026-01-01T00:00:00Z"
+        })
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn dhcpv6_collision_pagination_search_filters_and_network_merge() {
+    use crate::{
+        datetime::DateTime,
+        storage::{StorageKey, UniqueAppend},
+    };
+
+    let schema = TestSchema::new();
+    let store = schema.db.dhcpv6_store().unwrap();
+    let first = dhcpv6_body(FIXED_TIME1_NANOS);
+    let mut second = first.clone();
+    second.eth_src_mac = Some([0x11; 6]);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    for (body, expected) in [
+        (&first, UniqueAppend::Stored(FIXED_TIME1_NANOS)),
+        (&second, UniqueAppend::Stored(FIXED_TIME1_NANOS + 1)),
+        (&first, UniqueAppend::Duplicate(FIXED_TIME1_NANOS)),
+    ] {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    insert_dns_raw_event(
+        &schema.db.dns_store().unwrap(),
+        "src 1",
+        FIXED_TIME1_NANOS + 2,
+    );
+    let query = format!(
+        r#"{{ dhcpv6RawEvents(filter: {{ sensor: "src 1" }}, first: 1) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ {DHCPV6_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let node = &data["dhcpv6RawEvents"]["edges"][0]["node"];
+    assert_eq!(node, &expected_dhcpv6(false));
+    assert_eq!(data["dhcpv6RawEvents"]["pageInfo"]["hasNextPage"], true);
+    let cursor = data["dhcpv6RawEvents"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap();
+    let query = format!(
+        r#"{{ dhcpv6RawEvents(filter: {{ sensor: "src 1" }}, after: "{cursor}", first: 1) {{ edges {{ node {{ {DHCPV6_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    let shifted = DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string();
+    let node = &data["dhcpv6RawEvents"]["edges"][0]["node"];
+    assert_eq!(node["time"], shifted);
+    assert_eq!(node["startTime"], FIXED_TIME1);
+    assert_eq!(node["ethSrcMac"], "11:11:11:11:11:11");
+    for filter in [
+        r#"origAddr: { start: "2001:db8::77" }"#.to_string(),
+        r#"respAddr: { end: "2001:db8::77" }"#.to_string(),
+        "origPort: { start: 60000 }".to_string(),
+        "respPort: { end: 1 }".to_string(),
+        format!(r#"time: {{ start: "{FIXED_TIME1}", end: "{FIXED_TIME1}" }}"#),
+    ] {
+        assert_raw_event_empty(
+            &schema,
+            "dhcpv6RawEvents",
+            &format!(r#"sensor: "src 1" {filter}"#),
+            "time",
+        )
+        .await;
+    }
+    let filter = format!(
+        r#"sensor: "src 1" time: {{ start: "{shifted}", end: "{FIXED_TIME2}" }} origAddr: {{ start: "2001:db8::76", end: "2001:db8::77" }} respAddr: {{ start: "2001:db8::77", end: "2001:db8::78" }} origPort: {{ start: 1, end: 60000 }} respPort: {{ start: 1, end: 60000 }}"#
+    );
+    assert_raw_event_expected(
+        &schema,
+        "dhcpv6RawEvents",
+        &filter,
+        "time",
+        &format!(r#"{{dhcpv6RawEvents: {{edges: [{{node: {{time: "{shifted}"}}}}]}}}}"#),
+    )
+    .await;
+    assert_raw_event_empty(&schema, "dhcpv6RawEvents", r#"sensor: "other""#, "time").await;
+    for (extra, matches) in [
+        ("", true),
+        (
+            r#"origAddr: { start: "2001:db8::76", end: "2001:db8::77" } respAddr: { start: "2001:db8::77", end: "2001:db8::78" }"#,
+            true,
+        ),
+        (r#"origAddr: { start: "2001:db8::77" }"#, false),
+        (r#"respAddr: { end: "2001:db8::77" }"#, false),
+        ("origPort: { start: 0 }", true),
+        ("respPort: { start: 0 }", true),
+        // Network records expose no text for keyword searches.
+        (r#"keyword: "AA:BB:CC""#, false),
+    ] {
+        let query = format!(
+            r#"{{ searchDhcpv6RawEvents(filter: {{ sensor: "src 1" times: ["{FIXED_TIME1}", "{shifted}", "{FIXED_TIME2}"] {extra} }}) }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let expected = if matches {
+            serde_json::json!([FIXED_TIME1, shifted])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(data["searchDhcpv6RawEvents"], expected);
+    }
+    for pagination in ["first: 3", "last: 3"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ edges {{ node {{ __typename ... on Dhcpv6RawEvent {{ time startTime }} ... on DnsRawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let edges = data["networkRawEvents"]["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 3);
+        assert_eq!(edges[0]["node"]["time"], FIXED_TIME1);
+        assert_eq!(edges[1]["node"]["time"], shifted);
+        assert_eq!(edges[1]["node"]["startTime"], FIXED_TIME1);
+        assert_eq!(edges[2]["node"]["__typename"], "DnsRawEvent");
+    }
+    for pagination in ["first: 1", "last: 1"] {
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}) {{ pageInfo {{ startCursor endCursor }} edges {{ node {{ __typename }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        let (argument, cursor) = if pagination.starts_with("first") {
+            ("after", "endCursor")
+        } else {
+            ("before", "startCursor")
+        };
+        let cursor = data["networkRawEvents"]["pageInfo"][cursor]
+            .as_str()
+            .unwrap();
+        let query = format!(
+            r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination}, {argument}: "{cursor}") {{ edges {{ node {{ ... on Dhcpv6RawEvent {{ time }} }} }} }} }}"#
+        );
+        let data = arp_query(&schema, &query).await;
+        assert_eq!(
+            data["networkRawEvents"]["edges"][0]["node"]["time"],
+            shifted
+        );
+    }
+}
+
+#[tokio::test]
+async fn dhcpv6_empty_values() {
+    use crate::storage::StorageKey;
+    let schema = TestSchema::new();
+    let body = empty_dhcpv6_body(FIXED_TIME1_NANOS);
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    schema
+        .db
+        .dhcpv6_store()
+        .unwrap()
+        .append(&key, &bincode::serialize(&body).unwrap())
+        .unwrap();
+    let query = format!(
+        r#"{{ dhcpv6RawEvents(filter: {{ sensor: "src 1" }}) {{ edges {{ node {{ {DHCPV6_FIELDS} }} }} }} }}"#
+    );
+    let data = arp_query(&schema, &query).await;
+    assert_eq!(
+        data["dhcpv6RawEvents"]["edges"][0]["node"],
+        expected_dhcpv6(true)
+    );
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+async fn dhcpv6_cluster_paged_union_and_search_preserve_fields() {
+    use serde_json::json;
+    let mut peer = mockito::Server::new_async().await;
+    let schema = TestSchema::new_with_graphql_peer(peer.socket_address().port());
+    let after = "opaque-peer-cursor:19";
+    for union in [false, true] {
+        let root = if union {
+            "networkRawEvents"
+        } else {
+            "dhcpv6RawEvents"
+        };
+        let mut nodes = vec![expected_dhcpv6(false), expected_dhcpv6(true)];
+        nodes[1]["time"] = json!("2026-01-01T00:00:00.000000001Z");
+        if union {
+            for node in &mut nodes {
+                node["__typename"] = json!("Dhcpv6RawEvent");
+            }
+        }
+        let mock = peer.mock("POST", "/graphql")
+            .match_body(mockito::Matcher::PartialJson(json!({"variables": {"after": after, "first": 2}})))
+            .with_status(200).with_body(json!({"data": {root: {
+            "pageInfo": {"hasPreviousPage": false, "hasNextPage": false, "startCursor": "cursor1", "endCursor": "cursor2"},
+            "edges": [{"cursor": "cursor1", "node": nodes[0]}, {"cursor": "cursor2", "node": nodes[1]}]
+        }}}).to_string()).create_async().await;
+        let fields = if union {
+            format!("__typename ... on Dhcpv6RawEvent {{ {DHCPV6_FIELDS} }}")
+        } else {
+            DHCPV6_FIELDS.to_string()
+        };
+        let data = arp_query(&schema, &format!(r#"{{ {root}(filter: {{ sensor: "src 2" }}, after: "{after}", first: 2) {{ pageInfo {{ startCursor endCursor }} edges {{ cursor node {{ {fields} }} }} }} }}"#)).await;
+        assert_eq!(data[root]["pageInfo"]["startCursor"], "cursor1");
+        assert_eq!(data[root]["pageInfo"]["endCursor"], "cursor2");
+        assert_eq!(data[root]["edges"][0]["cursor"], "cursor1");
+        assert_eq!(data[root]["edges"][1]["cursor"], "cursor2");
+        for (edge, node) in data[root]["edges"].as_array().unwrap().iter().zip(nodes) {
+            assert_eq!(edge["node"], node);
+        }
+        mock.assert_async().await;
+        mock.remove_async().await;
+    }
+    let mock = peer
+        .mock("POST", "/graphql")
+        .with_status(200)
+        .with_body(json!({"data": {"searchDhcpv6RawEvents": [FIXED_TIME1]}}).to_string())
+        .create_async()
+        .await;
+    let data = arp_query(&schema, &format!(r#"{{ searchDhcpv6RawEvents(filter: {{ sensor: "src 2", times: ["{FIXED_TIME1}"] }}) }}"#)).await;
+    assert_eq!(data["searchDhcpv6RawEvents"], json!([FIXED_TIME1]));
+    mock.assert_async().await;
+}
+
+/// A SYN and its connection can share a sensor and key timestamp.
+#[tokio::test]
+async fn tcp_syn_and_dhcpv6_union_pagination_preserves_equal_timestamps() {
+    use crate::storage::StorageKey;
+
+    let schema = TestSchema::new();
+    let key = StorageKey::builder()
+        .start_key("src 1")
+        .end_key(FIXED_TIME1_NANOS)
+        .build()
+        .key();
+    insert_conn_raw_event(&schema.db.conn_store().unwrap(), "src 1", FIXED_TIME1_NANOS);
+    schema
+        .db
+        .tcp_syn_store()
+        .unwrap()
+        .append(
+            &key,
+            &bincode::serialize(&tcp_syn_body(FIXED_TIME1_NANOS)).unwrap(),
+        )
+        .unwrap();
+    schema
+        .db
+        .dhcpv6_store()
+        .unwrap()
+        .append(
+            &key,
+            &bincode::serialize(&dhcpv6_body(FIXED_TIME1_NANOS)).unwrap(),
+        )
+        .unwrap();
+
+    for (pagination, argument, cursor_field, flag) in [
+        ("first: 1", "after", "endCursor", "hasNextPage"),
+        ("last: 1", "before", "startCursor", "hasPreviousPage"),
+    ] {
+        let mut cursor_argument = String::new();
+        let mut kinds = Vec::new();
+        for page in 0..3 {
+            let query = format!(
+                r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, {pagination} {cursor_argument}) {{ pageInfo {{ startCursor endCursor hasNextPage hasPreviousPage }} edges {{ node {{ __typename }} }} }} }}"#
+            );
+            let data = arp_query(&schema, &query).await;
+            let connection = &data["networkRawEvents"];
+            let edges = connection["edges"].as_array().unwrap();
+            assert_eq!(edges.len(), 1, "{pagination}: page {page}");
+            kinds.push(edges[0]["node"]["__typename"].as_str().unwrap().to_string());
+            assert_eq!(connection["pageInfo"][flag], page < 2);
+            let cursor = connection["pageInfo"][cursor_field].as_str().unwrap();
+            cursor_argument = format!(r#", {argument}: "{cursor}""#);
+        }
+        if pagination.starts_with("last") {
+            kinds.reverse();
+        }
+        assert_eq!(kinds, ["ConnRawEvent", "TcpSynRawEvent", "Dhcpv6RawEvent"]);
+    }
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+// Exercise the five peer documents against the same populated stores.
+#[allow(clippy::too_many_lines)]
+async fn tcp_syn_and_dhcpv6_peer_query_documents_select_every_field() {
+    use async_graphql::{Request, Variables};
+    use serde_json::json;
+
+    use crate::{datetime::DateTime, storage::StorageKey};
+
+    let schema = TestSchema::new();
+    let shifted = DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string();
+    for (offset, empty) in [(0, false), (1, true)] {
+        let key = StorageKey::builder()
+            .start_key("src 1")
+            .end_key(FIXED_TIME1_NANOS + offset)
+            .build()
+            .key();
+        let tcp_syn = if empty {
+            empty_tcp_syn_body(FIXED_TIME1_NANOS)
+        } else {
+            tcp_syn_body(FIXED_TIME1_NANOS)
+        };
+        let dhcpv6 = if empty {
+            empty_dhcpv6_body(FIXED_TIME1_NANOS)
+        } else {
+            dhcpv6_body(FIXED_TIME1_NANOS)
+        };
+        schema
+            .db
+            .tcp_syn_store()
+            .unwrap()
+            .append(&key, &bincode::serialize(&tcp_syn).unwrap())
+            .unwrap();
+        schema
+            .db
+            .dhcpv6_store()
+            .unwrap()
+            .append(&key, &bincode::serialize(&dhcpv6).unwrap())
+            .unwrap();
+    }
+
+    for (document, root, kind) in [
+        (
+            include_str!("../client/schema/tcp_syn_raw_events.graphql"),
+            "tcpSynRawEvents",
+            Some("TcpSynRawEvent"),
+        ),
+        (
+            include_str!("../client/schema/dhcpv6_raw_events.graphql"),
+            "dhcpv6RawEvents",
+            Some("Dhcpv6RawEvent"),
+        ),
+        (
+            include_str!("../client/schema/network_raw_events.graphql"),
+            "networkRawEvents",
+            None,
+        ),
+    ] {
+        let response = schema
+            .schema
+            .execute(Request::new(document).variables(Variables::from_json(
+                json!({"filter": {"sensor": "src 1"}, "first": 4}),
+            )))
+            .await;
+        assert!(response.errors.is_empty(), "{root}: {:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let mut expected = Vec::new();
+        for empty in [false, true] {
+            for event_kind in ["TcpSynRawEvent", "Dhcpv6RawEvent"] {
+                if kind.is_some_and(|kind| kind != event_kind) {
+                    continue;
+                }
+                let mut node = if event_kind == "TcpSynRawEvent" {
+                    expected_tcp_syn(empty)
+                } else {
+                    expected_dhcpv6(empty)
+                };
+                if empty {
+                    node["time"] = json!(shifted);
+                }
+                if kind.is_none() {
+                    node["__typename"] = json!(event_kind);
+                }
+                expected.push(node);
+            }
+        }
+        let actual: Vec<_> = data[root]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["node"].clone())
+            .collect();
+        assert_eq!(actual, expected, "{root}");
+    }
+
+    for (document, root) in [
+        (
+            include_str!("../client/schema/search_tcp_syn_raw_events.graphql"),
+            "searchTcpSynRawEvents",
+        ),
+        (
+            include_str!("../client/schema/search_dhcpv6_raw_events.graphql"),
+            "searchDhcpv6RawEvents",
+        ),
+    ] {
+        let response = schema.schema.execute(Request::new(document).variables(
+            Variables::from_json(json!({"filter": {"sensor": "src 1", "times": [FIXED_TIME1, shifted, FIXED_TIME2]}}))
+        )).await;
+        assert!(response.errors.is_empty(), "{root}: {:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()[root],
+            json!([FIXED_TIME1, shifted])
+        );
+    }
+}
+
+#[tokio::test]
+async fn network_union_accepts_legacy_cursors_and_rejects_invalid_kind_cursors() {
+    let schema = TestSchema::new();
+    insert_conn_raw_event(&schema.db.conn_store().unwrap(), "src 1", FIXED_TIME1_NANOS);
+    insert_conn_raw_event(
+        &schema.db.conn_store().unwrap(),
+        "src 1",
+        FIXED_TIME1_NANOS + 1,
+    );
+    let first_page = arp_query(
+        &schema,
+        r#"{ networkRawEvents(filter: { sensor: "src 1" }, first: 1) {
+        pageInfo { endCursor } edges { cursor }
+    } }"#,
+    )
+    .await;
+    let tagged = first_page["networkRawEvents"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap();
+    let (legacy, _) = tagged.rsplit_once(':').unwrap();
+    for cursor in [tagged, legacy] {
+        let data = arp_query(&schema, &format!(r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, first: 1, after: "{cursor}") {{
+            pageInfo {{ hasNextPage }} edges {{ node {{ ... on ConnRawEvent {{ time }} }} }}
+        }} }}"#)).await;
+        assert_eq!(
+            data["networkRawEvents"]["edges"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(
+            data["networkRawEvents"]["edges"][0]["node"]["time"],
+            crate::datetime::DateTime::from_timestamp_nanos(FIXED_TIME1_NANOS + 1).to_string()
+        );
+        assert_eq!(data["networkRawEvents"]["pageInfo"]["hasNextPage"], false);
+    }
+    for cursor in [
+        format!("{legacy}:255"),
+        format!("{legacy}:invalid"),
+        "invalid:19".to_string(),
+    ] {
+        for size in [0, 1] {
+            let response = schema.execute(&format!(r#"{{ networkRawEvents(filter: {{ sensor: "src 1" }}, first: {size}, after: "{cursor}") {{ edges {{ cursor }} }} }}"#)).await;
+            assert!(!response.errors.is_empty(), "{cursor}");
+            assert_eq!(response.data, async_graphql::Value::Null);
+        }
     }
 }

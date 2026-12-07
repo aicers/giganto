@@ -110,6 +110,8 @@ const STOREABLE_RAW_EVENT_KINDS: &[RawEventKind] = &[
     RawEventKind::Bootp,
     RawEventKind::Dhcp,
     RawEventKind::Arp,
+    RawEventKind::TcpSyn,
+    RawEventKind::Dhcpv6,
     RawEventKind::Radius,
     RawEventKind::Icmp,
     RawEventKind::ProcessCreate,
@@ -465,6 +467,8 @@ fn read_raw_event_from_db(db: &Database, kind: RawEventKind) -> Option<Vec<u8>> 
         RawEventKind::Bootp => read_single_raw_event(&db.bootp_store().unwrap()),
         RawEventKind::Dhcp => read_single_raw_event(&db.dhcp_store().unwrap()),
         RawEventKind::Arp => read_single_raw_event(&db.arp_store().unwrap()),
+        RawEventKind::TcpSyn => read_single_raw_event(&db.tcp_syn_store().unwrap()),
+        RawEventKind::Dhcpv6 => read_single_raw_event(&db.dhcpv6_store().unwrap()),
         RawEventKind::Radius => read_single_raw_event(&db.radius_store().unwrap()),
         RawEventKind::ProcessCreate => read_single_raw_event(&db.process_create_store().unwrap()),
         RawEventKind::FileCreateTime => {
@@ -620,6 +624,16 @@ async fn run_single_event_case(case: &SingleEventCase) {
 #[allow(clippy::too_many_lines)]
 fn single_event_cases() -> Vec<SingleEventCase> {
     vec![
+        single_event_case(
+            "tcp_syn",
+            RawEventKind::TcpSyn,
+            crate::graphql::network::tests::tcp_syn_body(default_start_time()),
+        ),
+        single_event_case(
+            "dhcpv6",
+            RawEventKind::Dhcpv6,
+            crate::graphql::network::tests::dhcpv6_body(default_start_time()),
+        ),
         single_event_case(
             "arp",
             RawEventKind::Arp,
@@ -5118,4 +5132,140 @@ fn new_sysmon_state_events_filter_only_by_agent() {
         assert_eq!(record.log_level(), None);
         assert_eq!(record.log_contents(), None);
     }
+}
+
+#[tokio::test]
+async fn tcp_syn_collisions_preserve_frames_and_stream_sensor_isolation() {
+    use crate::graphql::network::tests::tcp_syn_body;
+
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let mut subscriptions = Vec::new();
+    for target_sensor in [
+        test_sensor_name(),
+        "all".to_string(),
+        "other-sensor".to_string(),
+    ] {
+        let (subscriber, subscription) = mpsc::unbounded_channel();
+        harness.server.stream_direct_channels.write().await.insert(
+            StreamChannelKey::SemiSupervised {
+                publisher_sensor: "tcp_syn-subscriber".to_string(),
+                target_sensor,
+                record_type: RequestStreamRecord::TcpSyn,
+            },
+            subscriber,
+        );
+        subscriptions.push(subscription);
+    }
+    let timestamp = next_timestamp();
+    let first = tcp_syn_body(timestamp);
+    let mut second = first.clone();
+    second.eth_src_mac = Some([0x11; 6]);
+    let first_bytes = bincode::serialize(&first).unwrap();
+    let second_bytes = bincode::serialize(&second).unwrap();
+    let (mut send, mut recv) = harness.open_bi().await;
+    send_record_header(&mut send, RawEventKind::TcpSyn)
+        .await
+        .unwrap();
+    assert_eq!(
+        send_batch_and_receive_ack(
+            &mut send,
+            &mut recv,
+            &[
+                (timestamp, first_bytes.clone()),
+                (timestamp, second_bytes.clone()),
+                (timestamp, first_bytes.clone()),
+            ]
+        )
+        .await,
+        timestamp
+    );
+    let expected = vec![(timestamp, first_bytes), (timestamp + 1, second_bytes)];
+    assert_eq!(
+        stored_timestamps_and_values(&harness.db.tcp_syn_store().unwrap()),
+        expected
+    );
+    for (index, subscription) in subscriptions.iter_mut().enumerate() {
+        if index == 2 {
+            assert!(subscription.try_recv().is_err());
+            continue;
+        }
+        for (time, bytes) in &expected {
+            let frame = subscription.try_recv().unwrap();
+            assert_eq!(
+                decode_semi_supervised_frame(&frame),
+                (*time, test_sensor_name(), bytes.clone())
+            );
+        }
+        assert!(subscription.try_recv().is_err());
+    }
+    send.finish().unwrap();
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn dhcpv6_collisions_preserve_frames_and_stream_sensor_isolation() {
+    use crate::graphql::network::tests::dhcpv6_body;
+
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let mut subscriptions = Vec::new();
+    for target_sensor in [
+        test_sensor_name(),
+        "all".to_string(),
+        "other-sensor".to_string(),
+    ] {
+        let (subscriber, subscription) = mpsc::unbounded_channel();
+        harness.server.stream_direct_channels.write().await.insert(
+            StreamChannelKey::SemiSupervised {
+                publisher_sensor: "dhcpv6-subscriber".to_string(),
+                target_sensor,
+                record_type: RequestStreamRecord::Dhcpv6,
+            },
+            subscriber,
+        );
+        subscriptions.push(subscription);
+    }
+    let timestamp = next_timestamp();
+    let first = dhcpv6_body(timestamp);
+    let mut second = first.clone();
+    second.eth_src_mac = Some([0x11; 6]);
+    let first_bytes = bincode::serialize(&first).unwrap();
+    let second_bytes = bincode::serialize(&second).unwrap();
+    let (mut send, mut recv) = harness.open_bi().await;
+    send_record_header(&mut send, RawEventKind::Dhcpv6)
+        .await
+        .unwrap();
+    assert_eq!(
+        send_batch_and_receive_ack(
+            &mut send,
+            &mut recv,
+            &[
+                (timestamp, first_bytes.clone()),
+                (timestamp, second_bytes.clone()),
+                (timestamp, first_bytes.clone()),
+            ]
+        )
+        .await,
+        timestamp
+    );
+    let expected = vec![(timestamp, first_bytes), (timestamp + 1, second_bytes)];
+    assert_eq!(
+        stored_timestamps_and_values(&harness.db.dhcpv6_store().unwrap()),
+        expected
+    );
+    for (index, subscription) in subscriptions.iter_mut().enumerate() {
+        if index == 2 {
+            assert!(subscription.try_recv().is_err());
+            continue;
+        }
+        for (time, bytes) in &expected {
+            let frame = subscription.try_recv().unwrap();
+            assert_eq!(
+                decode_semi_supervised_frame(&frame),
+                (*time, test_sensor_name(), bytes.clone())
+            );
+        }
+        assert!(subscription.try_recv().is_err());
+    }
+    send.finish().unwrap();
+    harness.shutdown(b"done").await;
 }

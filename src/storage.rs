@@ -26,8 +26,8 @@ use giganto_client::ingest::{
     log::{Amsi, Auditd, Etw, Journald, Log, OpLog, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
-        Arp, Bootp, DceRpc, Dhcp, Dns, Ftp, Icmp, Kerberos, Ldap,
-        MalformedDns as ClientMalformedDns, Mqtt, Nfs, Radius, Rdp, Smb,
+        Arp, Bootp, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Icmp, Kerberos, Ldap,
+        MalformedDns as ClientMalformedDns, Mqtt, Nfs, Radius, Rdp, Smb, TcpSyn,
     },
     statistics::Statistics,
     sysmon::{
@@ -61,7 +61,7 @@ use crate::{
     graphql::{RawEventFilter, TIMESTAMP_SIZE},
 };
 
-pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 57] = [
+pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 59] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -116,6 +116,8 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 57] = [
     "endpoint journald",
     "endpoint auditd",
     "arp",
+    "tcp syn",
+    "dhcpv6",
     "endpoint host state",
     "endpoint amsi",
     "endpoint etw",
@@ -803,6 +805,34 @@ impl Database {
         ))
     }
 
+    /// Returns the store for `DHCPv6` messages.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the dhcpv6 column family cannot be opened.
+    pub(crate) fn dhcpv6_store(&self) -> Result<RawEventStore<'_, Dhcpv6>> {
+        let cf = self.get_cf_handle("dhcpv6")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for TCP SYN fingerprints.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tcp syn column family cannot be opened.
+    pub(crate) fn tcp_syn_store(&self) -> Result<RawEventStore<'_, TcpSyn>> {
+        let cf = self.get_cf_handle("tcp syn")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
     /// Returns the store for radius
     pub fn radius_store(&self) -> Result<RawEventStore<'_, Radius>> {
         let cf = self.get_cf_handle("radius")?;
@@ -1418,7 +1448,8 @@ impl<'db, T> RawEventStore<'db, T> {
     /// they are: the range is read as two key ranges, the negative timestamps
     /// and the non-negative ones, in the order `direction` visits them. An
     /// omitted bound is unbounded. With `cursor`, reading resumes strictly
-    /// after that key, or strictly before it in reverse. Reading stops after
+    /// after that key, or strictly before it in reverse. With `include_cursor`,
+    /// the cursor key is included instead. Reading stops after
     /// the first read error, as it does on a single RocksDB iterator, so an
     /// error in one key range never lets the other range's records follow.
     // The two key ranges share their bounds and cursor handling, which would
@@ -1431,6 +1462,7 @@ impl<'db, T> RawEventStore<'db, T> {
         end: Option<DateTime>,
         cursor: Option<&[u8]>,
         direction: Direction,
+        include_cursor: bool,
     ) -> impl Iterator<Item = Result<RawValue, rocksdb::Error>> + 'db + use<'db, T>
     where
         T: 'db,
@@ -1561,8 +1593,8 @@ impl<'db, T> RawEventStore<'db, T> {
                         .cmp(&cursor_timestamp)
                         .then_with(|| key.as_ref().cmp(cursor));
                     return match direction {
-                        Direction::Forward => order.is_gt(),
-                        Direction::Reverse => order.is_lt(),
+                        Direction::Forward => order.is_gt() || (include_cursor && order.is_eq()),
+                        Direction::Reverse => order.is_lt() || (include_cursor && order.is_eq()),
                     };
                 }
                 true
@@ -1593,7 +1625,7 @@ impl<'db, T: DeserializeOwned> RawEventStore<'db, T> {
     where
         T: 'db,
     {
-        self.timestamp_range_raw_iter(prefix, start, end, cursor, direction)
+        self.timestamp_range_raw_iter(prefix, start, end, cursor, direction, false)
             .map(|item| {
                 let (key, value) = item?;
                 Ok((key, bincode::deserialize::<T>(&value)?))
@@ -6368,5 +6400,122 @@ mod tests {
                 .unwrap(),
             b"existing"
         );
+    }
+    #[test]
+    fn tcp_syn_column_family_is_created_without_changing_existing_records() {
+        let (dir, db) = setup_db();
+        let key = conn_key("sensor", 10);
+        db.conn_store().unwrap().append(&key, b"existing").unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("tcp syn").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let bytes = bincode::serialize(&crate::graphql::network::tests::tcp_syn_body(10)).unwrap();
+        db.tcp_syn_store().unwrap().append(&key, &bytes).unwrap();
+        drop(db);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let (_, value) = db
+            .tcp_syn_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_ref(), bytes);
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), &key)
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn dhcpv6_column_family_is_created_without_changing_existing_records() {
+        let (dir, db) = setup_db();
+        let key = conn_key("sensor", 10);
+        db.conn_store().unwrap().append(&key, b"existing").unwrap();
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf("dhcpv6").unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let bytes = bincode::serialize(&crate::graphql::network::tests::dhcpv6_body(10)).unwrap();
+        db.dhcpv6_store().unwrap().append(&key, &bytes).unwrap();
+        drop(db);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let (_, value) = db
+            .dhcpv6_store()
+            .unwrap()
+            .iter_forward()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.as_ref(), bytes);
+        assert_eq!(
+            db.db
+                .get_cf(db.get_cf_handle("conn").unwrap(), &key)
+                .unwrap()
+                .unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn tcp_syn_retention_expires_only_keys_before_the_cutoff() {
+        use crate::graphql::network::tests::tcp_syn_body;
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "sensor");
+        let store = db.tcp_syn_store().unwrap();
+        // Receipt time deliberately differs from every key: retention uses keys.
+        let bytes = bincode::serialize(&tcp_syn_body(1)).unwrap();
+        for timestamp in [99, 100, 101] {
+            store
+                .append(&conn_key("sensor", timestamp), &bytes)
+                .unwrap();
+        }
+        super::retain_cleanup_iteration(
+            &db,
+            super::RetentionCutoffs {
+                data: 100,
+                oplog: 100,
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("sensor", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("sensor", 101));
+        assert!(records.iter().all(|(_, value)| value.as_ref() == bytes));
+    }
+
+    #[test]
+    fn dhcpv6_retention_expires_only_keys_before_the_cutoff() {
+        use crate::graphql::network::tests::dhcpv6_body;
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "sensor");
+        let store = db.dhcpv6_store().unwrap();
+        // Receipt time deliberately differs from every key: retention uses keys.
+        let bytes = bincode::serialize(&dhcpv6_body(1)).unwrap();
+        for timestamp in [99, 100, 101] {
+            store
+                .append(&conn_key("sensor", timestamp), &bytes)
+                .unwrap();
+        }
+        super::retain_cleanup_iteration(
+            &db,
+            super::RetentionCutoffs {
+                data: 100,
+                oplog: 100,
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("sensor", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("sensor", 101));
+        assert!(records.iter().all(|(_, value)| value.as_ref() == bytes));
     }
 }

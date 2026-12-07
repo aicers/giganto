@@ -6,8 +6,8 @@ use giganto_client::ingest::{
     log::{Amsi, Auditd, Etw, Journald, Log, OpLog, OpLogLevel, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
-        Arp, Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt,
-        Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+        Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns,
+        Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
     },
     statistics::Statistics,
     sysmon::{
@@ -582,6 +582,54 @@ impl EventFilter for Bootp {
 impl EventFilter for Dhcp {
     fn data_type(&self) -> String {
         "dhcp".to_string()
+    }
+    fn orig_addr(&self) -> Option<IpAddr> {
+        Some(self.orig_addr)
+    }
+    fn resp_addr(&self) -> Option<IpAddr> {
+        Some(self.resp_addr)
+    }
+    fn orig_port(&self) -> Option<u16> {
+        Some(self.orig_port)
+    }
+    fn resp_port(&self) -> Option<u16> {
+        Some(self.resp_port)
+    }
+    fn log_level(&self) -> Option<String> {
+        None
+    }
+    fn log_contents(&self) -> Option<String> {
+        None
+    }
+}
+
+impl EventFilter for TcpSyn {
+    fn data_type(&self) -> String {
+        "tcp syn".to_string()
+    }
+    fn orig_addr(&self) -> Option<IpAddr> {
+        Some(self.orig_addr)
+    }
+    fn resp_addr(&self) -> Option<IpAddr> {
+        Some(self.resp_addr)
+    }
+    fn orig_port(&self) -> Option<u16> {
+        Some(self.orig_port)
+    }
+    fn resp_port(&self) -> Option<u16> {
+        Some(self.resp_port)
+    }
+    fn log_level(&self) -> Option<String> {
+        None
+    }
+    fn log_contents(&self) -> Option<String> {
+        None
+    }
+}
+
+impl EventFilter for Dhcpv6 {
+    fn data_type(&self) -> String {
+        "dhcpv6".to_string()
     }
     fn orig_addr(&self) -> Option<IpAddr> {
         Some(self.orig_addr)

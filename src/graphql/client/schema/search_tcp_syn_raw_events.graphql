@@ -1,0 +1,3 @@
+query SearchTcpSynRawEvents($filter: SearchFilter!) {
+  searchTcpSynRawEvents(filter: $filter)
+}

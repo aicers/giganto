@@ -15,8 +15,8 @@ use giganto_client::ingest::host_state::HostState;
 use giganto_client::ingest::log::Log;
 use giganto_client::ingest::netflow::{Netflow5, Netflow9};
 use giganto_client::ingest::network::{
-    Arp, Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs,
-    Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+    Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns,
+    Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
 };
 use giganto_client::ingest::sysmon::{
     DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -944,6 +944,8 @@ where
         RequestStreamRecord::Bootp => handle_store!(bootp_store, "bootp"),
         RequestStreamRecord::Dhcp => handle_store!(dhcp_store, "dhcp"),
         RequestStreamRecord::Arp => handle_store!(arp_store, "arp"),
+        RequestStreamRecord::TcpSyn => handle_store!(tcp_syn_store, "tcp syn"),
+        RequestStreamRecord::Dhcpv6 => handle_store!(dhcpv6_store, "dhcpv6"),
         RequestStreamRecord::Radius => handle_store!(radius_store, "radius"),
         RequestStreamRecord::Icmp => handle_store!(icmp_store, "icmp"),
         RequestStreamRecord::FileCreate => handle_store!(file_create_store, "file_create"),
@@ -956,11 +958,9 @@ where
             handle_store!(endpoint_host_state_store, "endpoint host state");
         }
         RequestStreamRecord::Pcap
-        | RequestStreamRecord::TcpSyn
         | RequestStreamRecord::Mdns
         | RequestStreamRecord::Nbns
         | RequestStreamRecord::Ssdp
-        | RequestStreamRecord::Dhcpv6
         | RequestStreamRecord::Llmnr => {}
     }
     Ok(())
@@ -1652,6 +1652,36 @@ async fn handle_request(
                     )
                     .await?;
                 }
+                RawEventKind::TcpSyn => {
+                    process_range_data::<TcpSyn, u8>(
+                        &mut send,
+                        db.tcp_syn_store()
+                            .context("opening tcp_syn store for range reads")?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                        false,
+                    )
+                    .await?;
+                }
+                RawEventKind::Dhcpv6 => {
+                    process_range_data::<Dhcpv6, u8>(
+                        &mut send,
+                        db.dhcpv6_store()
+                            .context("opening dhcpv6 store for range reads")?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                        false,
+                    )
+                    .await?;
+                }
                 RawEventKind::HostState => {
                     process_range_data::<HostState, u8>(
                         &mut send,
@@ -2208,6 +2238,32 @@ async fn handle_request(
                     process_raw_events::<Arp, u8>(
                         &mut send,
                         db.arp_store()?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                    )
+                    .await?;
+                }
+                RawEventKind::TcpSyn => {
+                    process_raw_events::<TcpSyn, u8>(
+                        &mut send,
+                        db.tcp_syn_store()?,
+                        msg,
+                        ingest_sensors,
+                        peers,
+                        peer_idents,
+                        &tls_watch,
+                        &token,
+                    )
+                    .await?;
+                }
+                RawEventKind::Dhcpv6 => {
+                    process_raw_events::<Dhcpv6, u8>(
+                        &mut send,
+                        db.dhcpv6_store()?,
                         msg,
                         ingest_sensors,
                         peers,

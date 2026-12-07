@@ -9,18 +9,20 @@ use async_graphql::{
 };
 use base64::Engine;
 use giganto_client::ingest::network::{
-    Arp, Bootp, Conn, DceRpc, Dhcp, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs,
-    Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+    Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, MalformedDns,
+    Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, TcpSyn, Tls,
 };
 #[cfg(feature = "cluster")]
 use giganto_proc_macro::ConvertGraphQLEdgesNode;
 #[cfg(feature = "cluster")]
 use graphql_client::GraphQLQuery;
+use num_enum::{IntoPrimitive, TryFromPrimitive};
+use serde::de::DeserializeOwned;
 
 use super::{
     FromKeyValue, NetworkFilter, RawEventFilter, SearchFilter, StringNumberI64, StringNumberU32,
     StringNumberU64, StringNumberUsize, base64_engine, check_address, check_agent_id, check_port,
-    collect_exist_times, events_vec_in_cluster, get_peekable_iter, get_time_from_key,
+    collect_exist_times, events_vec_in_cluster, get_filtered_iter, get_time_from_key,
     handle_paged_events, min_max_time, paged_events_in_cluster,
 };
 use crate::datetime::DateTime;
@@ -32,31 +34,36 @@ use crate::graphql::client::{
         impl_from_giganto_search_filter_for_graphql_client,
     },
     derives::{
-        ArpRawEvents, BootpRawEvents, ConnRawEvents, DceRpcRawEvents, DhcpRawEvents, DnsRawEvents,
-        FtpRawEvents, HttpRawEvents, IcmpRawEvents, KerberosRawEvents, LdapRawEvents,
-        MalformedDnsRawEvents, MqttRawEvents, NetworkRawEvents as GraphQlNetworkRawEvents,
-        NfsRawEvents, NtlmRawEvents, RadiusRawEvents, RdpRawEvents, SearchArpRawEvents,
-        SearchBootpRawEvents, SearchConnRawEvents, SearchDceRpcRawEvents, SearchDhcpRawEvents,
-        SearchDnsRawEvents, SearchFtpRawEvents, SearchHttpRawEvents, SearchIcmpRawEvents,
-        SearchKerberosRawEvents, SearchLdapRawEvents, SearchMalformedDnsRawEvents,
-        SearchMqttRawEvents, SearchNfsRawEvents, SearchNtlmRawEvents, SearchRadiusRawEvents,
-        SearchRdpRawEvents, SearchSmbRawEvents, SearchSmtpRawEvents, SearchSshRawEvents,
-        SearchTlsRawEvents, SmbRawEvents, SmtpRawEvents, SshRawEvents, TlsRawEvents,
-        arp_raw_events, bootp_raw_events, conn_raw_events, dce_rpc_raw_events, dhcp_raw_events,
+        ArpRawEvents, BootpRawEvents, ConnRawEvents, DceRpcRawEvents, DhcpRawEvents,
+        Dhcpv6RawEvents, DnsRawEvents, FtpRawEvents, HttpRawEvents, IcmpRawEvents,
+        KerberosRawEvents, LdapRawEvents, MalformedDnsRawEvents, MqttRawEvents,
+        NetworkRawEvents as GraphQlNetworkRawEvents, NfsRawEvents, NtlmRawEvents, RadiusRawEvents,
+        RdpRawEvents, SearchArpRawEvents, SearchBootpRawEvents, SearchConnRawEvents,
+        SearchDceRpcRawEvents, SearchDhcpRawEvents, SearchDhcpv6RawEvents, SearchDnsRawEvents,
+        SearchFtpRawEvents, SearchHttpRawEvents, SearchIcmpRawEvents, SearchKerberosRawEvents,
+        SearchLdapRawEvents, SearchMalformedDnsRawEvents, SearchMqttRawEvents, SearchNfsRawEvents,
+        SearchNtlmRawEvents, SearchRadiusRawEvents, SearchRdpRawEvents, SearchSmbRawEvents,
+        SearchSmtpRawEvents, SearchSshRawEvents, SearchTcpSynRawEvents, SearchTlsRawEvents,
+        SmbRawEvents, SmtpRawEvents, SshRawEvents, TcpSynRawEvents, TlsRawEvents, arp_raw_events,
+        bootp_raw_events, conn_raw_events, dce_rpc_raw_events, dhcp_raw_events, dhcpv6_raw_events,
         dns_raw_events, ftp_raw_events, http_raw_events, icmp_raw_events, kerberos_raw_events,
         ldap_raw_events, malformed_dns_raw_events, mqtt_raw_events, network_raw_events,
         nfs_raw_events, ntlm_raw_events, radius_raw_events, rdp_raw_events, search_arp_raw_events,
         search_bootp_raw_events, search_conn_raw_events, search_dce_rpc_raw_events,
-        search_dhcp_raw_events, search_dns_raw_events, search_ftp_raw_events,
-        search_http_raw_events, search_icmp_raw_events, search_kerberos_raw_events,
-        search_ldap_raw_events, search_malformed_dns_raw_events, search_mqtt_raw_events,
-        search_nfs_raw_events, search_ntlm_raw_events, search_radius_raw_events,
-        search_rdp_raw_events, search_smb_raw_events, search_smtp_raw_events,
-        search_ssh_raw_events, search_tls_raw_events, smb_raw_events, smtp_raw_events,
-        ssh_raw_events, tls_raw_events,
+        search_dhcp_raw_events, search_dhcpv6_raw_events, search_dns_raw_events,
+        search_ftp_raw_events, search_http_raw_events, search_icmp_raw_events,
+        search_kerberos_raw_events, search_ldap_raw_events, search_malformed_dns_raw_events,
+        search_mqtt_raw_events, search_nfs_raw_events, search_ntlm_raw_events,
+        search_radius_raw_events, search_rdp_raw_events, search_smb_raw_events,
+        search_smtp_raw_events, search_ssh_raw_events, search_tcp_syn_raw_events,
+        search_tls_raw_events, smb_raw_events, smtp_raw_events, ssh_raw_events, tcp_syn_raw_events,
+        tls_raw_events,
     },
 };
-use crate::storage::{Database, FilteredIter, KeyExtractor};
+use crate::{
+    comm::ingest::implement::EventFilter,
+    storage::{Database, FilteredIter, KeyExtractor, RawEventStore},
+};
 
 #[derive(Default)]
 pub(super) struct NetworkQuery;
@@ -1566,6 +1573,283 @@ struct DhcpRawEvent {
     ip_ttl: Option<u8>,
 }
 
+/// A fingerprint of the first packet of a TCP flow when it is SYN without ACK.
+///
+/// SYN retransmissions and flows first seen mid-stream produce no record.
+/// The flow's connection record has the same `start_time`, allowing a join by
+/// sensor, 5-tuple and `startTime`.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    tcp_syn_raw_events::TcpSynRawEventsTcpSynRawEventsEdgesNode,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnTcpSynRawEvent
+]))]
+struct TcpSynRawEvent {
+    /// Storage-key timestamp used for ranges, cursors and merge ordering.
+    time: DateTime,
+    /// The packet sender address.
+    orig_addr: String,
+    /// The packet sender port.
+    orig_port: u16,
+    /// The packet receiver address, preserving multicast and broadcast destinations.
+    resp_addr: String,
+    /// The packet receiver port.
+    resp_port: u16,
+    /// The packet time supplied by the sensor, unchanged on storage-key collisions.
+    start_time: DateTime,
+    /// The lowercase colon-separated Ethernet source MAC, or null without an Ethernet header.
+    eth_src_mac: Option<String>,
+    /// The lowercase colon-separated Ethernet destination MAC, or null without an Ethernet header.
+    eth_dst_mac: Option<String>,
+    /// The `IPv4` TTL or `IPv6` hop limit.
+    ip_ttl: u8,
+    /// The `IPv4` Don't Fragment bit; false for `IPv6`.
+    df: bool,
+    /// The SYN flag byte as carried, including ECE and CWR.
+    tcp_flags: u8,
+    /// The advertised TCP window.
+    window: u16,
+    /// The window scale, or `None` when absent.
+    window_scale: Option<u8>,
+    /// The maximum segment size, or `None` when absent.
+    mss: Option<u16>,
+    /// TCP option kind numbers in order of appearance, including NOP and EOL.
+    options: Vec<u8>,
+}
+
+/// A single `DHCPv6` message, including all relay layers.
+///
+/// Relay-Forward and Relay-Reply form one record with the relay layers in
+/// `relays` and the innermost message in the remaining fields.
+/// Each scope (message, `IA_NA`, IAADDR, `IA_PD`, IAPREFIX) holds its own Status
+/// Code in `status` and other options in `options`; nothing moves up a scope.
+/// When a scope has multiple Status Codes, the first is in `status` and the
+/// rest remain raw in that scope's `options`.
+/// An `IA_NA`, `IA_PD`, IAADDR or IAPREFIX shorter than its fixed part stays
+/// whole and raw in the enclosing scope's `options`.
+/// Produced only by sensors with `IPv6` enabled.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNode,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEvent
+]))]
+struct Dhcpv6RawEvent {
+    /// Storage-key timestamp used for ranges, cursors and merge ordering.
+    time: DateTime,
+    /// The packet sender address.
+    orig_addr: String,
+    /// The packet sender port.
+    orig_port: u16,
+    /// The packet receiver address, preserving multicast and broadcast destinations.
+    resp_addr: String,
+    /// The packet receiver port.
+    resp_port: u16,
+    /// The packet time supplied by the sensor, unchanged on storage-key collisions.
+    start_time: DateTime,
+    /// The lowercase colon-separated Ethernet source MAC, or null without an Ethernet header.
+    eth_src_mac: Option<String>,
+    /// The relay layers, outermost first; the remaining fields describe the innermost message.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    relays: Vec<Dhcpv6Relay>,
+    /// The innermost message type.
+    msg_type: u8,
+    /// The innermost message transaction identifier (24 bits).
+    transaction_id: StringNumberU32,
+    /// The option 1 value as carried, empty when absent.
+    client_duid: Vec<u8>,
+    /// The option 2 value as carried, empty when absent.
+    server_duid: Vec<u8>,
+    /// The message-level `IA_NA` options (3); options shorter than the fixed part stay raw in
+    /// `options`.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    ia_na: Vec<Dhcpv6Ia>,
+    /// The message-level `IA_PD` options (25); options shorter than the fixed part stay raw in
+    /// `options`.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    ia_pd: Vec<Dhcpv6IaPd>,
+    /// The first message-level Status Code (13), never one from a nested scope.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    status: Option<Dhcpv6Status>,
+    /// Other message-level options in order, including extra Status Codes and whole truncated
+    /// IAs; nested options stay in their own scope.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` relay layer.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeRelays,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventRelays
+]))]
+struct Dhcpv6Relay {
+    /// The relay message type.
+    msg_type: u8,
+    /// The relay hop count.
+    hop_count: u8,
+    /// The relay link address.
+    link_addr: String,
+    /// The relay peer address.
+    peer_addr: String,
+    /// This relay message's options in order, excluding the relayed message.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` `IA_NA` option (3) with its own status and options.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaNa,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNa
+]))]
+struct Dhcpv6Ia {
+    /// The identity association identifier.
+    iaid: StringNumberU32,
+    /// The renewal time in seconds.
+    t1: StringNumberU32,
+    /// The rebinding time in seconds.
+    t2: StringNumberU32,
+    /// IAADDR options (5); any shorter than their fixed part stay whole and raw in this scope's
+    /// `options`.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    addresses: Vec<Dhcpv6Address>,
+    /// The first Status Code in this scope; extra Status Codes stay raw in this scope's
+    /// `options`, and nothing moves up a scope.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    status: Option<Dhcpv6Status>,
+    /// Other options in this scope in order, including extra Status Codes; nothing moves up to
+    /// an enclosing scope.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` IAADDR option (5) with its own status and options.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaNaAddresses,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNaAddresses
+]))]
+struct Dhcpv6Address {
+    /// The assigned `IPv6` address.
+    addr: String,
+    /// The preferred lifetime in seconds.
+    preferred_lifetime: StringNumberU32,
+    /// The valid lifetime in seconds.
+    valid_lifetime: StringNumberU32,
+    /// The first Status Code in this scope; extra Status Codes stay raw in this scope's
+    /// `options`, and nothing moves up a scope.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    status: Option<Dhcpv6Status>,
+    /// Other options in this scope in order, including extra Status Codes; nothing moves up to
+    /// an enclosing scope.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` `IA_PD` option (25) with its own status and options.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPd,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPd
+]))]
+struct Dhcpv6IaPd {
+    /// The identity association identifier.
+    iaid: StringNumberU32,
+    /// The renewal time in seconds.
+    t1: StringNumberU32,
+    /// The rebinding time in seconds.
+    t2: StringNumberU32,
+    /// IAPREFIX options (26); any shorter than their fixed part stay whole and raw in this
+    /// scope's `options`.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    prefixes: Vec<Dhcpv6Prefix>,
+    /// The first Status Code in this scope; extra Status Codes stay raw in this scope's
+    /// `options`, and nothing moves up a scope.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    status: Option<Dhcpv6Status>,
+    /// Other options in this scope in order, including extra Status Codes; nothing moves up to
+    /// an enclosing scope.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` IAPREFIX option (26) with its own status and options.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPdPrefixes,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPdPrefixes
+]))]
+struct Dhcpv6Prefix {
+    /// The delegated `IPv6` prefix.
+    prefix: String,
+    /// The prefix length in bits.
+    prefix_len: u8,
+    /// The preferred lifetime in seconds.
+    preferred_lifetime: StringNumberU32,
+    /// The valid lifetime in seconds.
+    valid_lifetime: StringNumberU32,
+    /// The first Status Code in this scope; extra Status Codes stay raw in this scope's
+    /// `options`, and nothing moves up a scope.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    status: Option<Dhcpv6Status>,
+    /// Other options in this scope in order, including extra Status Codes; nothing moves up to
+    /// an enclosing scope.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` Status Code option (13).
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaNaAddressesStatus,
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaNaStatus,
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPdPrefixesStatus,
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPdStatus,
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeStatus,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNaAddressesStatus,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNaStatus,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPdPrefixesStatus,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPdStatus,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventStatus
+]))]
+struct Dhcpv6Status {
+    /// The status code.
+    code: u16,
+    /// The status message decoded as lossy UTF-8.
+    message: String,
+}
+
+/// A `DHCPv6` option retained as carried.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeRelaysOptions,
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaNaAddressesOptions,
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaNaOptions,
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPdPrefixesOptions,
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPdOptions,
+    dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeOptions,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventRelaysOptions,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNaAddressesOptions,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNaOptions,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPdPrefixesOptions,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPdOptions,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventOptions
+]))]
+struct Dhcpv6Option {
+    /// The option code.
+    code: u16,
+    /// The raw option value.
+    data: Vec<u8>,
+}
+
 /// An ARP frame.
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
@@ -1747,6 +2031,8 @@ enum NetworkRawEvents {
     RadiusRawEvent(RadiusRawEvent),
     IcmpRawEvent(IcmpRawEvent),
     ArpRawEvent(ArpRawEvent),
+    TcpSynRawEvent(TcpSynRawEvent),
+    Dhcpv6RawEvent(Dhcpv6RawEvent),
 }
 
 #[cfg(feature = "cluster")]
@@ -1810,6 +2096,12 @@ impl From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode> for Net
             network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::ArpRawEvent(event) => {
                 NetworkRawEvents::ArpRawEvent(event.into())
             }
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::TcpSynRawEvent(
+                event,
+            ) => NetworkRawEvents::TcpSynRawEvent(event.into()),
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::Dhcpv6RawEvent(
+                event,
+            ) => NetworkRawEvents::Dhcpv6RawEvent(event.into()),
             network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::RadiusRawEvent(
                 event,
             ) => NetworkRawEvents::RadiusRawEvent(event.into()),
@@ -2079,6 +2371,132 @@ impl FromKeyValue<Dhcp> for DhcpRawEvent {
 pub(super) fn format_mac(mac: [u8; 6]) -> String {
     let [first, second, third, fourth, fifth, sixth] = mac;
     format!("{first:02x}:{second:02x}:{third:02x}:{fourth:02x}:{fifth:02x}:{sixth:02x}")
+}
+
+impl FromKeyValue<TcpSyn> for TcpSynRawEvent {
+    fn from_key_value(key: &[u8], val: TcpSyn) -> Result<Self> {
+        Ok(Self {
+            time: get_time_from_key(key)?,
+            orig_addr: val.orig_addr.to_string(),
+            orig_port: val.orig_port,
+            resp_addr: val.resp_addr.to_string(),
+            resp_port: val.resp_port,
+            start_time: DateTime::from_timestamp_nanos(val.start_time),
+            eth_src_mac: val.eth_src_mac.map(format_mac),
+            eth_dst_mac: val.eth_dst_mac.map(format_mac),
+            ip_ttl: val.ip_ttl,
+            df: val.df,
+            tcp_flags: val.tcp_flags,
+            window: val.window,
+            window_scale: val.window_scale,
+            mss: val.mss,
+            options: val.options,
+        })
+    }
+}
+
+impl FromKeyValue<Dhcpv6> for Dhcpv6RawEvent {
+    fn from_key_value(key: &[u8], val: Dhcpv6) -> Result<Self> {
+        Ok(Self {
+            time: get_time_from_key(key)?,
+            orig_addr: val.orig_addr.to_string(),
+            orig_port: val.orig_port,
+            resp_addr: val.resp_addr.to_string(),
+            resp_port: val.resp_port,
+            start_time: DateTime::from_timestamp_nanos(val.start_time),
+            eth_src_mac: val.eth_src_mac.map(format_mac),
+            relays: val.relays.into_iter().map(Into::into).collect(),
+            msg_type: val.msg_type,
+            transaction_id: val.transaction_id.into(),
+            client_duid: val.client_duid,
+            server_duid: val.server_duid,
+            ia_na: val.ia_na.into_iter().map(Into::into).collect(),
+            ia_pd: val.ia_pd.into_iter().map(Into::into).collect(),
+            status: val.status.map(Into::into),
+            options: val.options.into_iter().map(Into::into).collect(),
+        })
+    }
+}
+
+impl From<giganto_client::ingest::network::Dhcpv6Relay> for Dhcpv6Relay {
+    fn from(val: giganto_client::ingest::network::Dhcpv6Relay) -> Self {
+        Self {
+            msg_type: val.msg_type,
+            hop_count: val.hop_count,
+            link_addr: val.link_addr.to_string(),
+            peer_addr: val.peer_addr.to_string(),
+            options: val.options.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::Dhcpv6Ia> for Dhcpv6Ia {
+    fn from(val: giganto_client::ingest::network::Dhcpv6Ia) -> Self {
+        Self {
+            iaid: val.iaid.into(),
+            t1: val.t1.into(),
+            t2: val.t2.into(),
+            addresses: val.addresses.into_iter().map(Into::into).collect(),
+            status: val.status.map(Into::into),
+            options: val.options.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::Dhcpv6Address> for Dhcpv6Address {
+    fn from(val: giganto_client::ingest::network::Dhcpv6Address) -> Self {
+        Self {
+            addr: val.addr.to_string(),
+            preferred_lifetime: val.preferred_lifetime.into(),
+            valid_lifetime: val.valid_lifetime.into(),
+            status: val.status.map(Into::into),
+            options: val.options.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::Dhcpv6IaPd> for Dhcpv6IaPd {
+    fn from(val: giganto_client::ingest::network::Dhcpv6IaPd) -> Self {
+        Self {
+            iaid: val.iaid.into(),
+            t1: val.t1.into(),
+            t2: val.t2.into(),
+            prefixes: val.prefixes.into_iter().map(Into::into).collect(),
+            status: val.status.map(Into::into),
+            options: val.options.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::Dhcpv6Prefix> for Dhcpv6Prefix {
+    fn from(val: giganto_client::ingest::network::Dhcpv6Prefix) -> Self {
+        Self {
+            prefix: val.prefix.to_string(),
+            prefix_len: val.prefix_len,
+            preferred_lifetime: val.preferred_lifetime.into(),
+            valid_lifetime: val.valid_lifetime.into(),
+            status: val.status.map(Into::into),
+            options: val.options.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::Dhcpv6Status> for Dhcpv6Status {
+    fn from(val: giganto_client::ingest::network::Dhcpv6Status) -> Self {
+        Self {
+            code: val.code,
+            message: val.message,
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::Dhcpv6Option> for Dhcpv6Option {
+    fn from(val: giganto_client::ingest::network::Dhcpv6Option) -> Self {
+        Self {
+            code: val.code,
+            data: val.data,
+        }
+    }
 }
 
 impl FromKeyValue<Arp> for ArpRawEvent {
@@ -2623,6 +3041,32 @@ async fn handle_paged_arp_raw_events(
 
     handle_paged_events(store, filter, after, before, first, last).await
 }
+async fn handle_paged_tcp_syn_raw_events(
+    ctx: &Context<'_>,
+    filter: NetworkFilter,
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+) -> Result<Connection<String, TcpSynRawEvent>> {
+    let db = ctx.data::<Database>()?;
+    let store = db.tcp_syn_store()?;
+
+    handle_paged_events(store, filter, after, before, first, last).await
+}
+async fn handle_paged_dhcpv6_raw_events(
+    ctx: &Context<'_>,
+    filter: NetworkFilter,
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+) -> Result<Connection<String, Dhcpv6RawEvent>> {
+    let db = ctx.data::<Database>()?;
+    let store = db.dhcpv6_store()?;
+
+    handle_paged_events(store, filter, after, before, first, last).await
+}
 
 async fn handle_paged_radius_raw_events(
     ctx: &Context<'_>,
@@ -2652,6 +3096,83 @@ async fn handle_paged_icmp_raw_events(
     handle_paged_events(store, filter, after, before, first, last).await
 }
 
+// Discriminants are part of opaque union cursors; append new kinds rather than
+// renumbering them. A storage key alone cannot distinguish a SYN from its flow.
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, IntoPrimitive, TryFromPrimitive)]
+#[repr(u8)]
+enum NetworkEventKind {
+    Conn = 0,
+    Dns = 1,
+    MalformedDns = 2,
+    Http = 3,
+    Rdp = 4,
+    Ntlm = 5,
+    Kerberos = 6,
+    Ssh = 7,
+    DceRpc = 8,
+    Ftp = 9,
+    Mqtt = 10,
+    Ldap = 11,
+    Tls = 12,
+    Smb = 13,
+    Nfs = 14,
+    Smtp = 15,
+    Bootp = 16,
+    Dhcp = 17,
+    Arp = 18,
+    TcpSyn = 19,
+    Dhcpv6 = 20,
+    Radius = 21,
+    Icmp = 22,
+}
+
+fn network_cursor(key: &[u8], kind: NetworkEventKind) -> String {
+    format!("{}:{}", base64_engine.encode(key), u8::from(kind))
+}
+
+fn get_network_iter<'db, T>(
+    store: &RawEventStore<'db, T>,
+    filter: &'db NetworkFilter,
+    after: Option<&str>,
+    before: Option<&str>,
+    first: Option<usize>,
+    last: Option<usize>,
+    kind: NetworkEventKind,
+) -> Result<(Peekable<FilteredIter<'db, T>>, usize)>
+where
+    T: DeserializeOwned + EventFilter + 'db,
+{
+    let reverse = before.is_some() || last.is_some();
+    let (key_cursor, cursor_kind) = match after.or(before) {
+        Some(cursor) => match cursor.rsplit_once(':') {
+            Some((key, kind)) => (
+                Some(key),
+                Some(NetworkEventKind::try_from(kind.parse::<u8>()?)?),
+            ),
+            // Accept the storage-key cursors returned before kinds were tagged.
+            None => (Some(cursor), None),
+        },
+        None => (None, None),
+    };
+    let include_cursor = cursor_kind.is_some_and(|cursor_kind| {
+        if reverse {
+            kind < cursor_kind
+        } else {
+            kind > cursor_kind
+        }
+    });
+    let (iter, _, size) = get_filtered_iter(
+        store,
+        filter,
+        after.and(key_cursor),
+        before.and(key_cursor),
+        first,
+        last,
+        include_cursor,
+    )?;
+    Ok((iter.peekable(), size))
+}
+
 #[allow(clippy::too_many_lines)]
 async fn handle_network_raw_events(
     ctx: &Context<'_>,
@@ -2668,193 +3189,232 @@ async fn handle_network_raw_events(
         first,
         last,
         |after, before, first, last| async move {
-            let (conn_iter, size) = get_peekable_iter(
+            let (conn_iter, size) = get_network_iter(
                 &db.conn_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Conn,
             )?;
 
-            let (dns_iter, _) = get_peekable_iter(
+            let (dns_iter, _) = get_network_iter(
                 &db.dns_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Dns,
             )?;
 
-            let (malformed_dns_iter, _) = get_peekable_iter(
+            let (malformed_dns_iter, _) = get_network_iter(
                 &db.malformed_dns_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::MalformedDns,
             )?;
 
-            let (http_iter, _) = get_peekable_iter(
+            let (http_iter, _) = get_network_iter(
                 &db.http_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Http,
             )?;
 
-            let (rdp_iter, _) = get_peekable_iter(
+            let (rdp_iter, _) = get_network_iter(
                 &db.rdp_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Rdp,
             )?;
 
-            let (ntlm_iter, _) = get_peekable_iter(
+            let (ntlm_iter, _) = get_network_iter(
                 &db.ntlm_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Ntlm,
             )?;
 
-            let (kerberos_iter, _) = get_peekable_iter(
+            let (kerberos_iter, _) = get_network_iter(
                 &db.kerberos_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Kerberos,
             )?;
 
-            let (ssh_iter, _) = get_peekable_iter(
+            let (ssh_iter, _) = get_network_iter(
                 &db.ssh_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Ssh,
             )?;
 
-            let (dce_rpc_iter, _) = get_peekable_iter(
+            let (dce_rpc_iter, _) = get_network_iter(
                 &db.dce_rpc_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::DceRpc,
             )?;
 
-            let (ftp_iter, _) = get_peekable_iter(
+            let (ftp_iter, _) = get_network_iter(
                 &db.ftp_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Ftp,
             )?;
 
-            let (mqtt_iter, _) = get_peekable_iter(
+            let (mqtt_iter, _) = get_network_iter(
                 &db.mqtt_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Mqtt,
             )?;
 
-            let (ldap_iter, _) = get_peekable_iter(
+            let (ldap_iter, _) = get_network_iter(
                 &db.ldap_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Ldap,
             )?;
 
-            let (tls_iter, _) = get_peekable_iter(
+            let (tls_iter, _) = get_network_iter(
                 &db.tls_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Tls,
             )?;
 
-            let (smb_iter, _) = get_peekable_iter(
+            let (smb_iter, _) = get_network_iter(
                 &db.smb_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Smb,
             )?;
 
-            let (nfs_iter, _) = get_peekable_iter(
+            let (nfs_iter, _) = get_network_iter(
                 &db.nfs_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Nfs,
             )?;
 
-            let (smtp_iter, _) = get_peekable_iter(
+            let (smtp_iter, _) = get_network_iter(
                 &db.smtp_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Smtp,
             )?;
 
-            let (bootp_iter, _) = get_peekable_iter(
+            let (bootp_iter, _) = get_network_iter(
                 &db.bootp_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Bootp,
             )?;
 
-            let (dhcp_iter, _) = get_peekable_iter(
+            let (dhcp_iter, _) = get_network_iter(
                 &db.dhcp_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Dhcp,
             )?;
 
-            let (arp_iter, _) = get_peekable_iter(
+            let (arp_iter, _) = get_network_iter(
                 &db.arp_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Arp,
+            )?;
+            let (tcp_syn_iter, _) = get_network_iter(
+                &db.tcp_syn_store()?,
+                &filter,
+                after.as_deref(),
+                before.as_deref(),
+                first,
+                last,
+                NetworkEventKind::TcpSyn,
+            )?;
+            let (dhcpv6_iter, _) = get_network_iter(
+                &db.dhcpv6_store()?,
+                &filter,
+                after.as_deref(),
+                before.as_deref(),
+                first,
+                last,
+                NetworkEventKind::Dhcpv6,
             )?;
 
-            let (radius_iter, _) = get_peekable_iter(
+            let (radius_iter, _) = get_network_iter(
                 &db.radius_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Radius,
             )?;
 
-            let (icmp_iter, _) = get_peekable_iter(
+            let (icmp_iter, _) = get_network_iter(
                 &db.icmp_store()?,
                 &filter,
                 after.as_deref(),
                 before.as_deref(),
                 first,
                 last,
+                NetworkEventKind::Icmp,
             )?;
 
             let mut is_forward: bool = true;
@@ -2882,6 +3442,8 @@ async fn handle_network_raw_events(
                 bootp_iter,
                 dhcp_iter,
                 arp_iter,
+                tcp_syn_iter,
+                dhcpv6_iter,
                 radius_iter,
                 icmp_iter,
                 size,
@@ -3400,6 +3962,58 @@ impl NetworkQuery {
             arp_raw_events::Variables,
             arp_raw_events::ResponseData,
             arp_raw_events
+        )
+    }
+    /// Returns paginated fingerprints of the first SYN without ACK in each TCP flow.
+    async fn tcp_syn_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: NetworkFilter,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<String, TcpSynRawEvent>> {
+        let handler = handle_paged_tcp_syn_raw_events;
+        paged_events_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            after,
+            before,
+            first,
+            last,
+            handler,
+            TcpSynRawEvents,
+            tcp_syn_raw_events::Variables,
+            tcp_syn_raw_events::ResponseData,
+            tcp_syn_raw_events
+        )
+    }
+    /// Returns paginated `DHCPv6` messages, including their relay layers and scoped options.
+    async fn dhcpv6_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: NetworkFilter,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<String, Dhcpv6RawEvent>> {
+        let handler = handle_paged_dhcpv6_raw_events;
+        paged_events_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            after,
+            before,
+            first,
+            last,
+            handler,
+            Dhcpv6RawEvents,
+            dhcpv6_raw_events::Variables,
+            dhcpv6_raw_events::ResponseData,
+            dhcpv6_raw_events
         )
     }
 
@@ -4005,6 +4619,62 @@ impl NetworkQuery {
             search_arp_raw_events
         )
     }
+    /// Returns storage times of TCP SYN fingerprints matching the search filter.
+    async fn search_tcp_syn_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SearchFilter,
+    ) -> Result<Vec<DateTime>> {
+        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+            let db = ctx.data::<Database>()?;
+            let store = db.tcp_syn_store()?;
+            let exist_data = store
+                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
+                .into_iter()
+                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
+
+            Ok(collect_exist_times::<TcpSyn>(&exist_data, filter))
+        };
+
+        events_vec_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            handler,
+            SearchTcpSynRawEvents,
+            search_tcp_syn_raw_events::Variables,
+            search_tcp_syn_raw_events::ResponseData,
+            search_tcp_syn_raw_events
+        )
+    }
+    /// Returns storage times of `DHCPv6` messages matching the search filter.
+    async fn search_dhcpv6_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SearchFilter,
+    ) -> Result<Vec<DateTime>> {
+        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+            let db = ctx.data::<Database>()?;
+            let store = db.dhcpv6_store()?;
+            let exist_data = store
+                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
+                .into_iter()
+                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
+
+            Ok(collect_exist_times::<Dhcpv6>(&exist_data, filter))
+        };
+
+        events_vec_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            handler,
+            SearchDhcpv6RawEvents,
+            search_dhcpv6_raw_events::Variables,
+            search_dhcpv6_raw_events::ResponseData,
+            search_dhcpv6_raw_events
+        )
+    }
 
     async fn search_radius_raw_events(
         &self,
@@ -4089,12 +4759,13 @@ fn network_connection(
     mut bootp_iter: Peekable<FilteredIter<Bootp>>,
     mut dhcp_iter: Peekable<FilteredIter<Dhcp>>,
     mut arp_iter: Peekable<FilteredIter<Arp>>,
+    mut tcp_syn_iter: Peekable<FilteredIter<TcpSyn>>,
+    mut dhcpv6_iter: Peekable<FilteredIter<Dhcpv6>>,
     mut radius_iter: Peekable<FilteredIter<Radius>>,
     mut icmp_iter: Peekable<FilteredIter<Icmp>>,
     size: usize,
     is_forward: bool,
 ) -> Result<Connection<String, NetworkRawEvents>> {
-    let time = min_max_time(is_forward);
     let mut result_vec: Vec<Edge<String, NetworkRawEvents, _>> = Vec::new();
     let mut has_previous_page: bool = false;
     let mut has_next_page: bool = false;
@@ -4176,6 +4847,14 @@ fn network_connection(
         .next()
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
+    let mut tcp_syn_data = tcp_syn_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
+    let mut dhcpv6_data = dhcpv6_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
     let mut radius_data = radius_iter
         .next()
         .transpose()
@@ -4206,6 +4885,8 @@ fn network_connection(
                 && bootp_data.is_none()
                 && dhcp_data.is_none()
                 && arp_data.is_none()
+                && tcp_syn_data.is_none()
+                && dhcpv6_data.is_none()
                 && radius_data.is_none()
                 && icmp_data.is_none())
         {
@@ -4228,6 +4909,8 @@ fn network_connection(
                 || bootp_data.is_some()
                 || dhcp_data.is_some()
                 || arp_data.is_some()
+                || tcp_syn_data.is_some()
+                || dhcpv6_data.is_some()
                 || radius_data.is_some()
                 || icmp_data.is_some()
             {
@@ -4355,6 +5038,16 @@ fn network_connection(
         } else {
             min_max_time(is_forward)
         };
+        let tcp_syn_ts = if let Some((ref key, _)) = tcp_syn_data {
+            get_time_from_key(key)?
+        } else {
+            min_max_time(is_forward)
+        };
+        let dhcpv6_ts = if let Some((ref key, _)) = dhcpv6_data {
+            get_time_from_key(key)?
+        } else {
+            min_max_time(is_forward)
+        };
 
         let radius_ts = if let Some((ref key, _)) = radius_data {
             get_time_from_key(key)?
@@ -4368,57 +5061,56 @@ fn network_connection(
             min_max_time(is_forward)
         };
 
-        let selected = if is_forward {
-            time.min(dns_ts)
-                .min(malformed_dns_ts)
-                .min(conn_ts)
-                .min(http_ts)
-                .min(rdp_ts)
-                .min(ntlm_ts)
-                .min(kerberos_ts)
-                .min(ssh_ts)
-                .min(dce_rpc_ts)
-                .min(ftp_ts)
-                .min(mqtt_ts)
-                .min(ldap_ts)
-                .min(tls_ts)
-                .min(smb_ts)
-                .min(nfs_ts)
-                .min(smtp_ts)
-                .min(bootp_ts)
-                .min(dhcp_ts)
-                .min(arp_ts)
-                .min(radius_ts)
-                .min(icmp_ts)
+        // Reverse the tie order as well as the timestamps, so `last` and
+        // `before` traverse the same total order as `first` and `after`.
+        let candidates = [
+            (conn_ts, NetworkEventKind::Conn, conn_data.is_some()),
+            (dns_ts, NetworkEventKind::Dns, dns_data.is_some()),
+            (
+                malformed_dns_ts,
+                NetworkEventKind::MalformedDns,
+                malformed_dns_data.is_some(),
+            ),
+            (http_ts, NetworkEventKind::Http, http_data.is_some()),
+            (rdp_ts, NetworkEventKind::Rdp, rdp_data.is_some()),
+            (ntlm_ts, NetworkEventKind::Ntlm, ntlm_data.is_some()),
+            (
+                kerberos_ts,
+                NetworkEventKind::Kerberos,
+                kerberos_data.is_some(),
+            ),
+            (ssh_ts, NetworkEventKind::Ssh, ssh_data.is_some()),
+            (dce_rpc_ts, NetworkEventKind::DceRpc, dce_rpc_data.is_some()),
+            (ftp_ts, NetworkEventKind::Ftp, ftp_data.is_some()),
+            (mqtt_ts, NetworkEventKind::Mqtt, mqtt_data.is_some()),
+            (ldap_ts, NetworkEventKind::Ldap, ldap_data.is_some()),
+            (tls_ts, NetworkEventKind::Tls, tls_data.is_some()),
+            (smb_ts, NetworkEventKind::Smb, smb_data.is_some()),
+            (nfs_ts, NetworkEventKind::Nfs, nfs_data.is_some()),
+            (smtp_ts, NetworkEventKind::Smtp, smtp_data.is_some()),
+            (bootp_ts, NetworkEventKind::Bootp, bootp_data.is_some()),
+            (dhcp_ts, NetworkEventKind::Dhcp, dhcp_data.is_some()),
+            (arp_ts, NetworkEventKind::Arp, arp_data.is_some()),
+            (tcp_syn_ts, NetworkEventKind::TcpSyn, tcp_syn_data.is_some()),
+            (dhcpv6_ts, NetworkEventKind::Dhcpv6, dhcpv6_data.is_some()),
+            (radius_ts, NetworkEventKind::Radius, radius_data.is_some()),
+            (icmp_ts, NetworkEventKind::Icmp, icmp_data.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(time, kind, present)| present.then_some((time, kind)));
+        let Some((_, selected)) = (if is_forward {
+            candidates.min()
         } else {
-            time.max(dns_ts)
-                .max(malformed_dns_ts)
-                .max(conn_ts)
-                .max(http_ts)
-                .max(rdp_ts)
-                .max(ntlm_ts)
-                .max(kerberos_ts)
-                .max(ssh_ts)
-                .max(dce_rpc_ts)
-                .max(ftp_ts)
-                .max(mqtt_ts)
-                .max(ldap_ts)
-                .max(tls_ts)
-                .max(smb_ts)
-                .max(nfs_ts)
-                .max(smtp_ts)
-                .max(bootp_ts)
-                .max(dhcp_ts)
-                .max(arp_ts)
-                .max(radius_ts)
-                .max(icmp_ts)
+            candidates.max()
+        }) else {
+            break;
         };
 
         match selected {
-            _ if selected == conn_ts && conn_data.is_some() => {
+            NetworkEventKind::Conn => {
                 if let Some((key, value)) = conn_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::ConnRawEvent(ConnRawEvent::from_key_value(&key, value)?),
                     ));
                     conn_data = conn_iter
@@ -4427,10 +5119,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == dns_ts && dns_data.is_some() => {
+            NetworkEventKind::Dns => {
                 if let Some((key, value)) = dns_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::DnsRawEvent(DnsRawEvent::from_key_value(&key, value)?),
                     ));
                     dns_data = dns_iter
@@ -4439,10 +5131,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == malformed_dns_ts && malformed_dns_data.is_some() => {
+            NetworkEventKind::MalformedDns => {
                 if let Some((key, value)) = malformed_dns_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::MalformedDnsRawEvent(
                             MalformedDnsRawEvent::from_key_value(&key, value)?,
                         ),
@@ -4453,10 +5145,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == http_ts && http_data.is_some() => {
+            NetworkEventKind::Http => {
                 if let Some((key, value)) = http_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::HttpRawEvent(HttpRawEvent::from_key_value(&key, value)?),
                     ));
                     http_data = http_iter
@@ -4465,10 +5157,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == rdp_ts && rdp_data.is_some() => {
+            NetworkEventKind::Rdp => {
                 if let Some((key, value)) = rdp_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::RdpRawEvent(RdpRawEvent::from_key_value(&key, value)?),
                     ));
                     rdp_data = rdp_iter
@@ -4477,10 +5169,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == ntlm_ts && ntlm_data.is_some() => {
+            NetworkEventKind::Ntlm => {
                 if let Some((key, value)) = ntlm_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::NtlmRawEvent(NtlmRawEvent::from_key_value(&key, value)?),
                     ));
                     ntlm_data = ntlm_iter
@@ -4489,10 +5181,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == kerberos_ts && kerberos_data.is_some() => {
+            NetworkEventKind::Kerberos => {
                 if let Some((key, value)) = kerberos_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::KerberosRawEvent(KerberosRawEvent::from_key_value(
                             &key, value,
                         )?),
@@ -4503,10 +5195,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == ssh_ts && ssh_data.is_some() => {
+            NetworkEventKind::Ssh => {
                 if let Some((key, value)) = ssh_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::SshRawEvent(SshRawEvent::from_key_value(&key, value)?),
                     ));
                     ssh_data = ssh_iter
@@ -4515,10 +5207,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == dce_rpc_ts && dce_rpc_data.is_some() => {
+            NetworkEventKind::DceRpc => {
                 if let Some((key, value)) = dce_rpc_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::DceRpcRawEvent(DceRpcRawEvent::from_key_value(
                             &key, value,
                         )?),
@@ -4529,10 +5221,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == ftp_ts && ftp_data.is_some() => {
+            NetworkEventKind::Ftp => {
                 if let Some((key, value)) = ftp_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::FtpRawEvent(FtpRawEvent::from_key_value(&key, value)?),
                     ));
                     ftp_data = ftp_iter
@@ -4541,10 +5233,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == mqtt_ts && mqtt_data.is_some() => {
+            NetworkEventKind::Mqtt => {
                 if let Some((key, value)) = mqtt_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::MqttRawEvent(MqttRawEvent::from_key_value(&key, value)?),
                     ));
                     mqtt_data = mqtt_iter
@@ -4553,10 +5245,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == ldap_ts && ldap_data.is_some() => {
+            NetworkEventKind::Ldap => {
                 if let Some((key, value)) = ldap_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::LdapRawEvent(LdapRawEvent::from_key_value(&key, value)?),
                     ));
                     ldap_data = ldap_iter
@@ -4565,10 +5257,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == tls_ts && tls_data.is_some() => {
+            NetworkEventKind::Tls => {
                 if let Some((key, value)) = tls_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::TlsRawEvent(TlsRawEvent::from_key_value(&key, value)?),
                     ));
                     tls_data = tls_iter
@@ -4577,10 +5269,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == smb_ts && smb_data.is_some() => {
+            NetworkEventKind::Smb => {
                 if let Some((key, value)) = smb_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::SmbRawEvent(SmbRawEvent::from_key_value(&key, value)?),
                     ));
                     smb_data = smb_iter
@@ -4589,10 +5281,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == nfs_ts && nfs_data.is_some() => {
+            NetworkEventKind::Nfs => {
                 if let Some((key, value)) = nfs_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::NfsRawEvent(NfsRawEvent::from_key_value(&key, value)?),
                     ));
                     nfs_data = nfs_iter
@@ -4601,10 +5293,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == smtp_ts && smtp_data.is_some() => {
+            NetworkEventKind::Smtp => {
                 if let Some((key, value)) = smtp_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::SmtpRawEvent(SmtpRawEvent::from_key_value(&key, value)?),
                     ));
                     smtp_data = smtp_iter
@@ -4613,10 +5305,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == bootp_ts && bootp_data.is_some() => {
+            NetworkEventKind::Bootp => {
                 if let Some((key, value)) = bootp_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::BootpRawEvent(BootpRawEvent::from_key_value(
                             &key, value,
                         )?),
@@ -4627,10 +5319,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == dhcp_ts && dhcp_data.is_some() => {
+            NetworkEventKind::Dhcp => {
                 if let Some((key, value)) = dhcp_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::DhcpRawEvent(DhcpRawEvent::from_key_value(&key, value)?),
                     ));
                     dhcp_data = dhcp_iter
@@ -4639,10 +5331,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == arp_ts && arp_data.is_some() => {
+            NetworkEventKind::Arp => {
                 if let Some((key, value)) = arp_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::ArpRawEvent(ArpRawEvent::from_key_value(&key, value)?),
                     ));
                     arp_data = arp_iter
@@ -4651,10 +5343,38 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == radius_ts && radius_data.is_some() => {
+            NetworkEventKind::TcpSyn => {
+                if let Some((key, value)) = tcp_syn_data {
+                    result_vec.push(Edge::new(
+                        network_cursor(&key, selected),
+                        NetworkRawEvents::TcpSynRawEvent(TcpSynRawEvent::from_key_value(
+                            &key, value,
+                        )?),
+                    ));
+                    tcp_syn_data = tcp_syn_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
+                }
+            }
+            NetworkEventKind::Dhcpv6 => {
+                if let Some((key, value)) = dhcpv6_data {
+                    result_vec.push(Edge::new(
+                        network_cursor(&key, selected),
+                        NetworkRawEvents::Dhcpv6RawEvent(Dhcpv6RawEvent::from_key_value(
+                            &key, value,
+                        )?),
+                    ));
+                    dhcpv6_data = dhcpv6_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
+                }
+            }
+            NetworkEventKind::Radius => {
                 if let Some((key, value)) = radius_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::RadiusRawEvent(RadiusRawEvent::from_key_value(
                             &key, value,
                         )?),
@@ -4665,10 +5385,10 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ if selected == icmp_ts && icmp_data.is_some() => {
+            NetworkEventKind::Icmp => {
                 if let Some((key, value)) = icmp_data {
                     result_vec.push(Edge::new(
-                        base64_engine.encode(&key),
+                        network_cursor(&key, selected),
                         NetworkRawEvents::IcmpRawEvent(IcmpRawEvent::from_key_value(&key, value)?),
                     ));
                     icmp_data = icmp_iter
@@ -4677,7 +5397,6 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
-            _ => {}
         }
     }
     let mut connection: Connection<String, NetworkRawEvents> =
@@ -4709,6 +5428,8 @@ impl_from_giganto_range_structs_for_graphql_client!(
     bootp_raw_events,
     dhcp_raw_events,
     arp_raw_events,
+    tcp_syn_raw_events,
+    dhcpv6_raw_events,
     radius_raw_events,
     icmp_raw_events,
     search_conn_raw_events,
@@ -4730,6 +5451,8 @@ impl_from_giganto_range_structs_for_graphql_client!(
     search_bootp_raw_events,
     search_dhcp_raw_events,
     search_arp_raw_events,
+    search_tcp_syn_raw_events,
+    search_dhcpv6_raw_events,
     search_radius_raw_events,
     search_icmp_raw_events
 );
@@ -4756,6 +5479,8 @@ impl_from_giganto_network_filter_for_graphql_client!(
     bootp_raw_events,
     dhcp_raw_events,
     arp_raw_events,
+    tcp_syn_raw_events,
+    dhcpv6_raw_events,
     radius_raw_events,
     icmp_raw_events
 );
@@ -4781,6 +5506,8 @@ impl_from_giganto_search_filter_for_graphql_client!(
     search_bootp_raw_events,
     search_dhcp_raw_events,
     search_arp_raw_events,
+    search_tcp_syn_raw_events,
+    search_dhcpv6_raw_events,
     search_radius_raw_events,
     search_icmp_raw_events
 );
