@@ -318,6 +318,9 @@ stored-key times. `MultiSourceRange` and `RawDataWithStatus` also return each
 source's status. Responses use the client's `HostState` CSV line followed by
 a JSON column containing all rows.
 
+The new column family changes the stored format and requires a minor release.
+Earlier releases of the same minor cannot open a database containing it.
+
 The endpoint entry forwards the records of its other kinds in real time too.
 Every record it stores is forwarded to semi-supervised subscribers under the
 `RequestStreamRecord` of its column family:
@@ -382,9 +385,6 @@ publish-stream-<sensor>-ProcessCreate: dropped 120 endpoint ProcessCreate record
 
 Records forwarded from the sensor-port ingest are never dropped, and count
 toward the 4,096 frames of a `FileCreate` or `FileDelete` subscriber's channel.
-
-The new column family changes the stored format and requires a minor release.
-Earlier releases of the same minor cannot open a database containing it.
 
 ## Sysmon service, configuration and error events
 
