@@ -30,6 +30,7 @@ use giganto_client::{
             RegistryValueSet, SysmonConfigChange, SysmonError, SysmonServiceStateChange,
         },
     },
+    publish::stream::RequestStreamRecord,
 };
 use jiff::Timestamp;
 use senta_protocol::{
@@ -125,6 +126,45 @@ pub(crate) const RECORD_COLUMN_FAMILIES: [&str; 28] = [
     "endpoint etw",
     "endpoint host state",
 ];
+
+/// Returns the stream record under which the records stored in the raw-data
+/// column family `column_family` are forwarded to real-time subscribers, or
+/// `None` for a family whose records are not forwarded: `endpoint etw`, which
+/// no stream record names, and any family outside
+/// [`RECORD_COLUMN_FAMILIES`].
+pub(super) fn stream_record(column_family: &str) -> Option<RequestStreamRecord> {
+    let record = match column_family {
+        "process create" => RequestStreamRecord::ProcessCreate,
+        "file create time" => RequestStreamRecord::FileCreateTime,
+        "network connect" => RequestStreamRecord::NetworkConnect,
+        "process terminate" => RequestStreamRecord::ProcessTerminate,
+        "driver load" => RequestStreamRecord::DriverLoad,
+        "image load" => RequestStreamRecord::ImageLoad,
+        "create remote thread" => RequestStreamRecord::CreateRemoteThread,
+        "raw access read" => RequestStreamRecord::RawAccessRead,
+        "process access" => RequestStreamRecord::ProcessAccess,
+        "file create" => RequestStreamRecord::FileCreate,
+        "registry object add del" => RequestStreamRecord::RegistryObjectAddDel,
+        "registry value set" => RequestStreamRecord::RegistryValueSet,
+        "registry key rename" => RequestStreamRecord::RegistryKeyRename,
+        "file create stream hash" => RequestStreamRecord::FileCreateStreamHash,
+        "pipe event" => RequestStreamRecord::PipeEvent,
+        "dns query" => RequestStreamRecord::DnsQuery,
+        "file delete" => RequestStreamRecord::FileDelete,
+        "process tamper" => RequestStreamRecord::ProcessTamper,
+        "file delete detected" => RequestStreamRecord::FileDeleteDetected,
+        "sysmon service state change" => RequestStreamRecord::SysmonServiceStateChange,
+        "sysmon config change" => RequestStreamRecord::SysmonConfigChange,
+        "sysmon error" => RequestStreamRecord::SysmonError,
+        "endpoint windows event log" => RequestStreamRecord::WindowsEventLog,
+        "endpoint journald" => RequestStreamRecord::Journald,
+        "endpoint auditd" => RequestStreamRecord::Auditd,
+        "endpoint amsi" => RequestStreamRecord::Amsi,
+        "endpoint host state" => RequestStreamRecord::EndpointHostState,
+        _ => return None,
+    };
+    Some(record)
+}
 
 /// The one schema version of each accepted kind the entry reads.
 const ACCEPTED_SCHEMA: u16 = 1;

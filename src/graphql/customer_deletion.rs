@@ -1944,7 +1944,7 @@ mod tests {
             target_sensor: target.to_string(),
             record_type: RequestStreamRecord::Conn,
         };
-        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, _receiver) = crate::comm::stream_channel::stream_channel("test".to_string());
         runtime_state.3.write().await.insert(key.clone(), sender);
         key
     }
@@ -3374,7 +3374,8 @@ mod tests {
                 wildcard_key.clone(),
                 unrelated_key.clone(),
             ] {
-                let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+                let (sender, receiver) =
+                    crate::comm::stream_channel::stream_channel("test".to_string());
                 channels.insert(key, sender);
                 receivers.push(receiver);
             }
@@ -3519,7 +3520,7 @@ mod tests {
             target_sensor: target.clone(),
             record_type: RequestStreamRecord::Conn,
         };
-        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, _receiver) = crate::comm::stream_channel::stream_channel("test".to_string());
         stream_direct_channels
             .write()
             .await

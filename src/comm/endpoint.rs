@@ -1055,9 +1055,62 @@ pub(crate) mod tests {
         endpoint_id: Uuid,
         timestamp: i64,
     ) -> Vec<u8> {
+        use super::receiver::tests::{header, host_state_body, host_state_record, stored_value};
+        let stream = Uuid::from_u128(0x5a);
+        let record = host_state_record(
+            header(endpoint_id, stream, 1, timestamp),
+            1300,
+            host_state_body(1),
+        );
+        let value = stored_value(&record);
+        deliver_records(database, channels, endpoint_id, stream, vec![record]).await;
+        value
+    }
+
+    /// Stores one record of every raw-data column family the entry stores
+    /// in, all from `endpoint_id` at `timestamp` in one batch of `stream`,
+    /// through the same delivery path that replies to an admitted endpoint
+    /// connection. Returns, for each, the stream record it is forwarded as,
+    /// if any, and the value it is stored as.
+    pub(crate) async fn deliver_one_record_per_column_family(
+        database: &Database,
+        channels: StreamDirectChannels,
+        endpoint_id: Uuid,
+        stream: Uuid,
+        timestamp: i64,
+    ) -> Vec<(
+        Option<giganto_client::publish::stream::RequestStreamRecord>,
+        Vec<u8>,
+    )> {
+        use super::receiver::tests::{
+            column_family_of, one_record_per_column_family, stored_value,
+        };
+        let records = one_record_per_column_family(endpoint_id, stream, 1, timestamp);
+        let forwarded = records
+            .iter()
+            .map(|bytes| {
+                (
+                    convert::stream_record(column_family_of(bytes)),
+                    stored_value(bytes),
+                )
+            })
+            .collect();
+        deliver_records(database, channels, endpoint_id, stream, records).await;
+        forwarded
+    }
+
+    /// Stores `records`, one batch of `stream` from `endpoint_id`, through
+    /// the same delivery path that replies to an admitted endpoint
+    /// connection, and asserts that it replied.
+    pub(crate) async fn deliver_records(
+        database: &Database,
+        channels: StreamDirectChannels,
+        endpoint_id: Uuid,
+        stream: Uuid,
+        records: Vec<Vec<u8>>,
+    ) {
         use senta_protocol::telemetry::{OpenStream, RecordBatch};
 
-        use super::receiver::tests::{header, host_state_body, host_state_record, stored_value};
         let db = database.clone();
         tokio::task::spawn_blocking(move || {
             if db.endpoint_entry_id().unwrap().is_none() {
@@ -1066,7 +1119,6 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
-        let stream = Uuid::from_u128(0x5a);
         let mut session = Session::for_test(database);
         session.stream_direct_channels = channels;
         session.receiver = Some(ReceiverConnection::new(
@@ -1079,21 +1131,14 @@ pub(crate) mod tests {
                 .await,
             Next::Reply(_)
         ));
-        let record = host_state_record(
-            header(endpoint_id, stream, 1, timestamp),
-            1300,
-            host_state_body(1),
-        );
-        let value = stored_value(&record);
         assert!(matches!(
             session
                 .message_for_test(TelemetryMessage::RecordBatch(
-                    RecordBatch::new(stream, vec![record]).unwrap()
+                    RecordBatch::new(stream, records).unwrap()
                 ))
                 .await,
             Next::Reply(_)
         ));
-        value
     }
 
     const NODE: &str = "001.giganto.node1.example.test";

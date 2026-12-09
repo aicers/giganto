@@ -6118,7 +6118,7 @@ async fn notify_direct_stream_time_series_generator_id_with_semi_supervised_subs
     let network_key = NetworkKey::new(sensor, RequestStreamRecord::Conn);
 
     let stream_direct_channels: StreamDirectChannels = new_stream_direct_channels();
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (tx, mut rx) = crate::comm::stream_channel::stream_channel("test".to_string());
     let req_key = StreamChannelKey::TimeSeriesGenerator {
         id: "SemiSupervised-policy".to_string(),
         target_sensor: sensor.to_string(),
@@ -9339,7 +9339,7 @@ mod bootroot_service_fqdn_contract {
     };
 
     use giganto_client::publish::stream::RequestStreamRecord;
-    use tokio::sync::{RwLock, mpsc};
+    use tokio::sync::RwLock;
 
     use super::fixtures::decode_semi_supervised_frame;
     use super::{NODE1, NODE2};
@@ -9415,7 +9415,7 @@ mod bootroot_service_fqdn_contract {
         let key = NetworkKey::new(&local_fqdn, RequestStreamRecord::Conn);
 
         let stream_direct_channels: StreamDirectChannels = new_stream_direct_channels();
-        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (tx, mut rx) = crate::comm::stream_channel::stream_channel("test".to_string());
         let req_key = StreamChannelKey::SemiSupervised {
             publisher_sensor: local_fqdn.clone(),
             target_sensor: local_fqdn.clone(),
@@ -11411,6 +11411,195 @@ async fn host_state_time_series_stream_is_refused_without_subscribing_or_sending
     endpoint.wait_idle().await;
 }
 
+/// The stream records only the endpoint entry forwards, other than
+/// `EndpointHostState`.
+const NEW_ENDPOINT_RECORDS: [RequestStreamRecord; 24] = [
+    RequestStreamRecord::ProcessCreate,
+    RequestStreamRecord::FileCreateTime,
+    RequestStreamRecord::NetworkConnect,
+    RequestStreamRecord::ProcessTerminate,
+    RequestStreamRecord::DriverLoad,
+    RequestStreamRecord::ImageLoad,
+    RequestStreamRecord::CreateRemoteThread,
+    RequestStreamRecord::RawAccessRead,
+    RequestStreamRecord::ProcessAccess,
+    RequestStreamRecord::RegistryObjectAddDel,
+    RequestStreamRecord::RegistryValueSet,
+    RequestStreamRecord::RegistryKeyRename,
+    RequestStreamRecord::FileCreateStreamHash,
+    RequestStreamRecord::PipeEvent,
+    RequestStreamRecord::DnsQuery,
+    RequestStreamRecord::ProcessTamper,
+    RequestStreamRecord::FileDeleteDetected,
+    RequestStreamRecord::SysmonServiceStateChange,
+    RequestStreamRecord::SysmonConfigChange,
+    RequestStreamRecord::SysmonError,
+    RequestStreamRecord::WindowsEventLog,
+    RequestStreamRecord::Journald,
+    RequestStreamRecord::Auditd,
+    RequestStreamRecord::Amsi,
+];
+
+#[tokio::test]
+async fn endpoint_record_time_series_streams_are_refused_without_subscribing_or_sending_records() {
+    init_crypto();
+
+    let temp_dir = tempfile::tempdir().expect("create publish temp dir");
+    let db =
+        Database::open(temp_dir.path(), &DbOptions::default()).expect("open publish test database");
+    let channels = new_stream_direct_channels();
+    let certs = build_test_certs();
+
+    let server = Server::new(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0), &certs);
+    let endpoint = Endpoint::server(server.server_config, server.server_address)
+        .expect("subscription endpoint");
+    let server_addr = endpoint.local_addr().expect("subscription local addr");
+
+    let client_endpoint = init_client();
+    let connecting = client_endpoint
+        .connect(server_addr, NODE1.server_name())
+        .expect("connecting to the subscription endpoint");
+    let (server_conn, client_conn) = tokio::join!(
+        async {
+            endpoint
+                .accept()
+                .await
+                .expect("incoming connection")
+                .await
+                .expect("server side connection")
+        },
+        async { connecting.await.expect("client side connection") },
+    );
+
+    for record_type in NEW_ENDPOINT_RECORDS
+        .into_iter()
+        .chain([RequestStreamRecord::EndpointHostState])
+    {
+        let result = process_stream(
+            db.clone(),
+            server_conn.clone(),
+            None,
+            None,
+            record_type,
+            RequestTimeSeriesGeneratorStream {
+                start: 0,
+                sensor: Some("endpoint".to_string()),
+                id: format!("{record_type:?}"),
+                src_ip: None,
+                dst_ip: None,
+            },
+            channels.clone(),
+            CancellationToken::new(),
+        )
+        .await;
+        let error = result.expect_err("refused").to_string();
+        assert!(error.contains("not served"), "{record_type:?}: {error}");
+        assert!(channels.read().await.is_empty(), "{record_type:?}");
+    }
+    // Closing after the synchronous refusals lets accept_uni prove no stream
+    // was opened.
+    server_conn.close(0_u32.into(), b"refused");
+    assert!(client_conn.accept_uni().await.is_err());
+    client_endpoint.close(0_u32.into(), b"done");
+    endpoint.close(0_u32.into(), b"done");
+    client_endpoint.wait_idle().await;
+    endpoint.wait_idle().await;
+}
+
+#[tokio::test]
+async fn endpoint_record_semi_supervised_streams_deliver_new_endpoint_entry_records() {
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let mut client = TestClient::new(harness.server_addr, NODE1.server_name()).await;
+            let endpoint_id = uuid::Uuid::from_u128(1);
+            let sensor = endpoint_id.to_string();
+            let before = 1_700_000_000_000_000_000;
+            let after = before + 1_000;
+            // Stored before anyone subscribes, so never sent.
+            crate::comm::endpoint::tests::deliver_one_record_per_column_family(
+                &harness.db,
+                harness.stream_direct_channels.clone(),
+                endpoint_id,
+                uuid::Uuid::from_u128(0x5a),
+                before,
+            )
+            .await;
+
+            let targets = [sensor.clone(), "all".to_string()];
+            for record_type in NEW_ENDPOINT_RECORDS {
+                for target in &targets {
+                    send_stream_request(
+                        &mut client.send,
+                        StreamRequestPayload::SemiSupervised {
+                            record_type,
+                            request: RequestSemiSupervisedStream {
+                                start: 0,
+                                sensor: Some(vec![target.clone()]),
+                            },
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+            let mut streams = Vec::new();
+            for _ in 0..NEW_ENDPOINT_RECORDS.len() * targets.len() {
+                let mut stream =
+                    tokio::time::timeout(StdDuration::from_secs(10), client.conn.accept_uni())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let record_type = receive_semi_supervised_stream_start_message(&mut stream)
+                    .await
+                    .unwrap();
+                streams.push((record_type, stream));
+            }
+            for record_type in NEW_ENDPOINT_RECORDS {
+                assert_eq!(
+                    streams.iter().filter(|(r, _)| *r == record_type).count(),
+                    targets.len(),
+                    "{record_type:?}"
+                );
+            }
+
+            let forwarded = crate::comm::endpoint::tests::deliver_one_record_per_column_family(
+                &harness.db,
+                harness.stream_direct_channels.clone(),
+                endpoint_id,
+                uuid::Uuid::from_u128(0x5b),
+                after,
+            )
+            .await;
+            for (record_type, stream) in &mut streams {
+                let value = forwarded
+                    .iter()
+                    .find(|(forwarded_as, _)| *forwarded_as == Some(*record_type))
+                    .map_or_else(
+                        || panic!("no {record_type:?} record delivered"),
+                        |(_, value)| value.clone(),
+                    );
+                let frame = tokio::time::timeout(
+                    StdDuration::from_secs(10),
+                    receive_semi_supervised_data(stream),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(
+                    decode_semi_supervised_frame(&frame),
+                    (after, sensor.clone(), value),
+                    "{record_type:?}"
+                );
+            }
+            assert_eq!(
+                harness.stream_direct_channels.read().await.len(),
+                NEW_ENDPOINT_RECORDS.len() * targets.len()
+            );
+        })
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn host_state_semi_supervised_stream_delivers_endpoint_entry_records_after_tsg_refusal() {
     with_test_harness(|harness| {
@@ -11490,7 +11679,8 @@ async fn closed_endpoint_subscriber_cleanup_preserves_a_replacement_sender() {
         target_sensor: "endpoint".to_string(),
         record_type: RequestStreamRecord::EndpointHostState,
     };
-    let (failed_sender, failed_receiver) = mpsc::unbounded_channel();
+    let (failed_sender, failed_receiver) =
+        crate::comm::stream_channel::stream_channel("failed".to_string());
     drop(failed_receiver);
     channels
         .write()
@@ -11499,7 +11689,8 @@ async fn closed_endpoint_subscriber_cleanup_preserves_a_replacement_sender() {
     assert!(failed_sender.send(Vec::new()).is_err());
     // A registration takes the key between detecting a closed channel and
     // acquiring the write guard for cleanup.
-    let (replacement, mut receiver) = mpsc::unbounded_channel();
+    let (replacement, mut receiver) =
+        crate::comm::stream_channel::stream_channel("replacement".to_string());
     channels
         .write()
         .await
@@ -11515,12 +11706,15 @@ async fn closed_endpoint_subscriber_cleanup_preserves_a_replacement_sender() {
     );
     super::notify_endpoint_stream(
         &channels,
-        vec![crate::storage::endpoint::EndpointRecordRow {
-            column_family: "endpoint host state",
-            sensor: "endpoint".to_string(),
-            timestamp: 1,
-            value: vec![1, 2, 3],
-        }],
+        vec![(
+            RequestStreamRecord::EndpointHostState,
+            crate::storage::endpoint::EndpointRecordRow {
+                column_family: "endpoint host state",
+                sensor: "endpoint".to_string(),
+                timestamp: 1,
+                value: vec![1, 2, 3],
+            },
+        )],
     )
     .await;
     let frame = receiver.try_recv().unwrap();
