@@ -306,11 +306,73 @@ Publish 범위 조회와 재조회는 종류 `endpoint_host_state`와 센서로 
 `[start, end)`에서 저장 키 순서로 최대 `count`개를 읽고, `RawData`는 정확한
 저장 키 시각으로 다시 읽습니다. `MultiSourceRange`와 `RawDataWithStatus`는
 각 소스의 상태도 반환합니다. 응답은 클라이언트의 `HostState` CSV 행 뒤에
-모든 행을 담은 JSON 열을 붙인 형식입니다. 엔드포인트 진입점은 호스트 상태의
-실시간 알림만 전송합니다.
+모든 행을 담은 JSON 열을 붙인 형식입니다.
 
 새 컬럼 패밀리는 저장 형식을 변경하므로 다음 릴리스는 마이너 버전을 올려야
 합니다. 같은 마이너의 이전 릴리스는 이 데이터베이스를 열 수 없습니다.
+
+엔드포인트 진입점은 다른 종류의 레코드도 실시간으로 전달합니다. 저장한 모든
+레코드를 컬럼 패밀리에 해당하는 `RequestStreamRecord`로 준지도 구독자에게
+전달합니다.
+
+| 컬럼 패밀리 | `RequestStreamRecord` |
+| --- | --- |
+| `process create` | `ProcessCreate` |
+| `file create time` | `FileCreateTime` |
+| `network connect` | `NetworkConnect` |
+| `process terminate` | `ProcessTerminate` |
+| `driver load` | `DriverLoad` |
+| `image load` | `ImageLoad` |
+| `create remote thread` | `CreateRemoteThread` |
+| `raw access read` | `RawAccessRead` |
+| `process access` | `ProcessAccess` |
+| `file create` | `FileCreate` |
+| `registry object add del` | `RegistryObjectAddDel` |
+| `registry value set` | `RegistryValueSet` |
+| `registry key rename` | `RegistryKeyRename` |
+| `file create stream hash` | `FileCreateStreamHash` |
+| `pipe event` | `PipeEvent` |
+| `dns query` | `DnsQuery` |
+| `file delete` | `FileDelete` |
+| `process tamper` | `ProcessTamper` |
+| `file delete detected` | `FileDeleteDetected` |
+| `sysmon service state change` | `SysmonServiceStateChange` |
+| `sysmon config change` | `SysmonConfigChange` |
+| `sysmon error` | `SysmonError` |
+| `endpoint windows event log` | `WindowsEventLog` |
+| `endpoint journald` | `Journald` |
+| `endpoint auditd` | `Auditd` |
+| `endpoint amsi` | `Amsi` |
+| `endpoint host state` | `EndpointHostState` |
+
+`endpoint etw` 레코드는 이를 가리키는 `RequestStreamRecord`가 없으므로
+전달하지 않습니다. 전달하는 레코드는 위의 호스트 상태 규칙을 따릅니다. 구독
+시작 이후 저장된 레코드만 전달하고 과거 레코드는 재생하지 않으며, 저장 키
+시각(충돌 시 1 ns 이동한 시각 포함), 소문자 하이픈 형식의 엔드포인트 ID를 센서로,
+저장된 구조체 바이트를 담아 엔드포인트에 수신 확인을 보내기 전에 채널에
+넣습니다. 구독 대상은 엔드포인트 ID 또는 모든 센서 값입니다. 표의 레코드
+타입 중 `FileCreate`와 `FileDelete`를 제외한 모든 타입의 시계열 생성기 구독은
+거부합니다. `FileCreate`와 `FileDelete`의 시계열 생성기 구독은 센서 포트
+수집 경로가 전달하는 레코드만 받으며 엔드포인트 진입점의 레코드는 받지
+않습니다.
+
+엔드포인트 진입점의 저장과 수신 확인은 구독자를 기다리지 않습니다. 구독자의
+채널에 구독이 아직 가져가지 않은 프레임이 이미 4,096개 있으면, 엔드포인트
+진입점은 그 구독자에게 보낼 레코드를 버리며 같은 레코드의 다른 구독자는 그대로
+받습니다. 버린 레코드는 구독자와 레코드 타입별로 셉니다. 그 수가 0이 아닌
+동안 Giganto는 구독자와 레코드 타입별로 1분에 최대 한 번 경고를 남기며, 경고에는
+구독, 레코드 타입, 이전 경고 이후 버린 레코드 수가 들어갑니다.
+
+<!-- markdownlint-disable MD013 -->
+
+```text
+publish-stream-<sensor>-ProcessCreate: dropped 120 endpoint ProcessCreate records since the previous warning; the subscriber is not taking its records and 4096 frames are pending
+```
+
+<!-- markdownlint-enable MD013 -->
+
+센서 포트 수집 경로가 전달하는 레코드는 버리지 않으며, `FileCreate` 또는
+`FileDelete` 구독자 채널의 4,096개 프레임에 포함해 셉니다.
 
 ## Sysmon 서비스, 구성 변경 및 오류 이벤트
 

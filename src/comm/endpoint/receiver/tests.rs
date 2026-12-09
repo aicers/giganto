@@ -1878,9 +1878,73 @@ pub(crate) fn amsi_body(content_bytes: Option<Vec<u8>>) -> RecordBody {
     .unwrap()
 }
 
+/// A Windows ETW body with every required field.
+pub(crate) fn etw_body() -> RecordBody {
+    use senta_protocol::telemetry::etw::WindowsEtwBody;
+    WindowsEtwBody {
+        provider: "Provider".to_owned(),
+        provider_guid: Uuid::from_u128(0x1234),
+        event_id: 42,
+        version: 1,
+        level: 2,
+        opcode: 3,
+        task: 4,
+        keywords: 5,
+        process_id: 6,
+        thread_id: 7,
+        process_start_time: None,
+        process_image: None,
+        properties: Vec::new(),
+    }
+    .to_body()
+    .unwrap()
+}
+
+/// Returns one record for each raw-data column family the entry stores in,
+/// `endpoint etw` included, all at `event_time` and numbered from
+/// `first_seq`: one of every accepted kind but the host-state kinds after
+/// the first, which share its family.
+pub(crate) fn one_record_per_column_family(
+    endpoint_id: Uuid,
+    stream: Uuid,
+    first_seq: u64,
+    event_time: i64,
+) -> Vec<Vec<u8>> {
+    const FIRST_HOST_STATE_KIND: u16 = 1300;
+    const LAST_HOST_STATE_KIND: u16 = 1313;
+    convert::ACCEPTED_KINDS
+        .into_iter()
+        .filter(|&kind| !(FIRST_HOST_STATE_KIND + 1..=LAST_HOST_STATE_KIND).contains(&kind))
+        .zip(first_seq..)
+        .map(|(kind, seq)| {
+            let body = match kind {
+                FIRST_HOST_STATE_KIND => host_state_body(1),
+                kind::AMSI_SCAN => amsi_body(None),
+                kind::WINDOWS_ETW => etw_body(),
+                _ => RecordBody::default(),
+            };
+            Record {
+                header: header(endpoint_id, stream, seq, event_time),
+                kind,
+                schema: 1,
+                body,
+            }
+            .to_bytes()
+            .unwrap()
+        })
+        .collect()
+}
+
+/// Returns the raw-data column family `bytes` is stored in.
+pub(crate) fn column_family_of(bytes: &[u8]) -> &'static str {
+    convert::convert(Record::from_bytes(bytes).expect("the record decodes"))
+        .expect("the record converts")
+        .event
+        .column_family()
+}
+
 /// A record of each newly accepted kind, without a process key.
 pub(crate) fn depth_records(endpoint_id: Uuid, stream: Uuid) -> Vec<Vec<u8>> {
-    use senta_protocol::telemetry::etw::WindowsEtwBody;
     let bodies = [
         (
             kind::SYSMON_SERVICE_STATE_CHANGE,
@@ -1911,26 +1975,7 @@ pub(crate) fn depth_records(endpoint_id: Uuid, stream: Uuid) -> Vec<Vec<u8>> {
             .unwrap(),
         ),
         (kind::AMSI_SCAN, amsi_body(None)),
-        (
-            kind::WINDOWS_ETW,
-            WindowsEtwBody {
-                provider: "Provider".to_owned(),
-                provider_guid: Uuid::from_u128(0x1234),
-                event_id: 42,
-                version: 1,
-                level: 2,
-                opcode: 3,
-                task: 4,
-                keywords: 5,
-                process_id: 6,
-                thread_id: 7,
-                process_start_time: None,
-                process_image: None,
-                properties: Vec::new(),
-            }
-            .to_body()
-            .unwrap(),
-        ),
+        (kind::WINDOWS_ETW, etw_body()),
     ];
     bodies
         .into_iter()
@@ -2112,7 +2157,11 @@ fn notifications_accumulate_successful_writes_and_exclude_a_failed_change_set() 
     assert_eq!(notifications.len(), 2);
     let rows = node.db.entries_for_test("endpoint host state").unwrap();
     assert_eq!(rows.len(), 2);
-    for (row, notification) in rows.iter().zip(notifications) {
+    for (row, (record_type, notification)) in rows.iter().zip(notifications) {
+        assert_eq!(
+            record_type,
+            giganto_client::publish::stream::RequestStreamRecord::EndpointHostState
+        );
         assert_eq!(
             row.0,
             record_key(&notification.sensor, notification.timestamp)

@@ -316,11 +316,75 @@ IDs as sensors, including forwarding to cluster peers. `ReqRange` reads
 `[start, end)` in stored-key order up to `count`; `RawData` re-reads exact
 stored-key times. `MultiSourceRange` and `RawDataWithStatus` also return each
 source's status. Responses use the client's `HostState` CSV line followed by
-a JSON column containing all rows. The endpoint entry sends real-time
-notifications only for host state.
+a JSON column containing all rows.
 
 The new column family changes the stored format and requires a minor release.
 Earlier releases of the same minor cannot open a database containing it.
+
+The endpoint entry forwards the records of its other kinds in real time too.
+Every record it stores is forwarded to semi-supervised subscribers under the
+`RequestStreamRecord` of its column family:
+
+| Column family | `RequestStreamRecord` |
+| --- | --- |
+| `process create` | `ProcessCreate` |
+| `file create time` | `FileCreateTime` |
+| `network connect` | `NetworkConnect` |
+| `process terminate` | `ProcessTerminate` |
+| `driver load` | `DriverLoad` |
+| `image load` | `ImageLoad` |
+| `create remote thread` | `CreateRemoteThread` |
+| `raw access read` | `RawAccessRead` |
+| `process access` | `ProcessAccess` |
+| `file create` | `FileCreate` |
+| `registry object add del` | `RegistryObjectAddDel` |
+| `registry value set` | `RegistryValueSet` |
+| `registry key rename` | `RegistryKeyRename` |
+| `file create stream hash` | `FileCreateStreamHash` |
+| `pipe event` | `PipeEvent` |
+| `dns query` | `DnsQuery` |
+| `file delete` | `FileDelete` |
+| `process tamper` | `ProcessTamper` |
+| `file delete detected` | `FileDeleteDetected` |
+| `sysmon service state change` | `SysmonServiceStateChange` |
+| `sysmon config change` | `SysmonConfigChange` |
+| `sysmon error` | `SysmonError` |
+| `endpoint windows event log` | `WindowsEventLog` |
+| `endpoint journald` | `Journald` |
+| `endpoint auditd` | `Auditd` |
+| `endpoint amsi` | `Amsi` |
+| `endpoint host state` | `EndpointHostState` |
+
+Records of `endpoint etw` are not forwarded; no `RequestStreamRecord` names
+them. A forwarded record follows the host state rules above: only records
+stored after the subscription starts, with no replay; the stored-key
+timestamp, including the 1 ns shift of a colliding timestamp; the endpoint ID,
+lowercase and hyphenated, as the sensor; the stored bytes of the record's
+struct; and queued before the endpoint's acknowledgement. A subscription may
+target an endpoint ID or the all-sensors value. Time series generator
+subscriptions are refused for every record type in the table except
+`FileCreate` and `FileDelete`, and those receive only what the sensor-port
+ingest forwards, never a record of the endpoint entry.
+
+Neither the endpoint entry's write nor its acknowledgement waits for a
+subscriber. When a subscriber's channel already holds 4,096 frames its
+subscription has not yet taken, the endpoint entry drops the record for that
+subscriber instead, and every other subscriber of the record still receives
+it. The dropped records are counted per subscriber and record type. While a
+count is not zero, Giganto logs a warning at most once a minute per subscriber
+and record type, naming the subscription, the record type and the number of
+records dropped since the previous warning:
+
+<!-- markdownlint-disable MD013 -->
+
+```text
+publish-stream-<sensor>-ProcessCreate: dropped 120 endpoint ProcessCreate records since the previous warning; the subscriber is not taking its records and 4096 frames are pending
+```
+
+<!-- markdownlint-enable MD013 -->
+
+Records forwarded from the sensor-port ingest are never dropped, and count
+toward the 4,096 frames of a `FileCreate` or `FileDelete` subscriber's channel.
 
 ## Sysmon service, configuration and error events
 

@@ -1,6 +1,7 @@
 //! The telemetry an admitted connection carries: streams, batches and their
 //! acknowledgements, over the entry's port or a pipe.
 
+use giganto_client::publish::stream::RequestStreamRecord;
 use senta_protocol::{
     connection::{Message, cbor},
     telemetry::{Ack, DroppedRange, OpenStream, RecordBatch, ResumeInfo, TelemetryMessage},
@@ -1380,14 +1381,29 @@ fn host_state_channel(
     target: &str,
     publisher: &str,
 ) -> crate::comm::stream_channel_key::StreamChannelKey {
+    semi_supervised_channel(target, publisher, RequestStreamRecord::EndpointHostState)
+}
+
+fn semi_supervised_channel(
+    target: &str,
+    publisher: &str,
+    record_type: RequestStreamRecord,
+) -> crate::comm::stream_channel_key::StreamChannelKey {
     crate::comm::stream_channel_key::StreamChannelKey::SemiSupervised {
         publisher_sensor: publisher.to_string(),
         target_sensor: target.to_string(),
-        record_type: giganto_client::publish::stream::RequestStreamRecord::EndpointHostState,
+        record_type,
     }
 }
 
 fn assert_host_state_frame(frame: &[u8], time: i64, sensor: &str, value: &[u8]) {
+    assert_endpoint_frame(frame, time, sensor, value);
+    let _: giganto_client::ingest::host_state::HostState = bincode::deserialize(value).unwrap();
+}
+
+/// Asserts that `frame` is the semi-supervised frame of `value` stored at
+/// `time` from `sensor`.
+fn assert_endpoint_frame(frame: &[u8], time: i64, sensor: &str, value: &[u8]) {
     let mut expected = time.to_le_bytes().to_vec();
     let sensor = bincode::serialize(sensor).unwrap();
     expected.extend_from_slice(&u32::try_from(sensor.len()).unwrap().to_le_bytes());
@@ -1395,15 +1411,14 @@ fn assert_host_state_frame(frame: &[u8], time: i64, sensor: &str, value: &[u8]) 
     expected.extend_from_slice(&u32::try_from(value.len()).unwrap().to_le_bytes());
     expected.extend_from_slice(value);
     assert_eq!(frame, expected);
-    let _: giganto_client::ingest::host_state::HostState = bincode::deserialize(value).unwrap();
 }
 
 #[tokio::test]
 async fn host_state_notifications_are_queued_before_ack_with_shifted_storage_keys() {
     use giganto_client::publish::stream::STREAM_REQUEST_ALL_SENSOR;
-    use tokio::sync::mpsc::unbounded_channel;
 
     use crate::comm::endpoint::receiver::tests::{header, host_state_body, host_state_record};
+    use crate::comm::stream_channel::stream_channel;
 
     let node = Node::new();
     let running = Running::start(
@@ -1412,10 +1427,10 @@ async fn host_state_notifications_are_queued_before_ack_with_shifted_storage_key
     )
     .await;
     let sensor = ENDPOINT_ID.to_string();
-    let (tx, mut rx) = unbounded_channel();
-    let (all_tx, mut all_rx) = unbounded_channel();
-    let (other_tx, mut other_rx) = unbounded_channel();
-    let (closed_tx, closed_rx) = unbounded_channel();
+    let (tx, mut rx) = stream_channel("test".to_string());
+    let (all_tx, mut all_rx) = stream_channel("test".to_string());
+    let (other_tx, mut other_rx) = stream_channel("test".to_string());
+    let (closed_tx, closed_rx) = stream_channel("test".to_string());
     drop(closed_rx);
     let closed_key = host_state_channel(&sensor, "closed");
     {
@@ -1510,9 +1525,8 @@ async fn host_state_notifications_are_queued_before_ack_with_shifted_storage_key
 
 #[tokio::test]
 async fn host_state_retries_enqueue_nothing_and_later_batches_shift_keys() {
-    use tokio::sync::mpsc::unbounded_channel;
-
     use crate::comm::endpoint::receiver::tests::{header, host_state_body, host_state_record};
+    use crate::comm::stream_channel::stream_channel;
 
     let node = Node::new();
     let running = Running::start(
@@ -1521,7 +1535,7 @@ async fn host_state_retries_enqueue_nothing_and_later_batches_shift_keys() {
     )
     .await;
     let sensor = ENDPOINT_ID.to_string();
-    let (tx, mut rx) = unbounded_channel();
+    let (tx, mut rx) = stream_channel("test".to_string());
     running
         .stream_direct_channels
         .write()
@@ -1579,9 +1593,8 @@ async fn host_state_retries_enqueue_nothing_and_later_batches_shift_keys() {
 
 #[tokio::test]
 async fn failed_blocked_and_stopped_host_state_batches_enqueue_nothing() {
-    use tokio::sync::mpsc::unbounded_channel;
-
     use crate::comm::endpoint::receiver::tests::{header, host_state_body, host_state_record};
+    use crate::comm::stream_channel::stream_channel;
 
     for mode in ["failed", "blocked", "stopped"] {
         let dir = tempfile::tempdir().unwrap();
@@ -1598,7 +1611,7 @@ async fn failed_blocked_and_stopped_host_state_batches_enqueue_nothing() {
                 .await,
             Next::Reply(_)
         ));
-        let (tx, mut rx) = unbounded_channel();
+        let (tx, mut rx) = stream_channel("test".to_string());
         session.stream_direct_channels.write().await.insert(
             host_state_channel(&ENDPOINT_ID.to_string(), "subscriber"),
             tx,
@@ -1635,4 +1648,342 @@ async fn failed_blocked_and_stopped_host_state_batches_enqueue_nothing() {
             "{mode}"
         );
     }
+}
+
+/// The stream record each raw-data column family's records are forwarded as,
+/// as the issue that introduced the forwarding lists them.
+const FORWARDED: [(&str, RequestStreamRecord); 27] = [
+    ("process create", RequestStreamRecord::ProcessCreate),
+    ("file create time", RequestStreamRecord::FileCreateTime),
+    ("network connect", RequestStreamRecord::NetworkConnect),
+    ("process terminate", RequestStreamRecord::ProcessTerminate),
+    ("driver load", RequestStreamRecord::DriverLoad),
+    ("image load", RequestStreamRecord::ImageLoad),
+    (
+        "create remote thread",
+        RequestStreamRecord::CreateRemoteThread,
+    ),
+    ("raw access read", RequestStreamRecord::RawAccessRead),
+    ("process access", RequestStreamRecord::ProcessAccess),
+    ("file create", RequestStreamRecord::FileCreate),
+    (
+        "registry object add del",
+        RequestStreamRecord::RegistryObjectAddDel,
+    ),
+    ("registry value set", RequestStreamRecord::RegistryValueSet),
+    (
+        "registry key rename",
+        RequestStreamRecord::RegistryKeyRename,
+    ),
+    (
+        "file create stream hash",
+        RequestStreamRecord::FileCreateStreamHash,
+    ),
+    ("pipe event", RequestStreamRecord::PipeEvent),
+    ("dns query", RequestStreamRecord::DnsQuery),
+    ("file delete", RequestStreamRecord::FileDelete),
+    ("process tamper", RequestStreamRecord::ProcessTamper),
+    (
+        "file delete detected",
+        RequestStreamRecord::FileDeleteDetected,
+    ),
+    (
+        "sysmon service state change",
+        RequestStreamRecord::SysmonServiceStateChange,
+    ),
+    (
+        "sysmon config change",
+        RequestStreamRecord::SysmonConfigChange,
+    ),
+    ("sysmon error", RequestStreamRecord::SysmonError),
+    (
+        "endpoint windows event log",
+        RequestStreamRecord::WindowsEventLog,
+    ),
+    ("endpoint journald", RequestStreamRecord::Journald),
+    ("endpoint auditd", RequestStreamRecord::Auditd),
+    ("endpoint amsi", RequestStreamRecord::Amsi),
+    (
+        "endpoint host state",
+        RequestStreamRecord::EndpointHostState,
+    ),
+];
+
+#[test]
+fn every_column_family_but_etw_is_forwarded_as_its_stream_record() {
+    for family in convert::RECORD_COLUMN_FAMILIES {
+        let expected = FORWARDED
+            .iter()
+            .find(|(forwarded, _)| *forwarded == family)
+            .map(|&(_, record_type)| record_type);
+        assert_eq!(convert::stream_record(family), expected, "{family}");
+        assert_eq!(expected.is_none(), family == "endpoint etw", "{family}");
+    }
+    assert_eq!(convert::stream_record("conn"), None);
+}
+
+#[tokio::test]
+async fn every_forwarded_kind_reaches_semi_supervised_subscribers_before_ack() {
+    use giganto_client::publish::stream::STREAM_REQUEST_ALL_SENSOR;
+
+    use crate::comm::{
+        endpoint::receiver::tests::{column_family_of, one_record_per_column_family},
+        stream_channel::stream_channel,
+        stream_channel_key::StreamChannelKey,
+    };
+
+    let node = Node::new();
+    let running = Running::start(
+        node.material(&node.cert, &node.ca.bundle_pem()),
+        Some(ENTRY_ID),
+    )
+    .await;
+    let sensor = ENDPOINT_ID.to_string();
+    let other = Uuid::from_u128(2).to_string();
+    let mut subscriptions = Vec::new();
+    let mut unmatched = Vec::new();
+    {
+        let mut channels = running.stream_direct_channels.write().await;
+        for (_, record_type) in FORWARDED {
+            for target in [sensor.as_str(), STREAM_REQUEST_ALL_SENSOR] {
+                let (tx, rx) = stream_channel(format!("{record_type:?} {target}"));
+                channels.insert(semi_supervised_channel(target, "hog", record_type), tx);
+                subscriptions.push((record_type, target, rx));
+            }
+            let (tx, rx) = stream_channel(format!("{record_type:?} {other}"));
+            channels.insert(semi_supervised_channel(&other, "hog", record_type), tx);
+            unmatched.push((format!("{record_type:?} of another endpoint"), rx));
+        }
+        // The endpoint path never feeds a time series generator, even of the
+        // two kinds such a subscription is accepted for.
+        for record_type in [
+            RequestStreamRecord::FileCreate,
+            RequestStreamRecord::FileDelete,
+        ] {
+            for target in [sensor.as_str(), STREAM_REQUEST_ALL_SENSOR] {
+                let (tx, rx) = stream_channel(format!("tsg {record_type:?} {target}"));
+                channels.insert(
+                    StreamChannelKey::TimeSeriesGenerator {
+                        id: "tsg".to_string(),
+                        target_sensor: target.to_string(),
+                        record_type,
+                    },
+                    tx,
+                );
+                unmatched.push((format!("time series generator {record_type:?}"), rx));
+            }
+        }
+    }
+
+    let mut endpoint = Telemetry::connect(&running, &node, ENTRY_ID).await;
+    endpoint.open_stream(STREAM).await;
+    let records = one_record_per_column_family(ENDPOINT_ID, STREAM, 1, BASE);
+    assert_eq!(records.len(), convert::RECORD_COLUMN_FAMILIES.len());
+    endpoint.send_batch(STREAM, records.clone()).await;
+    assert_eq!(
+        endpoint.next().await,
+        ack(STREAM, u64::try_from(records.len()).unwrap())
+    );
+
+    // try_recv after the wire ACK proves enqueueing happened before the ACK.
+    for bytes in &records {
+        let family = column_family_of(bytes);
+        let value = stored_value(bytes);
+        assert_eq!(
+            running
+                .db
+                .get_cf_for_test(family, &record_key(&sensor, BASE))
+                .unwrap(),
+            Some(value.clone()),
+            "{family}"
+        );
+        let Some(&(_, record_type)) = FORWARDED.iter().find(|(f, _)| *f == family) else {
+            assert_eq!(family, "endpoint etw");
+            continue;
+        };
+        for (_, target, rx) in subscriptions
+            .iter_mut()
+            .filter(|(subscribed, ..)| *subscribed == record_type)
+        {
+            let frame = rx
+                .try_recv()
+                .unwrap_or_else(|e| panic!("{family} did not reach {target}: {e}"));
+            assert_endpoint_frame(&frame, BASE, &sensor, &value);
+        }
+    }
+    // Every subscriber took exactly the one record of its kind, so the ETW
+    // record reached none of them.
+    for (record_type, target, rx) in &mut subscriptions {
+        assert!(rx.try_recv().is_err(), "{record_type:?} {target}");
+    }
+    for (name, rx) in &mut unmatched {
+        assert!(rx.try_recv().is_err(), "{name}");
+    }
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_forwarded_record_carries_its_shifted_key_time_and_lowercase_endpoint_id() {
+    use crate::comm::{
+        endpoint::receiver::tests::{header, process_create_record},
+        stream_channel::stream_channel,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+    let endpoint_id = Uuid::from_u128(0x0b1c_2d3e_4f50_6172_8394_a5b6_c7d8_e9f0);
+    let sensor = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0";
+    let channels = crate::comm::new_stream_direct_channels();
+    let (tx, mut rx) = stream_channel("subscriber".to_string());
+    channels.write().await.insert(
+        semi_supervised_channel(sensor, "hog", RequestStreamRecord::ProcessCreate),
+        tx,
+    );
+    let records: Vec<_> = ["a.exe", "b.exe"]
+        .into_iter()
+        .zip(1..)
+        .map(|(image, seq)| {
+            process_create_record(header(endpoint_id, STREAM, seq, BASE), image)
+                .to_bytes()
+                .unwrap()
+        })
+        .collect();
+    super::deliver_records(&db, channels.clone(), endpoint_id, STREAM, records.clone()).await;
+
+    for (bytes, time) in records.iter().zip([BASE, BASE + 1]) {
+        let value = stored_value(bytes);
+        assert_eq!(
+            db.get_cf_for_test(PROCESS_CREATE_CF, &record_key(sensor, time))
+                .unwrap(),
+            Some(value.clone())
+        );
+        assert_endpoint_frame(&rx.try_recv().unwrap(), time, sensor, &value);
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_stalled_subscriber_loses_records_past_the_bound_without_holding_up_others() {
+    use giganto_client::publish::stream::STREAM_REQUEST_ALL_SENSOR;
+
+    use crate::{
+        comm::stream_channel::{ENDPOINT_PENDING_FRAME_LIMIT, stream_channel},
+        test_bootroot::capture_logs,
+    };
+
+    const STALLED: &str = "publish-stream-stalled";
+
+    fn warnings(logs: &str, needle: &str) -> usize {
+        logs.lines()
+            .filter(|line| line.contains(" WARN ") && line.contains(STALLED))
+            .filter(|line| line.contains(needle))
+            .count()
+    }
+
+    let (logs, _guard) = capture_logs();
+    let node = Node::new();
+    let running = Running::start(
+        node.material(&node.cert, &node.ca.bundle_pem()),
+        Some(ENTRY_ID),
+    )
+    .await;
+    let sensor = ENDPOINT_ID.to_string();
+    // One subscriber that takes nothing, of two kinds, its channel one frame
+    // short of the bound, and one that keeps up.
+    let (stalled, mut stalled_rx) = stream_channel(STALLED.to_string());
+    for _ in 1..ENDPOINT_PENDING_FRAME_LIMIT {
+        stalled.send(Vec::new()).unwrap();
+    }
+    let (reader, mut reader_rx) = stream_channel("publish-stream-reader".to_string());
+    {
+        let mut channels = running.stream_direct_channels.write().await;
+        for record_type in [
+            RequestStreamRecord::ProcessCreate,
+            RequestStreamRecord::WindowsEventLog,
+        ] {
+            channels.insert(
+                semi_supervised_channel(&sensor, "stalled", record_type),
+                stalled.clone(),
+            );
+            channels.insert(
+                semi_supervised_channel(STREAM_REQUEST_ALL_SENSOR, "reader", record_type),
+                reader.clone(),
+            );
+        }
+    }
+
+    let mut endpoint = Telemetry::connect(&running, &node, ENTRY_ID).await;
+    endpoint.open_stream(STREAM).await;
+    let records = vec![
+        process_create(ENDPOINT_ID, STREAM, 1, BASE, "a.exe"),
+        process_create(ENDPOINT_ID, STREAM, 2, BASE + 10, "b.exe"),
+        process_create(ENDPOINT_ID, STREAM, 3, BASE + 20, "c.exe"),
+        windows_event_log(ENDPOINT_ID, STREAM, 4, BASE + 30, "System"),
+    ];
+    endpoint.send_batch(STREAM, records.clone()).await;
+    assert_eq!(endpoint.next().await, ack(STREAM, 4));
+
+    // The first record filled the stalled channel; the rest were dropped for
+    // it alone, and counted per kind.
+    assert_eq!(stalled.pending(), ENDPOINT_PENDING_FRAME_LIMIT);
+    assert_eq!(stalled.dropped(RequestStreamRecord::ProcessCreate), 2);
+    assert_eq!(stalled.dropped(RequestStreamRecord::WindowsEventLog), 1);
+    for (bytes, time) in records.iter().zip([BASE, BASE + 10, BASE + 20, BASE + 30]) {
+        assert_endpoint_frame(
+            &reader_rx.try_recv().unwrap(),
+            time,
+            &sensor,
+            &stored_value(bytes),
+        );
+    }
+    let contents = logs.contents();
+    assert_eq!(
+        warnings(&contents, "dropped 1 endpoint ProcessCreate records"),
+        1,
+        "{contents}"
+    );
+    assert_eq!(
+        warnings(&contents, "dropped 1 endpoint WindowsEventLog records"),
+        1,
+        "{contents}"
+    );
+
+    // Within the minute, further drops are counted but not logged again,
+    // and the endpoint and the other subscriber are not held up.
+    let more = vec![
+        process_create(ENDPOINT_ID, STREAM, 5, BASE + 40, "d.exe"),
+        process_create(ENDPOINT_ID, STREAM, 6, BASE + 50, "e.exe"),
+    ];
+    endpoint.send_batch(STREAM, more.clone()).await;
+    assert_eq!(endpoint.next().await, ack(STREAM, 6));
+    assert_eq!(stalled.dropped(RequestStreamRecord::ProcessCreate), 4);
+    for (bytes, time) in more.iter().zip([BASE + 40, BASE + 50]) {
+        assert_endpoint_frame(
+            &reader_rx.try_recv().unwrap(),
+            time,
+            &sensor,
+            &stored_value(bytes),
+        );
+    }
+    let contents = logs.contents();
+    assert_eq!(
+        warnings(&contents, "endpoint ProcessCreate records"),
+        1,
+        "{contents}"
+    );
+
+    // The stalled subscriber kept the records it had room for, in order.
+    for _ in 1..ENDPOINT_PENDING_FRAME_LIMIT {
+        assert_eq!(stalled_rx.try_recv().unwrap(), Vec::<u8>::new());
+    }
+    assert_endpoint_frame(
+        &stalled_rx.try_recv().unwrap(),
+        BASE,
+        &sensor,
+        &stored_value(&records[0]),
+    );
+    assert!(stalled_rx.try_recv().is_err());
+    assert!(reader_rx.try_recv().is_err());
+    running.stop().await;
 }

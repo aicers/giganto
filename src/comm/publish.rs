@@ -45,7 +45,7 @@ use quinn::{
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
     select,
-    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    time::{MissedTickBehavior, interval},
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
@@ -61,6 +61,9 @@ use crate::comm::{
     close_after_failed_handshake,
     ingest::{NetworkKey, implement::EventFilter},
     peer::{PeerIdents, PeerNameLookupError, Peers, peer_name_by_ip},
+    stream_channel::{
+        DROPPED_RECORDS_WARNING_INTERVAL, StreamReceiver, StreamSender, stream_channel,
+    },
     stream_channel_key::StreamChannelKey,
 };
 use crate::datetime::DateTime;
@@ -893,7 +896,7 @@ pub(super) async fn get_pcap_conn_if_current_giganto_in_charge(
 /// subscription fails. Both are reported by the caller's spawn wrapper, which
 /// is what names the subscription they came from; logging them here would
 /// leave a reader unable to tell which of several live subscriptions failed.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn process_stream<T>(
     db: Database,
     conn: Connection,
@@ -922,6 +925,21 @@ where
             )
             .await?
         };
+    }
+
+    // A kind only the endpoint entry stores and forwards: served to
+    // semi-supervised subscriptions, which the endpoint entry forwards to,
+    // and refused to time series generator ones, which it does not.
+    macro_rules! handle_endpoint_store {
+        ($store_fn:ident, $store_name:expr) => {{
+            if !request_msg.is_semi_supervised() {
+                bail!(
+                    "{} is not served for time series generator streams",
+                    $store_name
+                );
+            }
+            handle_store!($store_fn, $store_name);
+        }};
     }
 
     match record_type {
@@ -955,11 +973,86 @@ where
         RequestStreamRecord::FileCreate => handle_store!(file_create_store, "file_create"),
         RequestStreamRecord::FileDelete => handle_store!(file_delete_store, "file_delete"),
         RequestStreamRecord::MalformedDns => handle_store!(malformed_dns_store, "malformed_dns"),
+        RequestStreamRecord::ProcessCreate => {
+            handle_endpoint_store!(process_create_store, "process create");
+        }
+        RequestStreamRecord::FileCreateTime => {
+            handle_endpoint_store!(file_create_time_store, "file create time");
+        }
+        RequestStreamRecord::NetworkConnect => {
+            handle_endpoint_store!(network_connect_store, "network connect");
+        }
+        RequestStreamRecord::ProcessTerminate => {
+            handle_endpoint_store!(process_terminate_store, "process terminate");
+        }
+        RequestStreamRecord::DriverLoad => {
+            handle_endpoint_store!(driver_load_store, "driver load");
+        }
+        RequestStreamRecord::ImageLoad => {
+            handle_endpoint_store!(image_load_store, "image load");
+        }
+        RequestStreamRecord::CreateRemoteThread => {
+            handle_endpoint_store!(create_remote_thread_store, "create remote thread");
+        }
+        RequestStreamRecord::RawAccessRead => {
+            handle_endpoint_store!(raw_access_read_store, "raw access read");
+        }
+        RequestStreamRecord::ProcessAccess => {
+            handle_endpoint_store!(process_access_store, "process access");
+        }
+        RequestStreamRecord::RegistryObjectAddDel => {
+            handle_endpoint_store!(registry_object_add_del_store, "registry object add del");
+        }
+        RequestStreamRecord::RegistryValueSet => {
+            handle_endpoint_store!(registry_value_set_store, "registry value set");
+        }
+        RequestStreamRecord::RegistryKeyRename => {
+            handle_endpoint_store!(registry_key_rename_store, "registry key rename");
+        }
+        RequestStreamRecord::FileCreateStreamHash => {
+            handle_endpoint_store!(file_create_stream_hash_store, "file create stream hash");
+        }
+        RequestStreamRecord::PipeEvent => {
+            handle_endpoint_store!(pipe_event_store, "pipe event");
+        }
+        RequestStreamRecord::DnsQuery => {
+            handle_endpoint_store!(dns_query_store, "dns query");
+        }
+        RequestStreamRecord::ProcessTamper => {
+            handle_endpoint_store!(process_tamper_store, "process tamper");
+        }
+        RequestStreamRecord::FileDeleteDetected => {
+            handle_endpoint_store!(file_delete_detected_store, "file delete detected");
+        }
+        RequestStreamRecord::SysmonServiceStateChange => {
+            handle_endpoint_store!(
+                sysmon_service_state_change_store,
+                "sysmon service state change"
+            );
+        }
+        RequestStreamRecord::SysmonConfigChange => {
+            handle_endpoint_store!(sysmon_config_change_store, "sysmon config change");
+        }
+        RequestStreamRecord::SysmonError => {
+            handle_endpoint_store!(sysmon_error_store, "sysmon error");
+        }
+        RequestStreamRecord::WindowsEventLog => {
+            handle_endpoint_store!(
+                endpoint_windows_event_log_store,
+                "endpoint windows event log"
+            );
+        }
+        RequestStreamRecord::Journald => {
+            handle_endpoint_store!(endpoint_journald_store, "endpoint journald");
+        }
+        RequestStreamRecord::Auditd => {
+            handle_endpoint_store!(endpoint_auditd_store, "endpoint auditd");
+        }
+        RequestStreamRecord::Amsi => {
+            handle_endpoint_store!(endpoint_amsi_store, "endpoint amsi");
+        }
         RequestStreamRecord::EndpointHostState => {
-            if !request_msg.is_semi_supervised() {
-                bail!("endpoint host state is not served for time series generator streams");
-            }
-            handle_store!(endpoint_host_state_store, "endpoint host state");
+            handle_endpoint_store!(endpoint_host_state_store, "endpoint host state");
         }
         RequestStreamRecord::Pcap => {}
     }
@@ -1008,11 +1101,20 @@ fn direct_stream_frame(
     Ok(frame)
 }
 
-/// Enqueues committed endpoint records before their acknowledgement, outside
-/// the flows lock. A failed subscriber cannot affect another or the write.
+/// Enqueues committed endpoint records, each keyed by the stream record it is
+/// forwarded as, before their acknowledgement, outside the flows lock.
+///
+/// Only semi-supervised subscriptions receive them. A subscriber whose
+/// channel already holds `ENDPOINT_PENDING_FRAME_LIMIT` frames not yet taken
+/// misses the record, which is counted and warned about for it, while every
+/// other subscriber of the record still receives it; nothing here waits for a
+/// subscriber. A failed subscriber cannot affect another or the write.
 pub(super) async fn notify_endpoint_stream(
     channels: &StreamDirectChannels,
-    records: Vec<crate::storage::endpoint::EndpointRecordRow>,
+    records: Vec<(
+        RequestStreamRecord,
+        crate::storage::endpoint::EndpointRecordRow,
+    )>,
 ) {
     if records.is_empty() {
         return;
@@ -1020,16 +1122,15 @@ pub(super) async fn notify_endpoint_stream(
     let mut closed = Vec::new();
     {
         let channels = channels.read().await;
-        for record in records {
-            let network_key =
-                NetworkKey::new(&record.sensor, RequestStreamRecord::EndpointHostState);
+        for (record_type, record) in records {
+            let network_key = NetworkKey::new(&record.sensor, record_type);
             for (key, sender) in channels.iter() {
-                if !key.matches_network_key(&network_key) {
+                if !key.is_semi_supervised() || !key.matches_network_key(&network_key) {
                     continue;
                 }
                 match direct_stream_frame(key, &record.value, record.timestamp, &record.sensor) {
                     Ok(frame) => {
-                        if sender.send(frame).is_err() {
+                        if sender.send_bounded(frame, record_type).is_err() {
                             warn!(?key, "Endpoint subscriber channel is closed; removing it");
                             closed.push((key.clone(), sender.clone()));
                         }
@@ -1076,7 +1177,7 @@ where
     };
     let channel_keys = msg.channel_keys(sensor.as_deref(), record_type)?;
 
-    let (send, mut recv) = unbounded_channel::<Vec<u8>>();
+    let (send, mut recv) = stream_channel(subscription.clone());
     let iter = snapshot_and_register(
         &store,
         &msg,
@@ -1123,7 +1224,7 @@ async fn snapshot_and_register<'db, T, N>(
     kind: Option<String>,
     stream_direct_channels: &StreamDirectChannels,
     channel_keys: &[StreamChannelKey],
-    send: &UnboundedSender<Vec<u8>>,
+    send: &StreamSender,
 ) -> Result<Option<Box<dyn Iterator<Item = Result<KeyValue<T>>> + Send + 'db>>>
 where
     T: DeserializeOwned + Send + 'db,
@@ -1220,7 +1321,7 @@ where
 ///
 /// The loop ends on cancellation, on a failure to write to the client's QUIC
 /// stream, or on the client disconnecting. It deliberately does not end on
-/// the channel closing: the caller keeps the original `UnboundedSender` alive
+/// the channel closing: the caller keeps the original `StreamSender` alive
 /// for the whole subscription, so `recv` stays pending even once the last map
 /// entry naming this subscription is gone.
 ///
@@ -1228,13 +1329,19 @@ where
 /// awaits that depend on a remote party — the channel receive that only a
 /// matching record ends, and the QUIC write a client that stopped reading can
 /// stall — carry their own cancellation branch.
+///
+/// Both also carry a tick that logs the warnings about records the endpoint
+/// path dropped for this subscriber that have come due, so that a count left
+/// after the last drop is still reported while the subscriber stays stalled.
 async fn forward_realtime_records(
     sender: &mut SendStream,
-    recv: &mut UnboundedReceiver<Vec<u8>>,
+    recv: &mut StreamReceiver,
     conn: &Connection,
     token: &CancellationToken,
     subscription: &str,
 ) {
+    let mut dropped_report = interval(DROPPED_RECORDS_WARNING_INTERVAL);
+    dropped_report.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         let buf = select! {
             biased;
@@ -1247,19 +1354,30 @@ async fn forward_realtime_records(
 
             Some(buf) = recv.recv() => buf,
             _ = conn.closed() => break,
+            _ = dropped_report.tick() => {
+                recv.report_dropped();
+                continue;
+            }
         };
 
         // Storage order defines eligibility, regardless of timestamp. This also
         // delivers negative timestamps to semi-supervised subscriptions, which
         // the previous default last_ts = 0 filter dropped.
 
-        // Cancellation branch. The record being written is dropped
-        // mid-frame; the client detects the truncated stream, and the
-        // cleanup the caller owes still runs.
-        let sent = select! {
-            biased;
-            () = token.cancelled() => break,
-            sent = frame::send_bytes(sender, &buf) => sent,
+        // The write is pinned once and polled to completion across ticks, so
+        // a tick never drops a partly written frame.
+        let write = frame::send_bytes(sender, &buf);
+        tokio::pin!(write);
+        let sent = loop {
+            select! {
+                biased;
+                // Cancellation branch. The record being written is dropped
+                // mid-frame; the client detects the truncated stream, and the
+                // cleanup the caller owes still runs.
+                () = token.cancelled() => return,
+                sent = &mut write => break sent,
+                _ = dropped_report.tick() => recv.report_dropped(),
+            }
         };
         if let Err(e) = sent {
             debug!(
@@ -1280,7 +1398,7 @@ async fn forward_realtime_records(
 async fn remove_owned_channel_keys(
     stream_direct_channels: &StreamDirectChannels,
     channel_keys: &[StreamChannelKey],
-    owned_sender: &UnboundedSender<Vec<u8>>,
+    owned_sender: &StreamSender,
 ) {
     let mut channels = stream_direct_channels.write().await;
     for c_key in channel_keys {

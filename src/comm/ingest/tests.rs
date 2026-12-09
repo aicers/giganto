@@ -1999,7 +1999,8 @@ async fn sysmon_records_with_an_endpoint_header_reach_stream_subscribers_unchang
         ),
     ];
     for (kind, record_type, bytes) in cases {
-        let (subscriber, mut subscription) = mpsc::unbounded_channel();
+        let (subscriber, mut subscription) =
+            crate::comm::stream_channel::stream_channel("test".to_string());
         harness.server.stream_direct_channels.write().await.insert(
             StreamChannelKey::SemiSupervised {
                 publisher_sensor: "semi-supervised".to_string(),
@@ -2028,6 +2029,141 @@ async fn sysmon_records_with_an_endpoint_header_reach_stream_subscribers_unchang
             subscription.try_recv().is_err(),
             "{kind:?} forwarded more than once"
         );
+        send.finish().expect("failed to shutdown stream");
+    }
+    harness.shutdown(b"done").await;
+}
+
+/// The Sysmon stream records only the endpoint entry forwards.
+const ENDPOINT_ONLY_SYSMON_RECORDS: [RequestStreamRecord; 20] = [
+    RequestStreamRecord::ProcessCreate,
+    RequestStreamRecord::FileCreateTime,
+    RequestStreamRecord::NetworkConnect,
+    RequestStreamRecord::ProcessTerminate,
+    RequestStreamRecord::DriverLoad,
+    RequestStreamRecord::ImageLoad,
+    RequestStreamRecord::CreateRemoteThread,
+    RequestStreamRecord::RawAccessRead,
+    RequestStreamRecord::ProcessAccess,
+    RequestStreamRecord::RegistryObjectAddDel,
+    RequestStreamRecord::RegistryValueSet,
+    RequestStreamRecord::RegistryKeyRename,
+    RequestStreamRecord::FileCreateStreamHash,
+    RequestStreamRecord::PipeEvent,
+    RequestStreamRecord::DnsQuery,
+    RequestStreamRecord::ProcessTamper,
+    RequestStreamRecord::FileDeleteDetected,
+    RequestStreamRecord::SysmonServiceStateChange,
+    RequestStreamRecord::SysmonConfigChange,
+    RequestStreamRecord::SysmonError,
+];
+
+#[tokio::test]
+async fn sensor_port_sysmon_records_of_endpoint_only_kinds_are_not_forwarded() {
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let mut subscriptions = Vec::new();
+    {
+        let mut channels = harness.server.stream_direct_channels.write().await;
+        for record_type in ENDPOINT_ONLY_SYSMON_RECORDS {
+            for target_sensor in [test_sensor_name(), "all".to_string()] {
+                let (subscriber, subscription) =
+                    crate::comm::stream_channel::stream_channel("test".to_string());
+                channels.insert(
+                    StreamChannelKey::SemiSupervised {
+                        publisher_sensor: "semi-supervised".to_string(),
+                        target_sensor,
+                        record_type,
+                    },
+                    subscriber,
+                );
+                subscriptions.push((record_type, subscription));
+            }
+        }
+    }
+
+    let mut ingested = 0;
+    for case in single_event_cases() {
+        let forwarded_as = ENDPOINT_ONLY_SYSMON_RECORDS
+            .into_iter()
+            .find(|record_type| record_type.raw_event_kind() == Some(case.kind));
+        if forwarded_as.is_none() {
+            continue;
+        }
+        let (mut send, mut recv) = harness.open_bi().await;
+        send_record_header(&mut send, case.kind).await.unwrap();
+        let timestamp = next_timestamp();
+        let ack = send_batch_and_receive_ack(&mut send, &mut recv, &[(timestamp, case.body)]).await;
+        assert_eq!(ack, timestamp, "{}", case.name);
+        send.finish().expect("failed to shutdown stream");
+        ingested += 1;
+    }
+    // Every Sysmon kind the sensor port accepts but FileCreate and FileDelete.
+    assert_eq!(ingested, 12);
+    for (record_type, subscription) in &mut subscriptions {
+        assert!(
+            subscription.try_recv().is_err(),
+            "a sensor-port record reached a {record_type:?} subscriber"
+        );
+    }
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn sensor_port_file_create_and_delete_are_forwarded_past_the_endpoint_bound() {
+    use crate::comm::stream_channel::ENDPOINT_PENDING_FRAME_LIMIT;
+    use crate::graphql::endpoint_header::fixtures::{file_create, file_delete, full_header};
+
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let cases = [
+        (
+            RawEventKind::FileCreate,
+            RequestStreamRecord::FileCreate,
+            bincode::serialize(&file_create(Some(full_header()))).unwrap(),
+        ),
+        (
+            RawEventKind::FileDelete,
+            RequestStreamRecord::FileDelete,
+            bincode::serialize(&file_delete(Some(full_header()))).unwrap(),
+        ),
+    ];
+    for (kind, record_type, bytes) in cases {
+        let (subscriber, mut subscription) =
+            crate::comm::stream_channel::stream_channel("test".to_string());
+        // A subscriber that has not taken anything, its channel already past
+        // the endpoint entry's bound.
+        for _ in 0..=ENDPOINT_PENDING_FRAME_LIMIT {
+            subscriber.send(Vec::new()).unwrap();
+        }
+        harness.server.stream_direct_channels.write().await.insert(
+            StreamChannelKey::SemiSupervised {
+                publisher_sensor: "semi-supervised".to_string(),
+                target_sensor: test_sensor_name(),
+                record_type,
+            },
+            subscriber.clone(),
+        );
+
+        let (mut send, mut recv) = harness.open_bi().await;
+        send_record_header(&mut send, kind).await.unwrap();
+        let timestamp = next_timestamp();
+        let ack =
+            send_batch_and_receive_ack(&mut send, &mut recv, &[(timestamp, bytes.clone())]).await;
+        assert_eq!(ack, timestamp);
+
+        assert_eq!(subscriber.pending(), ENDPOINT_PENDING_FRAME_LIMIT + 2);
+        assert_eq!(subscriber.dropped(record_type), 0);
+        for _ in 0..=ENDPOINT_PENDING_FRAME_LIMIT {
+            assert_eq!(subscription.try_recv().unwrap(), Vec::<u8>::new());
+        }
+        let frame = subscription
+            .try_recv()
+            .unwrap_or_else(|e| panic!("no {kind:?} record forwarded: {e}"));
+        assert_eq!(
+            decode_semi_supervised_frame(&frame),
+            (timestamp, test_sensor_name(), bytes),
+        );
+        assert!(subscription.try_recv().is_err());
+        assert_eq!(subscriber.pending(), 0);
         send.finish().expect("failed to shutdown stream");
     }
     harness.shutdown(b"done").await;
@@ -2374,7 +2510,9 @@ async fn a_failed_lookup_ends_the_stream_without_an_ack() {
 
 /// Returns the timestamp and event of every payload forwarded to
 /// `subscription` so far.
-fn drain_forwarded(subscription: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<(i64, Vec<u8>)> {
+fn drain_forwarded(
+    subscription: &mut crate::comm::stream_channel::StreamReceiver,
+) -> Vec<(i64, Vec<u8>)> {
     let mut forwarded = Vec::new();
     while let Ok(payload) = subscription.try_recv() {
         let (time, rest) = payload.split_at(8);
@@ -2391,7 +2529,8 @@ fn drain_forwarded(subscription: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<(
 #[tokio::test]
 async fn direct_stream_subscribers_receive_the_stored_timestamps() {
     let harness = TestHarness::with_ack_transmission(1).await;
-    let (subscriber, mut subscription) = mpsc::unbounded_channel();
+    let (subscriber, mut subscription) =
+        crate::comm::stream_channel::stream_channel("test".to_string());
     harness.server.stream_direct_channels.write().await.insert(
         StreamChannelKey::TimeSeriesGenerator {
             id: "collision-test".to_string(),
@@ -2434,7 +2573,8 @@ async fn direct_stream_subscribers_receive_the_stored_timestamps() {
 #[tokio::test]
 async fn a_resent_batch_is_stored_and_forwarded_once() {
     let harness = TestHarness::with_ack_transmission(1).await;
-    let (subscriber, mut subscription) = mpsc::unbounded_channel();
+    let (subscriber, mut subscription) =
+        crate::comm::stream_channel::stream_channel("test".to_string());
     harness.server.stream_direct_channels.write().await.insert(
         StreamChannelKey::TimeSeriesGenerator {
             id: "resend-test".to_string(),
@@ -2763,7 +2903,8 @@ async fn a_log_frame_keeps_the_events_before_an_undecodable_one() {
 async fn a_collision_at_the_largest_timestamp_is_dropped_and_logged() {
     let (logs, _guard) = capture_logs();
     let harness = TestHarness::with_ack_transmission(1).await;
-    let (subscriber, mut subscription) = mpsc::unbounded_channel();
+    let (subscriber, mut subscription) =
+        crate::comm::stream_channel::stream_channel("test".to_string());
     harness.server.stream_direct_channels.write().await.insert(
         StreamChannelKey::TimeSeriesGenerator {
             id: "overflow-test".to_string(),
@@ -4989,7 +5130,8 @@ async fn arp_collisions_preserve_frames_and_stream_sensor_isolation() {
         "all".to_string(),
         "other-sensor".to_string(),
     ] {
-        let (subscriber, subscription) = mpsc::unbounded_channel();
+        let (subscriber, subscription) =
+            crate::comm::stream_channel::stream_channel("test".to_string());
         harness.server.stream_direct_channels.write().await.insert(
             StreamChannelKey::SemiSupervised {
                 publisher_sensor: "arp-subscriber".to_string(),
@@ -5174,7 +5316,8 @@ async fn tcp_syn_collisions_preserve_frames_and_stream_sensor_isolation() {
         "all".to_string(),
         "other-sensor".to_string(),
     ] {
-        let (subscriber, subscription) = mpsc::unbounded_channel();
+        let (subscriber, subscription) =
+            crate::comm::stream_channel::stream_channel("test".to_string());
         harness.server.stream_direct_channels.write().await.insert(
             StreamChannelKey::SemiSupervised {
                 publisher_sensor: "tcp_syn-subscriber".to_string(),
@@ -5242,7 +5385,8 @@ async fn dhcpv6_collisions_preserve_frames_and_stream_sensor_isolation() {
         "all".to_string(),
         "other-sensor".to_string(),
     ] {
-        let (subscriber, subscription) = mpsc::unbounded_channel();
+        let (subscriber, subscription) =
+            crate::comm::stream_channel::stream_channel("test".to_string());
         harness.server.stream_direct_channels.write().await.insert(
             StreamChannelKey::SemiSupervised {
                 publisher_sensor: "dhcpv6-subscriber".to_string(),
@@ -5310,7 +5454,8 @@ async fn mdns_collisions_preserve_frames_and_stream_sensor_isolation() {
         "all".to_string(),
         "other-sensor".to_string(),
     ] {
-        let (subscriber, subscription) = mpsc::unbounded_channel();
+        let (subscriber, subscription) =
+            crate::comm::stream_channel::stream_channel("test".to_string());
         harness.server.stream_direct_channels.write().await.insert(
             StreamChannelKey::SemiSupervised {
                 publisher_sensor: "mdns-subscriber".to_string(),
@@ -5388,7 +5533,8 @@ async fn nbns_collisions_preserve_frames_and_stream_sensor_isolation() {
         "all".to_string(),
         "other-sensor".to_string(),
     ] {
-        let (subscriber, subscription) = mpsc::unbounded_channel();
+        let (subscriber, subscription) =
+            crate::comm::stream_channel::stream_channel("test".to_string());
         harness.server.stream_direct_channels.write().await.insert(
             StreamChannelKey::SemiSupervised {
                 publisher_sensor: "nbns-subscriber".to_string(),
@@ -5466,7 +5612,8 @@ async fn ssdp_collisions_preserve_frames_and_stream_sensor_isolation() {
         "all".to_string(),
         "other-sensor".to_string(),
     ] {
-        let (subscriber, subscription) = mpsc::unbounded_channel();
+        let (subscriber, subscription) =
+            crate::comm::stream_channel::stream_channel("test".to_string());
         harness.server.stream_direct_channels.write().await.insert(
             StreamChannelKey::SemiSupervised {
                 publisher_sensor: "ssdp-subscriber".to_string(),
@@ -5544,7 +5691,8 @@ async fn llmnr_collisions_preserve_frames_and_stream_sensor_isolation() {
         "all".to_string(),
         "other-sensor".to_string(),
     ] {
-        let (subscriber, subscription) = mpsc::unbounded_channel();
+        let (subscriber, subscription) =
+            crate::comm::stream_channel::stream_channel("test".to_string());
         harness.server.stream_direct_channels.write().await.insert(
             StreamChannelKey::SemiSupervised {
                 publisher_sensor: "llmnr-subscriber".to_string(),

@@ -2,6 +2,7 @@ pub(crate) mod endpoint;
 pub(crate) mod ingest;
 pub(crate) mod peer;
 pub(crate) mod publish;
+pub(crate) mod stream_channel;
 pub(crate) mod stream_channel_key;
 
 use std::{
@@ -17,7 +18,7 @@ use rustls::pki_types::{
     CertificateDer, PrivateKeyDer,
     pem::{PemObject, SectionKind},
 };
-use tokio::sync::{RwLock, mpsc::UnboundedSender};
+use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 use tracing::warn;
@@ -35,9 +36,9 @@ const REFUSAL_READ_GRACE: Duration = Duration::from_secs(5);
 pub type PcapSensors = Arc<RwLock<HashMap<String, Vec<Connection>>>>;
 pub type IngestSensors = Arc<RwLock<HashSet<String>>>;
 pub type RunTimeIngestSensors = Arc<RwLock<HashMap<String, DateTime>>>;
-use self::stream_channel_key::StreamChannelKey;
+use self::{stream_channel::StreamSender, stream_channel_key::StreamChannelKey};
 
-pub(crate) type StreamDirectChannelMap = HashMap<StreamChannelKey, UnboundedSender<Vec<u8>>>;
+pub(crate) type StreamDirectChannelMap = HashMap<StreamChannelKey, StreamSender>;
 pub type StreamDirectChannels = Arc<RwLock<StreamDirectChannelMap>>;
 
 /// Parses PEM-encoded certificates and returns a certificate chain.
@@ -141,10 +142,7 @@ pub(crate) fn new_runtime_ingest_sensors() -> RunTimeIngestSensors {
 }
 
 pub(crate) fn new_stream_direct_channels() -> StreamDirectChannels {
-    Arc::new(RwLock::new(HashMap::<
-        StreamChannelKey,
-        UnboundedSender<Vec<u8>>,
-    >::new()))
+    Arc::new(RwLock::new(StreamDirectChannelMap::new()))
 }
 
 pub(crate) fn new_peers_data(peers_list: Option<HashSet<PeerIdentity>>) -> (Peers, PeerIdents) {
@@ -602,7 +600,7 @@ gk8wqEpSd+WAAbO1LQBAyBjZWqqrpw7828tkUf7a\n\
         use super::stream_channel_key::StreamChannelKey;
 
         let channels = new_stream_direct_channels();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = super::stream_channel::stream_channel("test".to_string());
         let key = StreamChannelKey::SemiSupervised {
             publisher_sensor: "pub".to_string(),
             target_sensor: "channel1".to_string(),

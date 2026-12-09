@@ -68,6 +68,11 @@ impl StreamChannelKey {
         sensor_match && *record_type == network_key.record_type
     }
 
+    /// Returns whether this key routes to a semi-supervised subscription.
+    pub(crate) fn is_semi_supervised(&self) -> bool {
+        matches!(self, Self::SemiSupervised { .. })
+    }
+
     /// Returns whether the direct-stream payload embeds the publisher sensor.
     pub(crate) fn embeds_publisher_sensor_in_payload(&self) -> bool {
         matches!(self, Self::SemiSupervised { .. })

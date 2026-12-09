@@ -15,6 +15,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use giganto_client::publish::stream::RequestStreamRecord;
 use jiff::Timestamp;
 use senta_protocol::telemetry::{
     LastStored, ReceiverChange, ReceiverConnection, ReceiverEntryState, ReceiverFlowKey,
@@ -31,7 +32,10 @@ use crate::storage::{
     endpoint::{EndpointBatch, EndpointChange, EndpointRecordRow, LossReason, StoredStream},
 };
 
-const HOST_STATE_CF: &str = "endpoint host state";
+/// A stored record to forward to real-time subscribers, with the stream
+/// record it is forwarded as. The row's timestamp is the time of the key it
+/// was stored under.
+pub(crate) type Notification = (RequestStreamRecord, EndpointRecordRow);
 
 /// The telemetry streams of the generation's entry: the `ReceiverStream`
 /// lock.
@@ -77,7 +81,7 @@ pub(super) enum Handled {
         /// that write stored at least one record.
         stored_at: Option<Timestamp>,
         /// Publishable records from every successful write of this call.
-        notifications: Vec<EndpointRecordRow>,
+        notifications: Vec<Notification>,
     },
 }
 
@@ -314,7 +318,7 @@ pub(crate) struct EndpointStore {
     /// [`EndpointFlows::handle`].
     stored_at: Cell<Option<Timestamp>>,
     /// Collected after each successful synced write, drained after receive.
-    notifications: Cell<Vec<EndpointRecordRow>>,
+    notifications: Cell<Vec<Notification>>,
     #[cfg(test)]
     controls: std::sync::Arc<tests::Controls>,
 }
@@ -422,11 +426,11 @@ impl EndpointStore {
         if !stored.is_empty() {
             self.stored_at.set(Some(received));
         }
-        self.notifications.get_mut().extend(
-            stored
-                .into_iter()
-                .filter(|row| row.column_family == HOST_STATE_CF),
-        );
+        self.notifications
+            .get_mut()
+            .extend(stored.into_iter().filter_map(|row| {
+                convert::stream_record(row.column_family).map(|record_type| (record_type, row))
+            }));
         Ok(())
     }
 }
