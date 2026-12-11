@@ -4,6 +4,17 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.1](https://github.com/aicers/giganto/compare/0.40.0...0.40.1) - 2026-12-11
+
+### Added
+
+- forward endpoint host records to real-time subscribers ([#2118](https://github.com/aicers/giganto/pull/2118))
+
+### Other
+
+- *(deps)* update Cargo.lock ([#2123](https://github.com/aicers/giganto/pull/2123))
+- *(deps)* update Cargo.lock ([#2121](https://github.com/aicers/giganto/pull/2121))
+
 ## [0.40.0](https://github.com/aicers/giganto/compare/0.39.0...0.40.0) - 2026-12-08
 
 ### Added
