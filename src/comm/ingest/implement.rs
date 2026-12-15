@@ -40,6 +40,11 @@ pub trait EventFilter {
     fn etw(&self) -> Option<&Etw> {
         None
     }
+    /// Returns the Windows event log record when present.
+    #[must_use]
+    fn windows_event_log(&self) -> Option<&WindowsEventLog> {
+        None
+    }
     fn data_type(&self) -> String;
     fn orig_addr(&self) -> Option<IpAddr>;
     fn resp_addr(&self) -> Option<IpAddr>;
@@ -1369,7 +1374,7 @@ macro_rules! impl_endpoint_log_event_filter {
 }
 
 impl_endpoint_log_event_filter!(
-    WindowsEventLog => "endpoint windows event log";
+    WindowsEventLog => "endpoint windows event log", windows_event_log;
     Journald => "endpoint journald";
     Auditd => "endpoint auditd";
     Amsi => "endpoint amsi", amsi;

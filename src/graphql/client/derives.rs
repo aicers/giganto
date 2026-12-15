@@ -724,11 +724,15 @@ pub struct SearchProcessAccessEvents;
 )]
 pub struct SearchRegistryObjectAddDelEvents;
 
+// `skip_serializing_none` on the three endpoint log queries keeps a relayed
+// request free of the filter fields the client did not set, so that a peer of
+// an earlier 0.40 release, which does not know them, accepts it.
 #[derive(GraphQLQuery)]
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/endpoint_windows_event_log_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    skip_serializing_none
 )]
 pub struct EndpointWindowsEventLogEvents;
 
@@ -736,7 +740,8 @@ pub struct EndpointWindowsEventLogEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/endpoint_journald_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    skip_serializing_none
 )]
 pub struct EndpointJournaldEvents;
 
@@ -744,7 +749,8 @@ pub struct EndpointJournaldEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/endpoint_auditd_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    skip_serializing_none
 )]
 pub struct EndpointAuditdEvents;
 

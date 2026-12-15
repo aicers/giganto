@@ -2030,6 +2030,27 @@ input EndpointLogFilter {
 	The endpoint ID the records are stored under.
 	"""
 	sensor: String!
+	"""
+	Channel
+	
+	Applies to Windows event log records only. Returns records whose
+	channel equals this value exactly (case-sensitive).
+	"""
+	channel: String
+	"""
+	Provider
+	
+	Applies to Windows event log records only. Returns records whose
+	provider equals this value exactly (case-sensitive).
+	"""
+	provider: String
+	"""
+	Event IDs
+	
+	Applies to Windows event log records only. Returns records whose event
+	ID is one of these values. An empty list matches no record.
+	"""
+	eventIds: [Int!]
 }
 
 """

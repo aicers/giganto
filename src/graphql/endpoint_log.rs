@@ -19,6 +19,7 @@ use super::{
     FromKeyValue, RawEventFilter, StringNumberU64, TimeRange, endpoint_header::EndpointHeader,
     endpoint_header::to_hex, get_time_from_key, handle_paged_events, paged_events_in_cluster,
 };
+use crate::comm::ingest::implement::EventFilter;
 use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
 use crate::graphql::client::{
@@ -29,6 +30,11 @@ use crate::graphql::client::{
     },
 };
 use crate::storage::{Database, KeyExtractor};
+
+/// The error a journald or auditd query returns when given a Windows event
+/// log filter field.
+const WINDOWS_EVENT_LOG_FIELDS_ONLY: &str =
+    "channel, provider and eventIds filter Windows event log records only";
 
 #[derive(Default)]
 pub(super) struct EndpointLogQuery;
@@ -41,6 +47,37 @@ pub struct EndpointLogFilter {
     ///
     /// The endpoint ID the records are stored under.
     sensor: String,
+    /// Channel
+    ///
+    /// Applies to Windows event log records only. Returns records whose
+    /// channel equals this value exactly (case-sensitive).
+    channel: Option<String>,
+    /// Provider
+    ///
+    /// Applies to Windows event log records only. Returns records whose
+    /// provider equals this value exactly (case-sensitive).
+    provider: Option<String>,
+    /// Event IDs
+    ///
+    /// Applies to Windows event log records only. Returns records whose event
+    /// ID is one of these values. An empty list matches no record.
+    event_ids: Option<Vec<i32>>,
+}
+
+impl EndpointLogFilter {
+    /// Returns whether any of the Windows event log fields is present.
+    fn has_windows_event_log_fields(&self) -> bool {
+        self.channel.is_some() || self.provider.is_some() || self.event_ids.is_some()
+    }
+
+    /// Rejects the Windows event log fields on a query of another record
+    /// kind, where they would mean nothing.
+    fn reject_windows_event_log_fields(&self) -> Result<()> {
+        if self.has_windows_event_log_fields() {
+            return Err(WINDOWS_EVENT_LOG_FIELDS_ONLY.into());
+        }
+        Ok(())
+    }
 }
 
 impl KeyExtractor for EndpointLogFilter {
@@ -62,6 +99,26 @@ impl KeyExtractor for EndpointLogFilter {
 }
 
 impl RawEventFilter for EndpointLogFilter {
+    fn check_record<T: EventFilter>(&self, record: &T) -> bool {
+        if !self.has_windows_event_log_fields() {
+            return true;
+        }
+        record.windows_event_log().is_some_and(|record| {
+            self.channel
+                .as_ref()
+                .is_none_or(|value| record.channel.as_ref() == Some(value))
+                && self
+                    .provider
+                    .as_ref()
+                    .is_none_or(|value| record.provider.as_ref() == Some(value))
+                && self.event_ids.as_ref().is_none_or(|values| {
+                    record
+                        .event_id
+                        .is_some_and(|id| values.contains(&i32::from(id)))
+                })
+        })
+    }
+
     fn check(
         &self,
         _orig_addr: Option<IpAddr>,
@@ -377,6 +434,7 @@ impl EndpointLogQuery {
         first: Option<i32>,
         last: Option<i32>,
     ) -> Result<Connection<String, EndpointJournaldEvent>> {
+        filter.reject_windows_event_log_fields()?;
         let handler = handle_endpoint_journald_events;
 
         paged_events_in_cluster!(
@@ -405,6 +463,7 @@ impl EndpointLogQuery {
         first: Option<i32>,
         last: Option<i32>,
     ) -> Result<Connection<String, EndpointAuditdEvent>> {
+        filter.reject_windows_event_log_fields()?;
         let handler = handle_endpoint_auditd_events;
 
         paged_events_in_cluster!(
@@ -433,6 +492,11 @@ macro_rules! impl_from_giganto_endpoint_log_filter_for_graphql_client {
                     Self {
                         time: filter.time.map(Into::into),
                         sensor: filter.sensor,
+                        channel: filter.channel,
+                        provider: filter.provider,
+                        event_ids: filter
+                            .event_ids
+                            .map(|ids| ids.into_iter().map(Into::into).collect()),
                     }
                 }
             }

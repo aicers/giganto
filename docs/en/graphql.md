@@ -439,3 +439,19 @@ endpoint header. Process start times use the header event-time string format.
 
 These column families change the stored format: earlier releases of the same
 minor cannot open a database containing them.
+
+## Endpoint Windows event log filters
+
+`endpointWindowsEventLogEvents` takes `sensor` (the endpoint ID), optional
+storage-key `time`, and optional `channel`, `provider` and `eventIds`. The
+filters combine with AND and apply before `first`/`last`/`after`/`before`
+pagination, so records that do not match do not count toward the page.
+`channel` and `provider` match exactly. `eventIds` matches any listed ID; an
+unknown or out-of-range ID matches nothing, and an empty list matches no
+record. A record that lacks a filtered column does not match.
+
+The filters do not reduce what is read: a request reads the endpoint's records
+in the `time` range until the page is full and one more match is found, or the
+range ends, so callers should always give a bounded `time`.
+`endpointJournaldEvents` and `endpointAuditdEvents` reject the three fields. The
+query is relayed to the cluster peer that holds the endpoint, filter included.
