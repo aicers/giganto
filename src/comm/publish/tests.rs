@@ -998,9 +998,13 @@ mod fixtures {
 
         let mut roots = RootCertStore::empty();
         roots.add(cert_der).expect("Failed to add loopback cert");
-        let tls_config = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            crate::server::server_crypto_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("client protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         let mut client_config = quinn::ClientConfig::new(Arc::new(
             quinn::crypto::rustls::QuicClientConfig::try_from(tls_config)
                 .expect("Failed to build loopback client config"),

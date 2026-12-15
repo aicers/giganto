@@ -2414,8 +2414,14 @@ mod tests {
             )
             .await;
 
-            let (_, accepted) =
-                tls_handshake(addr, rustls::ClientConfig::builder(), &updated.certs).await;
+            let builder = rustls::ClientConfig::builder_with_provider(
+                rustls::crypto::CryptoProvider::get_default()
+                    .expect("process crypto provider")
+                    .clone(),
+            )
+            .with_safe_default_protocol_versions()
+            .expect("client protocol versions");
+            let (_, accepted) = tls_handshake(addr, builder, &updated.certs).await;
             let conn = accepted.expect("a default client should complete its handshake");
             let session = conn.get_ref().1;
             assert_eq!(
