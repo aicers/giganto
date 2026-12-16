@@ -1007,7 +1007,11 @@ mod tests {
         key_pem: &[u8],
         ca_pem: &[u8],
     ) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
-        let config = rustls::ClientConfig::builder();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            crate::server::server_crypto_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("client protocol versions");
         let (_, result) =
             tls_handshake(addr, config, &certs_from_pem(cert_pem, key_pem, ca_pem)).await;
         result.expect("TLS handshake")

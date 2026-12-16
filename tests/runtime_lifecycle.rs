@@ -757,13 +757,17 @@ async fn server_leaf_certificate(
                 .add(cert)
                 .map_err(|e| format!("the test CA could not be trusted: {e}"))?;
         }
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_client_auth_cert(
-                certs_from_pem(&pki.node_cert_pem),
-                key_from_pem(&pki.node_key_pem),
-            )
-            .map_err(|e| format!("the mTLS client configuration could not be built: {e}"))?;
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("client protocol versions")
+        .with_root_certificates(roots)
+        .with_client_auth_cert(
+            certs_from_pem(&pki.node_cert_pem),
+            key_from_pem(&pki.node_key_pem),
+        )
+        .map_err(|e| format!("the mTLS client configuration could not be built: {e}"))?;
         let tcp = tokio::net::TcpStream::connect(addr)
             .await
             .map_err(|e| format!("the GraphQL TCP connection to {addr} failed: {e}"))?;
@@ -810,13 +814,17 @@ fn sensor_client_config(pki: &TestPki) -> quinn::ClientConfig {
     for cert in certs_from_pem(&pki.ca_pem) {
         roots.add(cert).expect("trust the test CA");
     }
-    let tls = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_client_auth_cert(
-            certs_from_pem(&pki.sensor_cert_pem),
-            key_from_pem(&pki.sensor_key_pem),
-        )
-        .expect("build the sensor TLS configuration");
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("client protocol versions")
+    .with_root_certificates(roots)
+    .with_client_auth_cert(
+        certs_from_pem(&pki.sensor_cert_pem),
+        key_from_pem(&pki.sensor_key_pem),
+    )
+    .expect("build the sensor TLS configuration");
     quinn::ClientConfig::new(Arc::new(
         QuicClientConfig::try_from(tls).expect("build the sensor QUIC configuration"),
     ))

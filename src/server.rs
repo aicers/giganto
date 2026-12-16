@@ -463,15 +463,18 @@ fn parse_bootroot_dns_identity(dns_name: &str) -> Option<BootrootIdentity> {
 /// Builds the TLS configuration of Giganto's clients to its peers, trusting
 /// only `certs.root` and presenting `certs.certs`.
 ///
-/// It is built on the process default provider, which `main` sets to
-/// [`server_crypto_provider`]. The server's certificate is verified by rustls's
-/// webpki verifier against the server name the connection is made to.
+/// It uses [`server_crypto_provider`] and TLS 1.3. The server's certificate is
+/// verified by rustls's webpki verifier against the server name the connection
+/// is made to.
 ///
 /// # Errors
 ///
-/// Returns an error if the client certificate and key cannot be used.
+/// Returns an error if the protocol versions, client certificate, or key cannot
+/// be used.
 pub(crate) fn tls_client_config(certs: &Certs) -> Result<rustls::ClientConfig> {
-    rustls::ClientConfig::builder()
+    rustls::ClientConfig::builder_with_provider(Arc::new(server_crypto_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .context("failed to configure TLS protocol versions")?
         .with_root_certificates(certs.root.clone())
         .with_client_auth_cert(certs.certs.clone(), certs.key.clone_key())
         .context("client config error")
