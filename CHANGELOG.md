@@ -4,6 +4,21 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.2](https://github.com/aicers/giganto/compare/0.40.1...0.40.2) - 2026-12-16
+
+### Added
+
+- filter endpoint Windows event log queries by channel, provider and event ID ([#2127](https://github.com/aicers/giganto/pull/2127))
+
+### Fixed
+
+- *(rustls)* avoid deprecated client config builder ([#2131](https://github.com/aicers/giganto/pull/2131))
+
+### Other
+
+- *(deps)* update jobserver to 0.1.36 ([#2135](https://github.com/aicers/giganto/pull/2135))
+- *(deps)* update Cargo.lock ([#2133](https://github.com/aicers/giganto/pull/2133))
+
 ## [0.40.1](https://github.com/aicers/giganto/compare/0.40.0...0.40.1) - 2026-12-11
 
 ### Added
