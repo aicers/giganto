@@ -115,10 +115,12 @@ impl RawEventFilter for SysmonEventFilter {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessCreateEvent,
+
     process_create_events::ProcessCreateEventsProcessCreateEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnProcessCreateEvent
 ]))]
-struct ProcessCreateEvent {
+pub(super) struct ProcessCreateEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -159,10 +161,12 @@ struct ProcessCreateEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileCreationTimeChangedEvent,
+
     file_create_time_events::FileCreateTimeEventsFileCreateTimeEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnFileCreationTimeChangedEvent
 ]))]
-struct FileCreationTimeChangedEvent {
+pub(super) struct FileCreationTimeChangedEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -183,10 +187,12 @@ struct FileCreationTimeChangedEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnNetworkConnectionEvent,
+
     network_connect_events::NetworkConnectEventsNetworkConnectEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnNetworkConnectionEvent
 ]))]
-struct NetworkConnectionEvent {
+pub(super) struct NetworkConnectionEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -216,10 +222,12 @@ struct NetworkConnectionEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessTerminatedEvent,
+
     process_terminate_events::ProcessTerminateEventsProcessTerminateEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnProcessTerminatedEvent
 ]))]
-struct ProcessTerminatedEvent {
+pub(super) struct ProcessTerminatedEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -237,10 +245,12 @@ struct ProcessTerminatedEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnImageLoadedEvent,
+
     image_load_events::ImageLoadEventsImageLoadEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnImageLoadedEvent
 ]))]
-struct ImageLoadedEvent {
+pub(super) struct ImageLoadedEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -268,10 +278,12 @@ struct ImageLoadedEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileCreateEvent,
+
     file_create_events::FileCreateEventsFileCreateEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnFileCreateEvent
 ]))]
-struct FileCreateEvent {
+pub(super) struct FileCreateEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -291,10 +303,12 @@ struct FileCreateEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRegistryValueSetEvent,
+
     registry_value_set_events::RegistryValueSetEventsRegistryValueSetEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnRegistryValueSetEvent
 ]))]
-struct RegistryValueSetEvent {
+pub(super) struct RegistryValueSetEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -315,10 +329,12 @@ struct RegistryValueSetEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRegistryKeyValueRenameEvent,
+
     registry_key_rename_events::RegistryKeyRenameEventsRegistryKeyRenameEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnRegistryKeyValueRenameEvent
 ]))]
-struct RegistryKeyValueRenameEvent {
+pub(super) struct RegistryKeyValueRenameEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -339,10 +355,12 @@ struct RegistryKeyValueRenameEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileCreateStreamHashEvent,
+
     file_create_stream_hash_events::FileCreateStreamHashEventsFileCreateStreamHashEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnFileCreateStreamHashEvent
 ]))]
-struct FileCreateStreamHashEvent {
+pub(super) struct FileCreateStreamHashEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -364,10 +382,12 @@ struct FileCreateStreamHashEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnPipeEventEvent,
+
     pipe_event_events::PipeEventEventsPipeEventEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnPipeEventEvent
 ]))]
-struct PipeEventEvent {
+pub(super) struct PipeEventEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -387,10 +407,12 @@ struct PipeEventEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnDnsEventEvent,
+
     dns_query_events::DnsQueryEventsDnsQueryEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnDnsEventEvent
 ]))]
-struct DnsEventEvent {
+pub(super) struct DnsEventEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -411,10 +433,12 @@ struct DnsEventEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileDeleteEvent,
+
     file_delete_events::FileDeleteEventsFileDeleteEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnFileDeleteEvent
 ]))]
-struct FileDeleteEvent {
+pub(super) struct FileDeleteEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -436,10 +460,12 @@ struct FileDeleteEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessTamperingEvent,
+
     process_tamper_events::ProcessTamperEventsProcessTamperEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnProcessTamperingEvent
 ]))]
-struct ProcessTamperingEvent {
+pub(super) struct ProcessTamperingEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -458,10 +484,12 @@ struct ProcessTamperingEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileDeleteDetectedEvent,
+
     file_delete_detected_events::FileDeleteDetectedEventsFileDeleteDetectedEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnFileDeleteDetectedEvent
 ]))]
-struct FileDeleteDetectedEvent {
+pub(super) struct FileDeleteDetectedEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -482,10 +510,12 @@ struct FileDeleteDetectedEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnDriverLoadEvent,
+
     driver_load_events::DriverLoadEventsDriverLoadEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnDriverLoadEvent
 ]))]
-struct DriverLoadEvent {
+pub(super) struct DriverLoadEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -504,10 +534,12 @@ struct DriverLoadEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnSysmonErrorEvent,
+
     sysmon_error_events::SysmonErrorEventsSysmonErrorEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnSysmonErrorEvent
 ]))]
-struct SysmonErrorEvent {
+pub(super) struct SysmonErrorEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -521,10 +553,12 @@ struct SysmonErrorEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnSysmonConfigChangeEvent,
+
     sysmon_config_change_events::SysmonConfigChangeEventsSysmonConfigChangeEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnSysmonConfigChangeEvent
 ]))]
-struct SysmonConfigChangeEvent {
+pub(super) struct SysmonConfigChangeEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -538,10 +572,12 @@ struct SysmonConfigChangeEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnSysmonServiceStateChangeEvent,
+
     sysmon_service_state_change_events::SysmonServiceStateChangeEventsSysmonServiceStateChangeEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnSysmonServiceStateChangeEvent
 ]))]
-struct SysmonServiceStateChangeEvent {
+pub(super) struct SysmonServiceStateChangeEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -556,10 +592,12 @@ struct SysmonServiceStateChangeEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnCreateRemoteThreadEvent,
+
     create_remote_thread_events::CreateRemoteThreadEventsCreateRemoteThreadEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnCreateRemoteThreadEvent
 ]))]
-struct CreateRemoteThreadEvent {
+pub(super) struct CreateRemoteThreadEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -585,10 +623,12 @@ struct CreateRemoteThreadEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRawAccessReadEvent,
+
     raw_access_read_events::RawAccessReadEventsRawAccessReadEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnRawAccessReadEvent
 ]))]
-struct RawAccessReadEvent {
+pub(super) struct RawAccessReadEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -607,10 +647,12 @@ struct RawAccessReadEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessAccessEvent,
+
     process_access_events::ProcessAccessEventsProcessAccessEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnProcessAccessEvent
 ]))]
-struct ProcessAccessEvent {
+pub(super) struct ProcessAccessEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,
@@ -635,10 +677,12 @@ struct ProcessAccessEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRegistryObjectAddDelEvent,
+
     registry_object_add_del_events::RegistryObjectAddDelEventsRegistryObjectAddDelEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnRegistryObjectAddDelEvent
 ]))]
-struct RegistryObjectAddDelEvent {
+pub(super) struct RegistryObjectAddDelEvent {
     time: DateTime,
     agent_name: String,
     agent_id: String,

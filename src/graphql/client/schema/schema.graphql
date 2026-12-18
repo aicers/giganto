@@ -2110,6 +2110,86 @@ enum EndpointLossReason {
 	CONVERSION_FAILED
 }
 
+type EndpointVerdictDropped {
+	source: String!
+	sourceRuleId: String!
+	count: StringNumberU64!
+}
+
+type EndpointVerdictEvent {
+	time: DateTime!
+	verdictId: String!
+	reason: String!
+	packSha256: String!
+	packVersion: StringNumberU64!
+	hogRevision: StringNumberU64!
+	rule: EndpointVerdictRule
+	matchedKind: Int
+	matchedFields: [String!]!
+	valueTruncated: Boolean
+	dedupKey: String
+	processGuid: String
+	parentProcessGuid: String
+	image: String
+	targetFilename: String
+	sha256: String
+	eventRecordId: StringNumberU64
+	record: EndpointVerdictEvidence
+	recordTruncated: Boolean
+	action: String
+	minute: DateTime
+	dropped: [EndpointVerdictDropped!]!
+	endpoint: EndpointHeader!
+}
+
+type EndpointVerdictEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointVerdictEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointVerdictEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointVerdictEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointVerdictEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+union EndpointVerdictEvidence = ProcessCreateEvent | FileCreationTimeChangedEvent | NetworkConnectionEvent | ProcessTerminatedEvent | DriverLoadEvent | ImageLoadedEvent | CreateRemoteThreadEvent | RawAccessReadEvent | ProcessAccessEvent | FileCreateEvent | RegistryObjectAddDelEvent | RegistryValueSetEvent | RegistryKeyValueRenameEvent | FileCreateStreamHashEvent | PipeEventEvent | DnsEventEvent | FileDeleteEvent | ProcessTamperingEvent | FileDeleteDetectedEvent | SysmonServiceStateChangeEvent | SysmonConfigChangeEvent | SysmonErrorEvent | EndpointWindowsEventLogEvent | EndpointJournaldEvent | EndpointAuditdEvent | EndpointAmsiEvent
+
+input EndpointVerdictFilter {
+	sensor: String!
+	time: TimeRange
+}
+
+type EndpointVerdictRule {
+	source: String!
+	sourceRuleId: String!
+	sourceVersion: String!
+	title: String!
+	severity: String!
+	author: String
+	license: String
+	techniques: [String!]!
+	tactics: [String!]!
+}
+
 """
 A Windows event log record an endpoint sent.
 """
@@ -5109,6 +5189,7 @@ type Query {
 	Returns the ETW records stored for an endpoint.
 	"""
 	endpointEtwRawEvents(filter: EndpointEtwFilter!, after: String, before: String, first: Int, last: Int): EndpointEtwEventConnection!
+	endpointVerdictEvents(filter: EndpointVerdictFilter!, after: String, before: String, first: Int, last: Int): EndpointVerdictEventConnection!
 	"""
 	Returns the host state snapshots an endpoint sent.
 	"""

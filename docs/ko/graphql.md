@@ -343,6 +343,7 @@ Publish 범위 조회와 재조회는 종류 `endpoint_host_state`와 센서로 
 | `endpoint journald` | `Journald` |
 | `endpoint auditd` | `Auditd` |
 | `endpoint amsi` | `Amsi` |
+| `endpoint verdict` | `EndpointVerdict` |
 | `endpoint host state` | `EndpointHostState` |
 
 `endpoint etw` 레코드는 이를 가리키는 `RequestStreamRecord`가 없으므로
@@ -396,6 +397,28 @@ snake_case 본문 필드와 객체 또는 `null`인 `endpoint`가 포함됩니�
 
 이 컬럼 패밀리들은 저장 형식을 변경하므로 같은 마이너 버전의 이전 릴리스는
 이들이 포함된 데이터베이스를 열 수 없습니다.
+
+## 엔드포인트 판정
+
+엔드포인트 진입점은 `endpoint_verdict`(kind 1400, 스키마 1)를 수신하여
+판정과 누락 판정 요약을 `endpoint verdict`에 저장합니다. 보존 정책과
+엔드포인트 ID별 고객 데이터 삭제가 적용됩니다. 두 레코드 모두
+`RequestStreamRecord::EndpointVerdict`로 실시간 구독자에게 전달됩니다.
+센서 포트 수신, Publish 범위 조회, 내보내기는 지원하지 않습니다.
+
+`endpointVerdictEvents(filter, after, before, first, last)`의 필터에는
+필수 `sensor`(엔드포인트 ID)와 선택적 `time` 범위를 지정합니다.
+클러스터에서는 해당 엔드포인트를 보유한 피어로 조회를 전달합니다.
+노드는 저장 필드와 `endpoint`, `rule`, `dropped` 객체를 제공합니다.
+64비트 부호 없는 정수는 문자열이며 `dedupKey`, `packSha256`, `sha256`은
+소문자 16진수입니다. 알 수 없는 `reason`, `action`, 규칙 `source`도
+그대로 반환합니다.
+
+선택적 `record` 유니온은 기존 Sysmon, Windows Event Log, Journald,
+Auditd 또는 AMSI 객체를 반환합니다. 시간은 판정의 저장 시간이며,
+엔드포인트 헤더에는 증거 레코드의 스키마가 들어갑니다. 증거가 없으면
+`record: null`입니다. 잘못된 판정이나 증거는 변환 손실로 처리하며,
+판정과 별도 증거 레코드를 모두 저장하지 않습니다.
 
 ## 엔드포인트 AMSI 및 ETW 레코드
 

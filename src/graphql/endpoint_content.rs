@@ -96,9 +96,11 @@ impl RawEventFilter for EndpointAmsiFilter {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
+crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointAmsiEvent,
+
     endpoint_amsi_raw_events::EndpointAmsiRawEventsEndpointAmsiRawEventsEdgesNode
 ]))]
-struct EndpointAmsiEvent {
+pub(super) struct EndpointAmsiEvent {
     time: DateTime,
     app_name: String,
     app_family: String,

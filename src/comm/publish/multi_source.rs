@@ -1296,6 +1296,10 @@ mod tests {
         assert!(db.endpoint_amsi_store().is_ok());
         assert!(db.endpoint_etw_store().is_ok());
         for (kind, expected) in [
+            (
+                "endpoint_verdict",
+                giganto_client::RawEventKind::EndpointVerdict,
+            ),
             ("endpoint_amsi", giganto_client::RawEventKind::Amsi),
             ("endpoint_etw", giganto_client::RawEventKind::Etw),
         ] {

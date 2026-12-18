@@ -106,7 +106,7 @@ pub(crate) fn graphql_server_config(certs: &Certs) -> Result<Arc<rustls::ServerC
 /// The configuration is senta-protocol's `ingress_server_config`: TLS 1.3
 /// only, over [`server_crypto_provider`], offering `TELEMETRY_ALPN` alone, and
 /// verifying clients with its `EndpointClientVerifier`, which accepts the
-/// self-signed Ed25519 certificate an endpoint presents and checks the
+/// self-signed Ed25519 or ML-DSA-87 certificate an endpoint presents and checks the
 /// handshake signature made with its key. That verification shares nothing
 /// with the module ports' [`tls_server_config`]: endpoints are not issued
 /// certificates by the CA the module ports trust.

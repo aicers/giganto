@@ -11417,7 +11417,7 @@ async fn host_state_time_series_stream_is_refused_without_subscribing_or_sending
 
 /// The stream records only the endpoint entry forwards, other than
 /// `EndpointHostState`.
-const NEW_ENDPOINT_RECORDS: [RequestStreamRecord; 24] = [
+const NEW_ENDPOINT_RECORDS: [RequestStreamRecord; 25] = [
     RequestStreamRecord::ProcessCreate,
     RequestStreamRecord::FileCreateTime,
     RequestStreamRecord::NetworkConnect,
@@ -11442,6 +11442,7 @@ const NEW_ENDPOINT_RECORDS: [RequestStreamRecord; 24] = [
     RequestStreamRecord::Journald,
     RequestStreamRecord::Auditd,
     RequestStreamRecord::Amsi,
+    RequestStreamRecord::EndpointVerdict,
 ];
 
 #[tokio::test]

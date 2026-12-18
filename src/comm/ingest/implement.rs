@@ -1377,6 +1377,7 @@ impl_endpoint_log_event_filter!(
     WindowsEventLog => "endpoint windows event log", windows_event_log;
     Journald => "endpoint journald";
     Auditd => "endpoint auditd";
+    giganto_client::ingest::endpoint_verdict::EndpointVerdict => "endpoint verdict";
     Amsi => "endpoint amsi", amsi;
     Etw => "endpoint etw", etw;
 );

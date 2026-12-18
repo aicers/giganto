@@ -5221,6 +5221,7 @@ async fn sensor_ingest_does_not_accept_new_endpoint_kinds() {
         RawEventKind::SysmonError,
         RawEventKind::Amsi,
         RawEventKind::Etw,
+        RawEventKind::EndpointVerdict,
     ] {
         let (mut send, mut recv) = harness.open_bi().await;
         send_record_header(&mut send, kind).await.unwrap();

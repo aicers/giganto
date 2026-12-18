@@ -8,6 +8,7 @@ pub(crate) mod endpoint_host_state;
 mod endpoint_list;
 mod endpoint_log;
 mod endpoint_status;
+mod endpoint_verdict;
 mod export;
 #[cfg(test)]
 pub(crate) use export::{ExportTestControl, register_export_test_control};
@@ -97,6 +98,7 @@ pub struct Query(
     customer_deletion::CustomerDeletionQuery,
     endpoint_log::EndpointLogQuery,
     endpoint_content::EndpointContentQuery,
+    endpoint_verdict::EndpointVerdictQuery,
     endpoint_host_state::EndpointHostStateQuery,
     endpoint_list::EndpointListQuery,
     endpoint_status::EndpointStatusQuery,
