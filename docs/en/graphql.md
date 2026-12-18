@@ -353,6 +353,7 @@ Every record it stores is forwarded to semi-supervised subscribers under the
 | `endpoint journald` | `Journald` |
 | `endpoint auditd` | `Auditd` |
 | `endpoint amsi` | `Amsi` |
+| `endpoint verdict` | `EndpointVerdict` |
 | `endpoint host state` | `EndpointHostState` |
 
 Records of `endpoint etw` are not forwarded; no `RequestStreamRecord` names
@@ -409,6 +410,30 @@ snake_case and `endpoint` (an object or `null`).
 
 These column families change the stored format: earlier releases of the same
 minor cannot open a database containing them.
+
+## Endpoint verdicts
+
+The endpoint entry accepts `endpoint_verdict` (kind 1400, schema 1) and stores
+verdicts and dropped-verdict summaries in `endpoint verdict`. Retention and
+customer deletion by endpoint ID cover this family. Both records are forwarded
+to semi-supervised subscribers as `RequestStreamRecord::EndpointVerdict`.
+Sensor-port ingest, publish range reads and exports do not accept this kind.
+
+Use `endpointVerdictEvents(filter, after, before, first, last)` with required
+`sensor` (the endpoint ID) and optional `time` range. Cluster queries are routed
+to the peer holding the endpoint. Nodes expose the stored fields, including
+`endpoint`, `rule` and `dropped` objects. Unsigned 64-bit numbers are strings;
+`dedupKey`, `packSha256` and `sha256` are lowercase hexadecimal. Unknown
+`reason`, `action` and rule `source` strings are preserved.
+
+The optional `record` union contains the existing Sysmon, Windows Event Log,
+Journald, Auditd or AMSI object, with the verdict's storage time and the nested
+schema in its endpoint header. Summaries and verdicts without evidence return
+`record: null`. Invalid verdicts or evidence follow conversion-loss handling
+without storing either the verdict or a separate evidence record.
+
+This column family changes the stored format: earlier releases cannot open
+a database containing it.
 
 ## Endpoint AMSI and ETW records
 

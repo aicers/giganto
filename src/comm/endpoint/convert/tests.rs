@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
 
 use pretty_assertions::assert_eq;
+use senta_protocol::telemetry::sysmon::HashEntry;
 use senta_protocol::{
     host::OsInfo,
     telemetry::{ProcessKey, RecordBody},
 };
+use uuid::Uuid;
 
 use super::*;
+use crate::comm::endpoint::receiver::tests::verdict_body;
 
 const ENDPOINT_ID: Uuid = Uuid::from_u128(0x0b1c_2d3e_4f50_6172_8394_a5b6_c7d8_e9f0);
 const ENDPOINT_ID_TEXT: &str = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0";
@@ -971,6 +974,7 @@ fn sample_event(kind: u16) -> EndpointEvent {
     let endpoint = Some(expected_header());
     let unspecified = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
     match kind {
+        kind::ENDPOINT_VERDICT => convert(record(kind, sample_body(kind))).unwrap().event,
         kind::SYSMON_PROCESS_CREATE => EndpointEvent::ProcessCreate(Box::new(ProcessCreate {
             agent_name: agent_name(),
             agent_id: agent_id(),
@@ -1346,6 +1350,7 @@ fn giganto_kind(kind: u16) -> RawEventKind {
         255 => RawEventKind::SysmonError,
         1001 => RawEventKind::Amsi,
         1002 => RawEventKind::Etw,
+        1400 => RawEventKind::EndpointVerdict,
         other => panic!("kind {other} is not accepted"),
     }
 }
@@ -1378,7 +1383,7 @@ fn giganto_kind_numbers_follow_the_table() {
         numbers,
         [
             31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 52, 53, 55, 56,
-            285, 80, 84, 85, 81, 82, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83
+            285, 80, 84, 85, 81, 82, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 86
         ]
     );
 }
@@ -1935,13 +1940,13 @@ fn a_body_time_out_of_range_is_an_error() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn accepted_kinds_are_the_41_kinds_at_schema_1() {
+fn accepted_kinds_are_the_42_kinds_at_schema_1() {
     assert_eq!(
         accepted_kinds(),
         [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 23, 25, 26, 255, 1000,
             1001, 1002, 1100, 1101, 1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309,
-            1310, 1311, 1312, 1313
+            1310, 1311, 1312, 1313, 1400
         ]
         .into_iter()
         .map(|kind| AcceptedKind {
@@ -2028,6 +2033,7 @@ fn append_through_kind_store(db: &crate::storage::Database, kind: RawEventKind, 
             db.sysmon_config_change_store().unwrap().append(key, value)
         }
         RawEventKind::SysmonError => db.sysmon_error_store().unwrap().append(key, value),
+        RawEventKind::EndpointVerdict => db.endpoint_verdict_store().unwrap().append(key, value),
         RawEventKind::Amsi => db.endpoint_amsi_store().unwrap().append(key, value),
         RawEventKind::Etw => db.endpoint_etw_store().unwrap().append(key, value),
         RawEventKind::HostState => db.endpoint_host_state_store().unwrap().append(key, value),
@@ -2107,6 +2113,7 @@ fn decode_like(like: &EndpointEvent, bytes: &[u8]) -> EndpointEvent {
         }
         EndpointEvent::SysmonConfigChange(_) => EndpointEvent::SysmonConfigChange(de(bytes)),
         EndpointEvent::SysmonError(_) => EndpointEvent::SysmonError(de(bytes)),
+        EndpointEvent::EndpointVerdict(_) => EndpointEvent::EndpointVerdict(de(bytes)),
         EndpointEvent::Amsi(_) => EndpointEvent::Amsi(de(bytes)),
         EndpointEvent::Etw(_) => EndpointEvent::Etw(de(bytes)),
         EndpointEvent::HostState(_) => EndpointEvent::HostState(de(bytes)),
@@ -2126,7 +2133,9 @@ fn every_kind_is_stored_as_the_bincode_of_its_struct() {
 
 /// The receiver permits a full envelope without sender-only fields.
 fn sample_body(kind: u16) -> RecordBody {
-    if (1300..=1313).contains(&kind) {
+    if kind == kind::ENDPOINT_VERDICT {
+        RecordBody::encode(&verdict_body()).unwrap()
+    } else if (1300..=1313).contains(&kind) {
         host_body(serde_json::json!({"snapshot": 1, "state": "full", "part": 1, "parts": 1}))
     } else if kind == kind::AMSI_SCAN {
         RecordBody::encode(&amsi_body()).unwrap()
@@ -2758,4 +2767,363 @@ fn amsi_and_etw_reject_missing_required_fields_and_bad_hashes() {
         convert(record(kind::AMSI_SCAN, bad)),
         Err(ConvertError::Body { kind: 1001, .. })
     ));
+}
+
+#[test]
+fn verdict_evidence_uses_each_standalone_converter() {
+    use senta_protocol::telemetry::verdict::VerdictRecord;
+    let kinds: Vec<_> = ACCEPTED_KINDS
+        .into_iter()
+        .filter(|kind| {
+            *kind != kind::ENDPOINT_VERDICT
+                && *kind != kind::WINDOWS_ETW
+                && !(1300..=1313).contains(kind)
+        })
+        .collect();
+    assert_eq!(kinds.len(), 26);
+    for kind in kinds {
+        let mut evidence = record(kind, sample_body(kind));
+        evidence.schema = 7;
+        let standalone = convert(evidence.clone()).unwrap();
+        let mut verdict = verdict_body();
+        verdict.reason = "not_sent".into();
+        verdict.matched_kind = Some(kind);
+        verdict.record = Some(VerdictRecord {
+            schema: evidence.schema,
+            body: evidence.body,
+        });
+        let EndpointEvent::EndpointVerdict(stored) = convert(record(
+            kind::ENDPOINT_VERDICT,
+            RecordBody::encode(&verdict).unwrap(),
+        ))
+        .unwrap()
+        .event
+        else {
+            panic!("verdict")
+        };
+        let nested = stored.record.unwrap();
+        assert_eq!(nested.raw_event_kind(), standalone.kind());
+        // Every variant's bincode contains its discriminant followed by the existing struct.
+        assert_eq!(
+            &bincode::serialize(&nested).unwrap()[4..],
+            standalone.event.to_bincode().unwrap()
+        );
+    }
+}
+
+#[test]
+fn verdict_preserves_fields_and_unknown_strings() {
+    use senta_protocol::telemetry::verdict::{RuleHeader, Severity};
+    let mut body = verdict_body();
+    body.reason = "future_reason".into();
+    body.action = Some("future_action".into());
+    body.rule = Some(RuleHeader {
+        source: "future_source".into(),
+        source_rule_id: "id".into(),
+        source_version: "v1".into(),
+        title: "title".into(),
+        severity: Severity::High,
+        author: None,
+        license: None,
+        techniques: vec![],
+        tactics: vec![],
+    });
+    body.process_guid = Some(GUID_A);
+    body.parent_process_guid = Some(GUID_B);
+    body.sha256 = Some([0xcd; 32]);
+    body.dedup_key = Some(vec![0, 255]);
+    body.matched_fields = Some(vec!["image".into()]);
+    body.value_truncated = Some(true);
+    let EndpointEvent::EndpointVerdict(event) = convert(record(
+        kind::ENDPOINT_VERDICT,
+        RecordBody::encode(&body).unwrap(),
+    ))
+    .unwrap()
+    .event
+    else {
+        panic!("verdict")
+    };
+    assert_eq!(event.reason.to_string(), "future_reason");
+    assert_eq!(event.action.unwrap().to_string(), "future_action");
+    assert_eq!(event.rule.unwrap().source, "future_source");
+    assert_eq!(event.pack_sha256, "ab".repeat(32));
+    assert_eq!(event.sha256, Some("cd".repeat(32)));
+    assert_eq!(event.process_guid.as_deref(), Some(GUID_A_TEXT));
+    assert_eq!(event.parent_process_guid.as_deref(), Some(GUID_B_TEXT));
+    assert_eq!(
+        event.minute,
+        body.minute
+            .map(|time| i64::try_from(time.as_nanosecond()).unwrap())
+    );
+    assert_eq!(event.dropped.len(), 2);
+    body.reason = "fields_excluded".into();
+    assert!(
+        convert(record(
+            kind::ENDPOINT_VERDICT,
+            RecordBody::encode(&body).unwrap()
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
+fn fields_excluded_verdict_preserves_every_field() {
+    use giganto_client::ingest::endpoint_verdict::{EndpointVerdictAction, EndpointVerdictReason};
+    use senta_protocol::telemetry::verdict::{RuleHeader, Severity};
+
+    let body = EndpointVerdictBody {
+        verdict_id: STREAM,
+        reason: "fields_excluded".into(),
+        pack_sha256: [0xab; 32],
+        pack_version: u64::MAX,
+        hog_revision: 42,
+        rule: Some(RuleHeader {
+            source: "future_source".into(),
+            source_rule_id: "rule-id".into(),
+            source_version: "v2".into(),
+            title: "Suspicious process".into(),
+            severity: Severity::High,
+            author: s("Rule author"),
+            license: s("MIT"),
+            techniques: vec!["T1059".into(), "T1059.001".into()],
+            tactics: vec!["execution".into()],
+        }),
+        matched_kind: Some(kind::SYSMON_PROCESS_CREATE),
+        matched_fields: Some(vec!["image".into(), "command_line".into()]),
+        value_truncated: Some(true),
+        dedup_key: Some(vec![0, 0xab, 255]),
+        process_guid: Some(GUID_A),
+        parent_process_guid: Some(GUID_B),
+        image: s("process.exe"),
+        target_filename: s("target.txt"),
+        sha256: Some([0xcd; 32]),
+        event_record_id: Some(u64::MAX),
+        record: None,
+        record_truncated: Some(false),
+        action: s("none"),
+        minute: None,
+        dropped: None,
+    };
+    let EndpointEvent::EndpointVerdict(event) = convert(record(
+        kind::ENDPOINT_VERDICT,
+        RecordBody::encode(&body).unwrap(),
+    ))
+    .unwrap()
+    .event
+    else {
+        panic!("verdict")
+    };
+    assert_eq!(
+        *event,
+        EndpointVerdict {
+            verdict_id: STREAM,
+            reason: EndpointVerdictReason::FieldsExcluded,
+            pack_sha256: "ab".repeat(32),
+            pack_version: u64::MAX,
+            hog_revision: 42,
+            rule: Some(EndpointVerdictRule {
+                source: "future_source".into(),
+                source_rule_id: "rule-id".into(),
+                source_version: "v2".into(),
+                title: "Suspicious process".into(),
+                severity: "high".into(),
+                author: s("Rule author"),
+                license: s("MIT"),
+                techniques: vec!["T1059".into(), "T1059.001".into()],
+                tactics: vec!["execution".into()],
+            }),
+            matched_kind: Some(kind::SYSMON_PROCESS_CREATE),
+            matched_fields: vec!["image".into(), "command_line".into()],
+            value_truncated: Some(true),
+            dedup_key: Some(vec![0, 0xab, 255]),
+            process_guid: s(GUID_A_TEXT),
+            parent_process_guid: s(GUID_B_TEXT),
+            image: s("process.exe"),
+            target_filename: s("target.txt"),
+            sha256: Some("cd".repeat(32)),
+            event_record_id: Some(u64::MAX),
+            record: None,
+            record_truncated: Some(false),
+            action: Some(EndpointVerdictAction::None),
+            minute: None,
+            dropped: vec![],
+            endpoint: expected_header(),
+        }
+    );
+}
+
+#[test]
+fn verdict_summary_preserves_counts_and_absences() {
+    use giganto_client::ingest::endpoint_verdict::EndpointVerdictReason;
+
+    use crate::comm::endpoint::receiver::tests::BASE;
+
+    let mut record = record(
+        kind::ENDPOINT_VERDICT,
+        RecordBody::encode(&verdict_body()).unwrap(),
+    );
+    record.header.process_key = None;
+    let EndpointEvent::EndpointVerdict(event) = convert(record).unwrap().event else {
+        panic!("verdict")
+    };
+    assert_eq!(
+        *event,
+        EndpointVerdict {
+            verdict_id: Uuid::nil(),
+            reason: EndpointVerdictReason::Summary,
+            pack_sha256: "ab".repeat(32),
+            pack_version: u64::MAX,
+            hog_revision: 7,
+            rule: None,
+            matched_kind: None,
+            matched_fields: vec![],
+            value_truncated: None,
+            dedup_key: None,
+            process_guid: None,
+            parent_process_guid: None,
+            image: None,
+            target_filename: None,
+            sha256: None,
+            event_record_id: None,
+            record: None,
+            record_truncated: None,
+            action: None,
+            minute: Some(BASE),
+            dropped: vec![
+                DroppedVerdicts {
+                    source: "sigma_hq".into(),
+                    source_rule_id: "one".into(),
+                    count: 2
+                },
+                DroppedVerdicts {
+                    source: "future".into(),
+                    source_rule_id: "two".into(),
+                    count: u64::MAX
+                },
+            ],
+            endpoint: expected_log_header(),
+        }
+    );
+}
+
+#[test]
+fn verdict_evidence_without_matched_kind_is_refused() {
+    use senta_protocol::telemetry::verdict::VerdictRecord;
+
+    let mut body = verdict_body();
+    body.reason = "not_sent".into();
+    body.record = Some(VerdictRecord {
+        schema: 1,
+        body: sample_body(kind::SYSMON_PROCESS_CREATE),
+    });
+    assert!(matches!(
+        convert(record(
+            kind::ENDPOINT_VERDICT,
+            RecordBody::encode(&body).unwrap()
+        )),
+        Err(ConvertError::Body {
+            kind: kind::ENDPOINT_VERDICT,
+            reason,
+        }) if reason == "nested record has no matched_kind"
+    ));
+}
+
+#[test]
+fn invalid_verdict_evidence_and_times_are_refused() {
+    #[derive(serde::Serialize)]
+    struct InvalidMinute {
+        #[serde(flatten)]
+        body: EndpointVerdictBody,
+        minute: u64,
+    }
+    use senta_protocol::telemetry::verdict::VerdictRecord;
+    for kind in [
+        kind::WINDOWS_ETW,
+        kind::HOST_OS,
+        kind::HOST_PATCH,
+        kind::ENDPOINT_VERDICT,
+        u16::MAX,
+    ] {
+        let mut body = verdict_body();
+        body.matched_kind = Some(kind);
+        body.record = Some(VerdictRecord {
+            schema: 1,
+            body: RecordBody::default(),
+        });
+        assert!(
+            convert(record(
+                kind::ENDPOINT_VERDICT,
+                RecordBody::encode(&body).unwrap()
+            ))
+            .is_err()
+        );
+    }
+    let mut body = verdict_body();
+    body.matched_kind = Some(kind::SYSMON_PROCESS_CREATE);
+    body.record = Some(VerdictRecord {
+        schema: 1,
+        body: body_of(&[("process_id", "not a number")]),
+    });
+    assert!(
+        convert(record(
+            kind::ENDPOINT_VERDICT,
+            RecordBody::encode(&body).unwrap()
+        ))
+        .is_err()
+    );
+    body.matched_kind = Some(kind::SYSMON_FILE_CREATE);
+    body.record = Some(VerdictRecord {
+        schema: 1,
+        body: RecordBody::encode(&serde_json::json!({"creation_utc_time": u64::MAX})).unwrap(),
+    });
+    assert!(matches!(
+        convert(record(
+            kind::ENDPOINT_VERDICT,
+            RecordBody::encode(&body).unwrap()
+        )),
+        Err(ConvertError::Body { .. })
+    ));
+    body.record = None;
+    body.minute = None;
+    let body = InvalidMinute {
+        body,
+        minute: u64::MAX,
+    };
+    assert!(matches!(
+        convert(record(
+            kind::ENDPOINT_VERDICT,
+            RecordBody::encode(&body).unwrap()
+        )),
+        Err(ConvertError::Body { .. })
+    ));
+}
+
+#[test]
+fn invalid_sigma_severity_is_a_conversion_loss() {
+    #[derive(serde::Serialize)]
+    struct InvalidSeverity {
+        #[serde(flatten)]
+        body: EndpointVerdictBody,
+        rule: serde_json::Value,
+    }
+    let body = InvalidSeverity {
+        body: verdict_body(),
+        rule: serde_json::json!({"source":"sigma_hq","source_rule_id":"id","source_version":"v1","title":"rule","severity":"urgent","techniques":[],"tactics":[]}),
+    };
+    assert!(matches!(
+        convert(record(
+            kind::ENDPOINT_VERDICT,
+            RecordBody::encode(&body).unwrap()
+        )),
+        Err(ConvertError::Body {
+            kind: kind::ENDPOINT_VERDICT,
+            ..
+        })
+    ));
+}
+
+// Retain the pre-existing regression tests' owned-input interface.
+#[expect(clippy::needless_pass_by_value)]
+fn hashes(value: Option<Vec<HashEntry>>) -> Vec<String> {
+    senta_protocol::telemetry::fields::hashes(value.as_deref())
 }

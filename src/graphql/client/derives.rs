@@ -955,3 +955,11 @@ pub struct EndpointAmsiRawEvents;
     response_derives = "Clone, PartialEq"
 )]
 pub struct EndpointEtwRawEvents;
+
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/endpoint_verdict_events.graphql",
+    response_derives = "Clone, PartialEq"
+)]
+pub struct EndpointVerdictEvents;

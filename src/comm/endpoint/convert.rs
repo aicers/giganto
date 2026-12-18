@@ -17,6 +17,9 @@ use giganto_client::{
     RawEventKind,
     ingest::{
         endpoint::{ClockOffset, CollectionMode, EndpointHeader, NetStateSource, OsFamily},
+        endpoint_verdict::{
+            DroppedVerdicts, EndpointVerdict, EndpointVerdictRecord, EndpointVerdictRule,
+        },
         host_state::{HostState, HostStateError, HostStateKind, HostStateValue},
         log::{
             Amsi, AuditRecord, Auditd, Etw, EventData, Journald, LogField, LogValue,
@@ -40,16 +43,16 @@ use senta_protocol::{
         NetStateSource as SentaNetStateSource, Record, RecordHeader,
         amsi::AmsiScanBody,
         etw::WindowsEtwBody,
-        host_state, kind, logs,
-        sysmon::{self, HashEntry},
+        fields::{agent, guid, hashes, logon_ids},
+        host_state, kind, logs, sysmon,
+        verdict::EndpointVerdictBody,
     },
 };
 use serde::Serialize;
-use uuid::Uuid;
 
 /// The senta record kinds the endpoint entry accepts, in ascending order:
 /// every kind [`convert`] converts, and no other.
-pub(super) const ACCEPTED_KINDS: [u16; 41] = [
+pub(super) const ACCEPTED_KINDS: [u16; 42] = [
     kind::SYSMON_PROCESS_CREATE,
     kind::SYSMON_FILE_CREATE_TIME,
     kind::SYSMON_NETWORK_CONNECT,
@@ -91,12 +94,13 @@ pub(super) const ACCEPTED_KINDS: [u16; 41] = [
     kind::HOST_SECURITY_FEATURE,
     kind::HOST_FIREWALL,
     kind::HOST_PATCH,
+    kind::ENDPOINT_VERDICT,
 ];
 
 /// The raw-data column families the records of [`ACCEPTED_KINDS`] are stored
 /// in. The fourteen host-state kinds share one family. Customer data deletion
 /// deletes an endpoint's records from these.
-pub(crate) const RECORD_COLUMN_FAMILIES: [&str; 28] = [
+pub(crate) const RECORD_COLUMN_FAMILIES: [&str; 29] = [
     "process create",
     "file create time",
     "network connect",
@@ -125,6 +129,7 @@ pub(crate) const RECORD_COLUMN_FAMILIES: [&str; 28] = [
     "endpoint amsi",
     "endpoint etw",
     "endpoint host state",
+    "endpoint verdict",
 ];
 
 /// Returns the stream record under which the records stored in the raw-data
@@ -160,6 +165,7 @@ pub(super) fn stream_record(column_family: &str) -> Option<RequestStreamRecord> 
         "endpoint journald" => RequestStreamRecord::Journald,
         "endpoint auditd" => RequestStreamRecord::Auditd,
         "endpoint amsi" => RequestStreamRecord::Amsi,
+        "endpoint verdict" => RequestStreamRecord::EndpointVerdict,
         "endpoint host state" => RequestStreamRecord::EndpointHostState,
         _ => return None,
     };
@@ -238,6 +244,7 @@ pub(crate) enum EndpointEvent {
     Amsi(Box<Amsi>),
     Etw(Box<Etw>),
     HostState(Box<HostState>),
+    EndpointVerdict(Box<EndpointVerdict>),
 }
 
 impl EndpointEvent {
@@ -273,6 +280,7 @@ impl EndpointEvent {
             Self::Amsi(_) => RawEventKind::Amsi,
             Self::Etw(_) => RawEventKind::Etw,
             Self::HostState(_) => RawEventKind::HostState,
+            Self::EndpointVerdict(_) => RawEventKind::EndpointVerdict,
         }
     }
 
@@ -307,6 +315,7 @@ impl EndpointEvent {
             Self::Amsi(_) => "endpoint amsi",
             Self::Etw(_) => "endpoint etw",
             Self::HostState(_) => "endpoint host state",
+            Self::EndpointVerdict(_) => "endpoint verdict",
         }
     }
 
@@ -345,6 +354,7 @@ impl EndpointEvent {
             Self::Amsi(event) => bincode::serialize(event),
             Self::Etw(event) => bincode::serialize(event),
             Self::HostState(event) => bincode::serialize(event),
+            Self::EndpointVerdict(event) => bincode::serialize(event),
         }
     }
 }
@@ -389,33 +399,40 @@ pub(crate) fn convert(record: Record) -> Result<ConvertedRecord, ConvertError> {
     if !ACCEPTED_KINDS.contains(&kind) {
         return Err(ConvertError::UnsupportedKind(kind));
     }
-    let endpoint = endpoint_header(header, schema)?;
-    let sensor = endpoint.endpoint_id.to_string();
-    let timestamp = endpoint.event_time;
+    if kind == kind::ENDPOINT_VERDICT {
+        let verdict = verdict_event(&body, header, schema)?;
+        return Ok(ConvertedRecord {
+            sensor: verdict.endpoint.endpoint_id.to_string(),
+            timestamp: verdict.endpoint.event_time,
+            event: EndpointEvent::EndpointVerdict(verdict),
+        });
+    }
+    let sensor = header.endpoint_id.to_string();
+    let timestamp = nanos("event_time", header.event_time)?;
     let event = if (kind::HOST_OS..=kind::HOST_PATCH).contains(&kind) {
         let body = host_state::HostStateBody::decode(&body).map_err(|e| ConvertError::Body {
             kind,
             reason: e.to_string(),
         })?;
-        host_state_event(kind, body, endpoint)
+        host_state_event(kind, body, endpoint_header(header, schema)?)
     } else if kind == kind::AMSI_SCAN {
         let body = AmsiScanBody::decode(&body).map_err(|e| ConvertError::Body {
             kind,
             reason: e.to_string(),
         })?;
-        amsi_event(body, endpoint)?
+        amsi_event(body, endpoint_header(header, schema)?)?
     } else if kind == kind::WINDOWS_ETW {
         let body = WindowsEtwBody::decode(&body).map_err(|e| ConvertError::Body {
             kind,
             reason: e.to_string(),
         })?;
-        etw_event(body, endpoint)?
+        etw_event(body, endpoint_header(header, schema)?)?
     } else if logs::KINDS.contains(&kind) {
         let body = logs::LogBody::decode(kind, &body).map_err(|e| ConvertError::Body {
             kind,
             reason: e.to_string(),
         })?;
-        log_event(body, endpoint)?
+        log_event(body, endpoint_header(header, schema)?)?
     } else {
         let body = sysmon::Body::from_record_body(kind, &body).map_err(|e| match e {
             sysmon::BodyError::UnsupportedKind(kind) => ConvertError::UnsupportedKind(kind),
@@ -424,17 +441,143 @@ pub(crate) fn convert(record: Record) -> Result<ConvertedRecord, ConvertError> {
                 reason: e.to_string(),
             },
         })?;
-        let agent = Agent {
-            name: endpoint.hostname.clone(),
-            id: sensor.clone(),
-        };
-        sysmon_event(body, agent, endpoint)?
+        let (name, id) = agent(&header);
+        sysmon_event(body, Agent { name, id }, endpoint_header(header, schema)?)?
     };
     Ok(ConvertedRecord {
         sensor,
         timestamp,
         event,
     })
+}
+
+#[allow(clippy::too_many_lines)] // One arm for each evidence kind and every stored verdict field.
+fn verdict_event(
+    body: &senta_protocol::telemetry::RecordBody,
+    header: RecordHeader,
+    schema: u16,
+) -> Result<Box<EndpointVerdict>, ConvertError> {
+    let body = EndpointVerdictBody::decode(body).map_err(|e| ConvertError::Body {
+        kind: kind::ENDPOINT_VERDICT,
+        reason: e.to_string(),
+    })?;
+    let record = body
+        .record
+        .map(|record| {
+            let kind = body.matched_kind.ok_or_else(|| ConvertError::Body {
+                kind: kind::ENDPOINT_VERDICT,
+                reason: "nested record has no matched_kind".into(),
+            })?;
+            if kind == kind::ENDPOINT_VERDICT
+                || kind == kind::WINDOWS_ETW
+                || (kind::HOST_OS..=kind::HOST_PATCH).contains(&kind)
+            {
+                return Err(ConvertError::UnsupportedKind(kind));
+            }
+            let converted = convert(Record {
+                header: header.clone(),
+                kind,
+                schema: record.schema,
+                body: record.body,
+            })?;
+            Ok(match converted.event {
+                EndpointEvent::ProcessCreate(event) => EndpointVerdictRecord::ProcessCreate(event),
+                EndpointEvent::FileCreateTime(event) => {
+                    EndpointVerdictRecord::FileCreateTime(event)
+                }
+                EndpointEvent::NetworkConnect(event) => {
+                    EndpointVerdictRecord::NetworkConnect(event)
+                }
+                EndpointEvent::ProcessTerminate(event) => {
+                    EndpointVerdictRecord::ProcessTerminate(event)
+                }
+                EndpointEvent::DriverLoad(event) => EndpointVerdictRecord::DriverLoad(event),
+                EndpointEvent::ImageLoad(event) => EndpointVerdictRecord::ImageLoad(event),
+                EndpointEvent::CreateRemoteThread(event) => {
+                    EndpointVerdictRecord::CreateRemoteThread(event)
+                }
+                EndpointEvent::RawAccessRead(event) => EndpointVerdictRecord::RawAccessRead(event),
+                EndpointEvent::ProcessAccess(event) => EndpointVerdictRecord::ProcessAccess(event),
+                EndpointEvent::FileCreate(event) => EndpointVerdictRecord::FileCreate(event),
+                EndpointEvent::RegistryObjectAddDel(event) => {
+                    EndpointVerdictRecord::RegistryObjectAddDel(event)
+                }
+                EndpointEvent::RegistryValueSet(event) => {
+                    EndpointVerdictRecord::RegistryValueSet(event)
+                }
+                EndpointEvent::RegistryKeyRename(event) => {
+                    EndpointVerdictRecord::RegistryKeyRename(event)
+                }
+                EndpointEvent::FileCreateStreamHash(event) => {
+                    EndpointVerdictRecord::FileCreateStreamHash(event)
+                }
+                EndpointEvent::PipeEvent(event) => EndpointVerdictRecord::PipeEvent(event),
+                EndpointEvent::DnsQuery(event) => EndpointVerdictRecord::DnsQuery(event),
+                EndpointEvent::FileDelete(event) => EndpointVerdictRecord::FileDelete(event),
+                EndpointEvent::ProcessTamper(event) => EndpointVerdictRecord::ProcessTamper(event),
+                EndpointEvent::FileDeleteDetected(event) => {
+                    EndpointVerdictRecord::FileDeleteDetected(event)
+                }
+                EndpointEvent::WindowsEventLog(event) => {
+                    EndpointVerdictRecord::WindowsEventLog(event)
+                }
+                EndpointEvent::Journald(event) => EndpointVerdictRecord::Journald(event),
+                EndpointEvent::Auditd(event) => EndpointVerdictRecord::Auditd(event),
+                EndpointEvent::SysmonServiceStateChange(event) => {
+                    EndpointVerdictRecord::SysmonServiceStateChange(event)
+                }
+                EndpointEvent::SysmonConfigChange(event) => {
+                    EndpointVerdictRecord::SysmonConfigChange(event)
+                }
+                EndpointEvent::SysmonError(event) => EndpointVerdictRecord::SysmonError(event),
+                EndpointEvent::Amsi(event) => EndpointVerdictRecord::Amsi(event),
+                _ => return Err(ConvertError::UnsupportedKind(kind)),
+            })
+        })
+        .transpose()?;
+    Ok(Box::new(EndpointVerdict {
+        verdict_id: body.verdict_id,
+        reason: body.reason.as_str().into(),
+        pack_sha256: lower_hex(&body.pack_sha256),
+        pack_version: body.pack_version,
+        hog_revision: body.hog_revision,
+        rule: body.rule.map(|rule| EndpointVerdictRule {
+            source: rule.source,
+            source_rule_id: rule.source_rule_id,
+            source_version: rule.source_version,
+            title: rule.title,
+            severity: wire_tag(&rule.severity),
+            author: rule.author,
+            license: rule.license,
+            techniques: rule.techniques,
+            tactics: rule.tactics,
+        }),
+        matched_kind: body.matched_kind,
+        matched_fields: body.matched_fields.unwrap_or_default(),
+        value_truncated: body.value_truncated,
+        dedup_key: body.dedup_key,
+        process_guid: body.process_guid.map(|value| guid(Some(value))),
+        parent_process_guid: body.parent_process_guid.map(|value| guid(Some(value))),
+        image: body.image,
+        target_filename: body.target_filename,
+        sha256: body.sha256.map(|bytes| lower_hex(&bytes)),
+        event_record_id: body.event_record_id,
+        record,
+        record_truncated: body.record_truncated,
+        action: body.action.as_deref().map(Into::into),
+        minute: optional_body_nanos("minute", body.minute)?,
+        dropped: body
+            .dropped
+            .unwrap_or_default()
+            .into_iter()
+            .map(|item| DroppedVerdicts {
+                source: item.source,
+                source_rule_id: item.source_rule_id,
+                count: item.count,
+            })
+            .collect(),
+        endpoint: endpoint_header(header, schema)?,
+    }))
 }
 
 fn host_state_event(
@@ -613,29 +756,6 @@ fn lower_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Returns a GUID in Sysmon's notation, braced uppercase hexadecimal, or an
-/// empty string when absent.
-fn guid(guid: Option<Uuid>) -> String {
-    guid.map_or_default(|guid| format!("{:X}", guid.braced()))
-}
-
-/// Returns each hash as `ALGO=HEX`, the hexadecimal in uppercase.
-fn hashes(hashes: Option<Vec<HashEntry>>) -> Vec<String> {
-    hashes
-        .unwrap_or_default()
-        .into_iter()
-        .map(|HashEntry { algo, value }| {
-            let mut out = String::with_capacity(algo.len() + 1 + 2 * value.len());
-            out.push_str(&algo);
-            out.push('=');
-            for byte in value {
-                write!(out, "{byte:02X}").expect("writing to a String cannot fail");
-            }
-            out
-        })
-        .collect()
-}
-
 /// Returns whether a Sysmon flag written as text is `true`, in any case.
 fn text_flag(flag: Option<&str>) -> bool {
     flag.is_some_and(|flag| flag.eq_ignore_ascii_case("true"))
@@ -647,14 +767,6 @@ fn ip_with_flag(ip: Option<IpAddr>, is_ipv6: Option<bool>) -> (IpAddr, bool) {
     match ip {
         Some(ip) => (ip, is_ipv6.unwrap_or_default()),
         None => (IpAddr::V4(Ipv4Addr::UNSPECIFIED), false),
-    }
-}
-
-/// Returns `ProcessCreate`'s `logon_id` and `logon_id_full`.
-fn logon_ids(logon_id: Option<u64>) -> (u32, Option<u64>) {
-    match logon_id {
-        Some(full) => (u32::try_from(full).unwrap_or(u32::MAX), Some(full)),
-        None => (0, None),
     }
 }
 
@@ -742,7 +854,7 @@ fn sysmon_event(
                 logon_id,
                 terminal_session_id: b.terminal_session_id.unwrap_or_default(),
                 integrity_level: b.integrity_level.unwrap_or_default(),
-                hashes: hashes(b.hashes),
+                hashes: hashes(b.hashes.as_deref()),
                 parent_process_guid: guid(b.parent_process_guid),
                 parent_process_id: b.parent_process_id.unwrap_or_default(),
                 parent_image: b.parent_image.unwrap_or_default(),
@@ -810,7 +922,7 @@ fn sysmon_event(
             agent_name,
             agent_id,
             image_loaded: b.image_loaded.unwrap_or_default(),
-            hashes: hashes(b.hashes),
+            hashes: hashes(b.hashes.as_deref()),
             signed: text_flag(b.signed.as_deref()),
             signature: b.signature.unwrap_or_default(),
             signature_status: b.signature_status.unwrap_or_default(),
@@ -828,7 +940,7 @@ fn sysmon_event(
             product: b.product.unwrap_or_default(),
             company: b.company.unwrap_or_default(),
             original_file_name: b.original_file_name.unwrap_or_default(),
-            hashes: hashes(b.hashes),
+            hashes: hashes(b.hashes.as_deref()),
             signed: text_flag(b.signed.as_deref()),
             signature: b.signature.unwrap_or_default(),
             signature_status: b.signature_status.unwrap_or_default(),
@@ -978,7 +1090,7 @@ fn sysmon_event(
             user: b.user.unwrap_or_default(),
             image: b.image.unwrap_or_default(),
             target_filename: b.target_filename.unwrap_or_default(),
-            hashes: hashes(b.hashes),
+            hashes: hashes(b.hashes.as_deref()),
             is_executable: b.is_executable.unwrap_or_default(),
             archived: text_flag(b.archived.as_deref()),
             endpoint,
@@ -1004,7 +1116,7 @@ fn sysmon_event(
                 user: b.user.unwrap_or_default(),
                 image: b.image.unwrap_or_default(),
                 target_filename: b.target_filename.unwrap_or_default(),
-                hashes: hashes(b.hashes),
+                hashes: hashes(b.hashes.as_deref()),
                 is_executable: b.is_executable.unwrap_or_default(),
                 endpoint,
             }))

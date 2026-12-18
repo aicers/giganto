@@ -61,7 +61,7 @@ use crate::{
     graphql::{RawEventFilter, TIMESTAMP_SIZE},
 };
 
-pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 63] = [
+pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 64] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -124,6 +124,7 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 63] = [
     "ssdp",
     "endpoint host state",
     "endpoint amsi",
+    "endpoint verdict",
     "endpoint etw",
 ];
 /// The column family naming every sensor whose events are stored, with the
@@ -1188,6 +1189,21 @@ impl Database {
     /// Returns the store for endpoint auditd records.
     pub fn endpoint_auditd_store(&self) -> Result<RawEventStore<'_, Auditd>> {
         let cf = self.get_cf_handle("endpoint auditd")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the endpoint verdict store.
+    ///
+    /// # Errors
+    /// Returns an error when the column family is unavailable.
+    pub(crate) fn endpoint_verdict_store(
+        &self,
+    ) -> Result<RawEventStore<'_, giganto_client::ingest::endpoint_verdict::EndpointVerdict>> {
+        let cf = self.get_cf_handle("endpoint verdict")?;
         Ok(RawEventStore::new(
             &self.db,
             cf,

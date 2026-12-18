@@ -973,6 +973,19 @@ async fn delete_as_review(schema: &TestSchema, customer_id: u32, endpoint_ids: &
 async fn a_deleted_endpoint_is_blocked_then_all_its_data_goes() {
     let node = Deleting::new().await;
     let db = node.db().clone();
+    let mut verdict = senta_protocol::telemetry::Record::from_bytes(&process_create(
+        DELETED,
+        STREAM,
+        3,
+        BASE + 2,
+        "a.exe",
+    ))
+    .unwrap();
+    verdict.kind = senta_protocol::telemetry::kind::ENDPOINT_VERDICT;
+    verdict.body = senta_protocol::telemetry::RecordBody::encode(
+        &crate::comm::endpoint::receiver::tests::verdict_body(),
+    )
+    .unwrap();
     let (mut a, a_task) = node.connect(KEY_A).await;
     a.open_stream(STREAM).await;
     a.send_batch(
@@ -980,10 +993,11 @@ async fn a_deleted_endpoint_is_blocked_then_all_its_data_goes() {
         vec![
             process_create(DELETED, STREAM, 1, BASE, "a.exe"),
             windows_event_log(DELETED, STREAM, 2, BASE + 1, "Security"),
+            verdict.to_bytes().unwrap(),
         ],
     )
     .await;
-    assert_eq!(a.next().await, ack(STREAM, 2));
+    assert_eq!(a.next().await, ack(STREAM, 3));
     let (mut b, _b_task) = node.connect(KEY_B).await;
     b.open_stream(STREAM_B).await;
     b.send_batch(
@@ -1043,6 +1057,7 @@ async fn a_deleted_endpoint_is_blocked_then_all_its_data_goes() {
     node.until_succeeded(7).await;
 
     let assert_deleted = || {
+        assert!(!node.has_record("endpoint verdict", DELETED, BASE + 2));
         assert!(!node.has_record(PROCESS_CREATE_CF, DELETED, BASE));
         assert!(!node.has_record("endpoint windows event log", DELETED, BASE + 1));
         assert!(node.has_record(PROCESS_CREATE_CF, KEPT, BASE));
@@ -1652,7 +1667,7 @@ async fn failed_blocked_and_stopped_host_state_batches_enqueue_nothing() {
 
 /// The stream record each raw-data column family's records are forwarded as,
 /// as the issue that introduced the forwarding lists them.
-const FORWARDED: [(&str, RequestStreamRecord); 27] = [
+const FORWARDED: [(&str, RequestStreamRecord); 28] = [
     ("process create", RequestStreamRecord::ProcessCreate),
     ("file create time", RequestStreamRecord::FileCreateTime),
     ("network connect", RequestStreamRecord::NetworkConnect),
@@ -1703,6 +1718,7 @@ const FORWARDED: [(&str, RequestStreamRecord); 27] = [
     ("endpoint journald", RequestStreamRecord::Journald),
     ("endpoint auditd", RequestStreamRecord::Auditd),
     ("endpoint amsi", RequestStreamRecord::Amsi),
+    ("endpoint verdict", RequestStreamRecord::EndpointVerdict),
     (
         "endpoint host state",
         RequestStreamRecord::EndpointHostState,
@@ -1723,6 +1739,7 @@ fn every_column_family_but_etw_is_forwarded_as_its_stream_record() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One delivery scenario checks every stream kind, plus both verdict reasons.
 async fn every_forwarded_kind_reaches_semi_supervised_subscribers_before_ack() {
     use giganto_client::publish::stream::STREAM_REQUEST_ALL_SENSOR;
 
@@ -1810,6 +1827,40 @@ async fn every_forwarded_kind_reaches_semi_supervised_subscribers_before_ack() {
                 .unwrap_or_else(|e| panic!("{family} did not reach {target}: {e}"));
             assert_endpoint_frame(&frame, BASE, &sensor, &value);
         }
+    }
+    // Exercise an ordinary verdict as well as the summary in the family fixture.
+    let mut verdict = senta_protocol::telemetry::Record::from_bytes(
+        records
+            .last()
+            .expect("the last family fixture is a verdict"),
+    )
+    .unwrap();
+    assert_eq!(
+        verdict.kind,
+        senta_protocol::telemetry::kind::ENDPOINT_VERDICT
+    );
+    verdict.header.seq += 1;
+    verdict.header.event_time = jiff::Timestamp::from_nanosecond(i128::from(BASE + 1)).unwrap();
+    let mut body = receiver::tests::verdict_body();
+    body.reason = "not_sent".into();
+    body.matched_kind = Some(senta_protocol::telemetry::kind::SYSMON_PROCESS_CREATE);
+    body.record = Some(senta_protocol::telemetry::verdict::VerdictRecord {
+        schema: 1,
+        body: senta_protocol::telemetry::RecordBody::default(),
+    });
+    verdict.body = senta_protocol::telemetry::RecordBody::encode(&body).unwrap();
+    let bytes = verdict.to_bytes().unwrap();
+    let value = stored_value(&bytes);
+    endpoint.send_batch(STREAM, vec![bytes]).await;
+    assert_eq!(endpoint.next().await, ack(STREAM, verdict.header.seq));
+    for (_, target, rx) in subscriptions
+        .iter_mut()
+        .filter(|(kind, ..)| *kind == RequestStreamRecord::EndpointVerdict)
+    {
+        let frame = rx
+            .try_recv()
+            .unwrap_or_else(|e| panic!("verdict did not reach {target}: {e}"));
+        assert_endpoint_frame(&frame, BASE + 1, &sensor, &value);
     }
     // Every subscriber took exactly the one record of its kind, so the ETW
     // record reached none of them.

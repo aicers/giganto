@@ -1048,6 +1048,9 @@ where
         RequestStreamRecord::Auditd => {
             handle_endpoint_store!(endpoint_auditd_store, "endpoint auditd");
         }
+        RequestStreamRecord::EndpointVerdict => {
+            handle_endpoint_store!(endpoint_verdict_store, "endpoint verdict");
+        }
         RequestStreamRecord::Amsi => {
             handle_endpoint_store!(endpoint_amsi_store, "endpoint amsi");
         }

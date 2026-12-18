@@ -1,0 +1,971 @@
+query EndpointVerdictEvents(
+  $filter: EndpointVerdictFilter!
+  $after: String
+  $before: String
+  $first: Int
+  $last: Int
+) {
+  endpointVerdictEvents(
+    filter: $filter
+    after: $after
+    before: $before
+    first: $first
+    last: $last
+  ) {
+    pageInfo {
+      hasPreviousPage
+      hasNextPage
+      startCursor
+      endCursor
+    }
+    edges {
+      cursor
+      node {
+        time
+        verdictId
+        reason
+        packSha256
+        packVersion
+        hogRevision
+        rule {
+          source
+          sourceRuleId
+          sourceVersion
+          title
+          severity
+          author
+          license
+          techniques
+          tactics
+        }
+        matchedKind
+        matchedFields
+        valueTruncated
+        dedupKey
+        processGuid
+        parentProcessGuid
+        image
+        targetFilename
+        sha256
+        eventRecordId
+        record {
+          __typename
+          ... on ProcessCreateEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            image
+            fileVersion
+            description
+            product
+            company
+            originalFileName
+            commandLine
+            currentDirectory
+            user
+            logonGuid
+            logonId
+            terminalSessionId
+            integrityLevel
+            hashes
+            parentProcessGuid
+            parentProcessId
+            parentImage
+            parentCommandLine
+            parentUser
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+            logonIdFull
+          }
+          ... on FileCreationTimeChangedEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            image
+            targetFilename
+            creationUtcTime
+            previousCreationUtcTime
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on NetworkConnectionEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            image
+            user
+            protocol
+            initiated
+            sourceIsIpv6
+            sourceIp
+            sourceHostname
+            sourcePort
+            sourcePortName
+            destinationIsIpv6
+            destinationIp
+            destinationHostname
+            destinationPort
+            destinationPortName
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on ProcessTerminatedEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            image
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on DriverLoadEvent {
+            time
+            agentName
+            agentId
+            imageLoaded
+            hashes
+            signed
+            signature
+            signatureStatus
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on ImageLoadedEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            image
+            imageLoaded
+            fileVersion
+            description
+            product
+            company
+            originalFileName
+            hashes
+            signed
+            signature
+            signatureStatus
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on CreateRemoteThreadEvent {
+            time
+            agentName
+            agentId
+            sourceProcessGuid
+            sourceProcessId
+            sourceImage
+            targetProcessGuid
+            targetProcessId
+            targetImage
+            newThreadId
+            startAddress
+            startModule
+            startFunction
+            sourceUser
+            targetUser
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on RawAccessReadEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            image
+            device
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on ProcessAccessEvent {
+            time
+            agentName
+            agentId
+            sourceProcessGuid
+            sourceProcessId
+            sourceThreadId
+            sourceImage
+            targetProcessGuid
+            targetProcessId
+            targetImage
+            grantedAccess
+            callTrace
+            sourceUser
+            targetUser
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on FileCreateEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            image
+            targetFilename
+            creationUtcTime
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on RegistryObjectAddDelEvent {
+            time
+            agentName
+            agentId
+            eventType
+            processGuid
+            processId
+            image
+            targetObject
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on RegistryValueSetEvent {
+            time
+            agentName
+            agentId
+            eventType
+            processGuid
+            processId
+            image
+            targetObject
+            details
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on RegistryKeyValueRenameEvent {
+            time
+            agentName
+            agentId
+            eventType
+            processGuid
+            processId
+            image
+            targetObject
+            newName
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on FileCreateStreamHashEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            image
+            targetFilename
+            creationUtcTime
+            hash
+            contents
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on PipeEventEvent {
+            time
+            agentName
+            agentId
+            eventType
+            processGuid
+            processId
+            pipeName
+            image
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on DnsEventEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            queryName
+            queryStatus
+            queryResults
+            image
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on FileDeleteEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            user
+            image
+            targetFilename
+            hashes
+            isExecutable
+            archived
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on ProcessTamperingEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            image
+            tamperType
+            user
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on FileDeleteDetectedEvent {
+            time
+            agentName
+            agentId
+            processGuid
+            processId
+            user
+            image
+            targetFilename
+            hashes
+            isExecutable
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on SysmonServiceStateChangeEvent {
+            time
+            agentName
+            agentId
+            state
+            version
+            schemaVersion
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on SysmonConfigChangeEvent {
+            time
+            agentName
+            agentId
+            configuration
+            configurationFileHash
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on SysmonErrorEvent {
+            time
+            agentName
+            agentId
+            id
+            description
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on EndpointWindowsEventLogEvent {
+            time
+            channel
+            provider
+            eventId
+            version
+            level
+            task
+            opcode
+            keywords
+            recordId
+            computer
+            userSid
+            eventData {
+              name
+              value
+            }
+            userDataXml
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on EndpointJournaldEvent {
+            time
+            fields {
+              name
+              text
+              bytes
+            }
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on EndpointAuditdEvent {
+            time
+            serial
+            records {
+              recordType
+              fields {
+                name
+                text
+                bytes
+              }
+            }
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+          ... on EndpointAmsiEvent {
+            time
+            appName
+            appFamily
+            contentName
+            session
+            processId
+            processStartTime
+            processImage
+            userSid
+            contentState
+            contentText
+            contentBytes
+            originalSize
+            truncated
+            contentSha256
+            storedSha256
+            suppressedCount
+            providerDropped
+            endpoint {
+              endpointId
+              stream
+              seq
+              eventTime
+              collectedAt
+              clockOffset {
+                offsetMs
+                uncertaintyMs
+                measuredAt
+              }
+              hostname
+              ips
+              defaultRouteIp
+              netStateSource
+              osFamily
+              osVersion
+              collectionMode
+              processKey
+              schema
+            }
+          }
+        }
+        recordTruncated
+        action
+        minute
+        dropped {
+          source
+          sourceRuleId
+          count
+        }
+        endpoint {
+          endpointId
+          stream
+          seq
+          eventTime
+          collectedAt
+          clockOffset {
+            offsetMs
+            uncertaintyMs
+            measuredAt
+          }
+          hostname
+          ips
+          defaultRouteIp
+          netStateSource
+          osFamily
+          osVersion
+          collectionMode
+          processKey
+          schema
+        }
+      }
+    }
+  }
+}

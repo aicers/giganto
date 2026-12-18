@@ -1919,6 +1919,7 @@ pub(crate) fn one_record_per_column_family(
         .map(|(kind, seq)| {
             let body = match kind {
                 FIRST_HOST_STATE_KIND => host_state_body(1),
+                kind::ENDPOINT_VERDICT => RecordBody::encode(&verdict_body()).unwrap(),
                 kind::AMSI_SCAN => amsi_body(None),
                 kind::WINDOWS_ETW => etw_body(),
                 _ => RecordBody::default(),
@@ -2167,5 +2168,131 @@ fn notifications_accumulate_successful_writes_and_exclude_a_failed_change_set() 
             record_key(&notification.sensor, notification.timestamp)
         );
         assert_eq!(*row.1, notification.value);
+    }
+}
+
+/// A summary fixture shared by endpoint delivery and conversion tests.
+pub(crate) fn verdict_body() -> senta_protocol::telemetry::verdict::EndpointVerdictBody {
+    use senta_protocol::telemetry::verdict::{DroppedVerdicts, EndpointVerdictBody};
+    EndpointVerdictBody {
+        verdict_id: Uuid::nil(),
+        reason: "summary".into(),
+        pack_sha256: [0xab; 32],
+        pack_version: u64::MAX,
+        hog_revision: 7,
+        rule: None,
+        matched_kind: None,
+        matched_fields: None,
+        value_truncated: None,
+        dedup_key: None,
+        process_guid: None,
+        parent_process_guid: None,
+        image: None,
+        target_filename: None,
+        sha256: None,
+        event_record_id: None,
+        record: None,
+        record_truncated: None,
+        action: None,
+        minute: Some(Timestamp::from_nanosecond(i128::from(BASE)).unwrap()),
+        dropped: Some(vec![
+            DroppedVerdicts {
+                source: "sigma_hq".into(),
+                source_rule_id: "one".into(),
+                count: 2,
+            },
+            DroppedVerdicts {
+                source: "future".into(),
+                source_rule_id: "two".into(),
+                count: u64::MAX,
+            },
+        ]),
+    }
+}
+
+#[test]
+fn verdict_delivery_survives_reopen_and_follows_retention() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let records = [BASE, BASE + 10]
+        .into_iter()
+        .zip(1..)
+        .map(|(time, seq)| {
+            let mut body = verdict_body();
+            if seq == 2 {
+                body.reason = "not_sent".into();
+                body.matched_kind = Some(kind::SYSMON_PROCESS_CREATE);
+                body.record = Some(senta_protocol::telemetry::verdict::VerdictRecord {
+                    schema: 1,
+                    body: RecordBody::default(),
+                });
+            }
+            Record {
+                header: header(ENDPOINT, STREAM, seq, time),
+                kind: kind::ENDPOINT_VERDICT,
+                schema: 1,
+                body: RecordBody::encode(&body).unwrap(),
+            }
+            .to_bytes()
+            .unwrap()
+        })
+        .collect();
+    node.answer(&mut conn, batch(STREAM, records));
+    assert_eq!(
+        node.db.entries_for_test("endpoint verdict").unwrap().len(),
+        2
+    );
+    let node = node.reopen();
+    let rows = node.db.entries_for_test("endpoint verdict").unwrap();
+    assert_eq!(rows.len(), 2);
+    for (_, bytes) in rows {
+        let stored: giganto_client::ingest::endpoint_verdict::EndpointVerdict =
+            bincode::deserialize(&bytes).unwrap();
+        assert!(matches!(
+            stored.reason.to_string().as_str(),
+            "summary" | "not_sent"
+        ));
+        assert_eq!(stored.dropped.len(), 2);
+    }
+    node.db.retain_older_than_for_test(BASE + 5).unwrap();
+    assert_eq!(
+        node.db.entries_for_test("endpoint verdict").unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn malformed_verdicts_use_conversion_loss_without_partial_storage() {
+    use senta_protocol::telemetry::verdict::VerdictRecord;
+    for kind in [
+        kind::WINDOWS_ETW,
+        kind::HOST_OS,
+        kind::SYSMON_PROCESS_CREATE,
+    ] {
+        let node = Node::new();
+        let mut conn = node.connection();
+        node.open_stream(&mut conn, STREAM);
+        let mut body = verdict_body();
+        body.matched_kind = Some(kind);
+        body.record = Some(VerdictRecord {
+            schema: 1,
+            body: RecordBody::encode(&serde_json::json!({"process_id":"bad"})).unwrap(),
+        });
+        let bytes = Record {
+            header: header(ENDPOINT, STREAM, 1, BASE),
+            kind: kind::ENDPOINT_VERDICT,
+            schema: 1,
+            body: RecordBody::encode(&body).unwrap(),
+        }
+        .to_bytes()
+        .unwrap();
+        node.answer(&mut conn, batch(STREAM, vec![bytes]));
+        assert_eq!(node.losses().len(), 1);
+        assert_eq!(
+            node.db.entries_for_test("endpoint verdict").unwrap(),
+            vec![]
+        );
+        assert_eq!(node.records(), vec![]);
     }
 }
