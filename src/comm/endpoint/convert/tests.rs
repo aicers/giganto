@@ -2866,6 +2866,28 @@ fn verdict_preserves_fields_and_unknown_strings() {
 }
 
 #[test]
+fn verdict_evidence_without_matched_kind_is_refused() {
+    use senta_protocol::telemetry::verdict::VerdictRecord;
+
+    let mut body = verdict_body();
+    body.reason = "not_sent".into();
+    body.record = Some(VerdictRecord {
+        schema: 1,
+        body: sample_body(kind::SYSMON_PROCESS_CREATE),
+    });
+    assert!(matches!(
+        convert(record(
+            kind::ENDPOINT_VERDICT,
+            RecordBody::encode(&body).unwrap()
+        )),
+        Err(ConvertError::Body {
+            kind: kind::ENDPOINT_VERDICT,
+            reason,
+        }) if reason == "nested record has no matched_kind"
+    ));
+}
+
+#[test]
 fn invalid_verdict_evidence_and_times_are_refused() {
     #[derive(serde::Serialize)]
     struct InvalidMinute {

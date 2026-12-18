@@ -28,6 +28,8 @@ async fn verdict_query_resolves_all_evidence_and_summary_and_pages_by_endpoint()
         let mut body = verdict_body();
         body.reason = "unknown_reason".into();
         body.action = Some("future_action".into());
+        body.dedup_key = Some(vec![0, 0xab, 0xff]);
+        body.event_record_id = Some(u64::MAX);
         body.rule = Some(senta_protocol::telemetry::verdict::RuleHeader {
             source: "future_source".into(),
             source_rule_id: "rule-id".into(),
@@ -123,6 +125,8 @@ async fn verdict_query_resolves_all_evidence_and_summary_and_pages_by_endpoint()
         assert_eq!(node["dropped"][1]["count"], u64::MAX.to_string());
         assert_eq!(node["reason"], "unknown_reason");
         assert_eq!(node["action"], "future_action");
+        assert_eq!(node["dedupKey"], "00abff");
+        assert_eq!(node["eventRecordId"], u64::MAX.to_string());
         assert_eq!(node["rule"]["source"], "future_source");
         assert_eq!(node["record"]["time"], node["time"]);
         assert_eq!(node["record"]["endpoint"]["schema"], 7);
