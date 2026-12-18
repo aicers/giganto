@@ -2985,8 +2985,8 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "senta-protocol"
-version = "0.9.1"
-source = "git+https://github.com/aicers/senta-protocol.git?tag=0.9.1#bf030473ffe2c173bd1283150095119b70d91ab6"
+version = "0.9.2"
+source = "git+https://github.com/aicers/senta-protocol.git?tag=0.9.2#18e5b62ccc661d98e0c43f7566e5bdc4b4ee0442"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -3368,7 +3368,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
