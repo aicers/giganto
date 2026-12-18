@@ -1384,7 +1384,11 @@ mod tests {
 
         #[test]
         fn signature_selects_rotating_issuers_for_ecdsa_and_ml_dsa_87() {
-            for algorithm in [&rcgen::PKCS_ECDSA_P256_SHA256, &rcgen::PKCS_ML_DSA_87] {
+            for algorithm in [
+                &rcgen::PKCS_ECDSA_P256_SHA256,
+                &rcgen::PKCS_ECDSA_P384_SHA384,
+                &rcgen::PKCS_ML_DSA_87,
+            ] {
                 let old = CaGeneration::with_algorithm(
                     "Old",
                     "Shared Intermediate",
@@ -1414,6 +1418,46 @@ mod tests {
                                 format!("{}{}", ca.bundle_pem(), ca.reissued_intermediate_pem());
                             assert_no_match(&leaf, &ambiguous, "2 certificates in the CA bundle");
                         }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn candidates_with_wrong_keys_or_unsupported_signatures_have_no_match() {
+            for algorithm in [
+                &rcgen::PKCS_ECDSA_P256_SHA256,
+                &rcgen::PKCS_ECDSA_P384_SHA384,
+                &rcgen::PKCS_ML_DSA_87,
+                &rcgen::PKCS_ML_DSA_65,
+            ] {
+                let issuer = CaGeneration::with_algorithm(
+                    "Issuer",
+                    "Shared Intermediate",
+                    Some(vec![9; 20]),
+                    algorithm,
+                );
+                let other = CaGeneration::with_algorithm(
+                    "Other",
+                    "Shared Intermediate",
+                    Some(vec![9; 20]),
+                    algorithm,
+                );
+                let wrong_keys = format!(
+                    "{}{}",
+                    other.bundle_pem(),
+                    other.reissued_intermediate_pem()
+                );
+                for leaf in [
+                    issuer.issue_node_cert(NODE),
+                    issuer.issue_node_cert_without_aki(NODE),
+                ] {
+                    assert_no_match(&leaf, &wrong_keys, "no certificate in the CA bundle");
+                    if algorithm == &rcgen::PKCS_ML_DSA_65 {
+                        // Even the actual issuer is rejected when signature
+                        // disambiguation needs an unsupported algorithm.
+                        let bundle = format!("{}{}", issuer.bundle_pem(), other.bundle_pem());
+                        assert_no_match(&leaf, &bundle, "no certificate in the CA bundle");
                     }
                 }
             }
