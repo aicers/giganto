@@ -4,6 +4,20 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.41.0](https://github.com/aicers/giganto/compare/0.40.2...0.41.0) - 2026-12-18
+
+### Added
+
+- [**breaking**] accept, store, stream and query endpoint verdicts ([#2141](https://github.com/aicers/giganto/pull/2141))
+
+### Fixed
+
+- support ML-DSA-87 endpoint issuers and QUIC handshakes ([#2140](https://github.com/aicers/giganto/pull/2140))
+
+### Other
+
+- *(deps)* update Cargo.lock ([#2145](https://github.com/aicers/giganto/pull/2145))
+
 ## [0.40.2](https://github.com/aicers/giganto/compare/0.40.1...0.40.2) - 2026-12-16
 
 ### Added
