@@ -81,12 +81,10 @@ const CHANNEL_CLOSE_MESSAGE: &[u8; 12] = b"channel done";
 const CHANNEL_CLOSE_TIMESTAMP: i64 = -1;
 const NO_TIMESTAMP: i64 = 0;
 const SENSOR_INTERVAL: u64 = 60 * 60 * 24;
-// The `INGEST_VERSION_REQ` defines the versions an ingest client (a sensor) may announce. Its lower
-// bound follows the crate's minor release, so a release refuses clients of earlier minor releases,
-// and a sensor must announce a version within the range. A later release that must keep accepting
-// an earlier one replaces the derived lower bound with a literal.
-// The upper bound is derived too, so a release pull request needs no hand edit.
-pub(crate) const INGEST_VERSION_REQ: &str = version_req!();
+// The ingest sensor versions this release accepts start at the first customer release.
+// Deployed sensors exist, so a future compatibility break must move this lower bound and add the
+// needed migration or acceptance step. The upper bound follows the crate version.
+pub(crate) const INGEST_VERSION_REQ: &str = version_req!("0.39.0");
 /// Names the ingest subsystem tracker in the drain progress log.
 const INGEST_DRAIN_LABEL: &str = "ingest";
 
