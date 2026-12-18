@@ -26,7 +26,8 @@ use crate::graphql::client::{
     cluster::impl_from_giganto_time_range_struct_for_graphql_client,
     derives::{
         EndpointAuditdEvents, EndpointJournaldEvents, EndpointWindowsEventLogEvents,
-        endpoint_auditd_events, endpoint_journald_events, endpoint_windows_event_log_events,
+        endpoint_auditd_events, endpoint_journald_events, endpoint_verdict_events,
+        endpoint_windows_event_log_events,
     },
 };
 use crate::storage::{Database, KeyExtractor};
@@ -140,8 +141,7 @@ impl RawEventFilter for EndpointLogFilter {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointWindowsEventLogEventEventData,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointWindowsEventLogEventEventData,
     endpoint_windows_event_log_events::EndpointWindowsEventLogEventsEndpointWindowsEventLogEventsEdgesNodeEventData
 ]))]
 struct EndpointEventData {
@@ -168,9 +168,8 @@ impl From<EventData> for EndpointEventData {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointJournaldEventFields,
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointAuditdEventRecordsFields,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointJournaldEventFields,
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointAuditdEventRecordsFields,
     endpoint_journald_events::EndpointJournaldEventsEndpointJournaldEventsEdgesNodeFields,
     crate::graphql::client::derives::endpoint_etw_raw_events::EndpointEtwRawEventsEndpointEtwRawEventsEdgesNodeProperties,
     endpoint_auditd_events::EndpointAuditdEventsEndpointAuditdEventsEdgesNodeRecordsFields
@@ -206,8 +205,7 @@ impl From<LogField> for EndpointLogField {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointAuditdEventRecords,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointAuditdEventRecords,
     endpoint_auditd_events::EndpointAuditdEventsEndpointAuditdEventsEdgesNodeRecords
 ]))]
 struct EndpointAuditRecord {
@@ -231,8 +229,7 @@ impl From<AuditRecord> for EndpointAuditRecord {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointWindowsEventLogEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointWindowsEventLogEvent,
     endpoint_windows_event_log_events::EndpointWindowsEventLogEventsEndpointWindowsEventLogEventsEdgesNode
 ]))]
 pub(super) struct EndpointWindowsEventLogEvent {
@@ -300,8 +297,7 @@ impl FromKeyValue<WindowsEventLog> for EndpointWindowsEventLogEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointJournaldEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointJournaldEvent,
     endpoint_journald_events::EndpointJournaldEventsEndpointJournaldEventsEdgesNode
 ]))]
 pub(super) struct EndpointJournaldEvent {
@@ -333,8 +329,7 @@ impl FromKeyValue<Journald> for EndpointJournaldEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointAuditdEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointAuditdEvent,
     endpoint_auditd_events::EndpointAuditdEventsEndpointAuditdEventsEdgesNode
 ]))]
 pub(super) struct EndpointAuditdEvent {

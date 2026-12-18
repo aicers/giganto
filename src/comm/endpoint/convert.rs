@@ -43,14 +43,12 @@ use senta_protocol::{
         NetStateSource as SentaNetStateSource, Record, RecordHeader,
         amsi::AmsiScanBody,
         etw::WindowsEtwBody,
-        fields::{guid, hashes, logon_ids},
+        fields::{agent, guid, hashes, logon_ids},
         host_state, kind, logs, sysmon,
         verdict::EndpointVerdictBody,
     },
 };
 use serde::Serialize;
-#[cfg(test)]
-use uuid::Uuid;
 
 /// The senta record kinds the endpoint entry accepts, in ascending order:
 /// every kind [`convert`] converts, and no other.
@@ -401,41 +399,40 @@ pub(crate) fn convert(record: Record) -> Result<ConvertedRecord, ConvertError> {
     if !ACCEPTED_KINDS.contains(&kind) {
         return Err(ConvertError::UnsupportedKind(kind));
     }
-    let (name, id) = senta_protocol::telemetry::fields::agent(&header);
-    let nested_header = (kind == kind::ENDPOINT_VERDICT).then(|| header.clone());
-    let endpoint = endpoint_header(header, schema)?;
-    let sensor = endpoint.endpoint_id.to_string();
-    let timestamp = endpoint.event_time;
+    if kind == kind::ENDPOINT_VERDICT {
+        let verdict = verdict_event(&body, header, schema)?;
+        return Ok(ConvertedRecord {
+            sensor: verdict.endpoint.endpoint_id.to_string(),
+            timestamp: verdict.endpoint.event_time,
+            event: EndpointEvent::EndpointVerdict(verdict),
+        });
+    }
+    let sensor = header.endpoint_id.to_string();
+    let timestamp = nanos("event_time", header.event_time)?;
     let event = if (kind::HOST_OS..=kind::HOST_PATCH).contains(&kind) {
         let body = host_state::HostStateBody::decode(&body).map_err(|e| ConvertError::Body {
             kind,
             reason: e.to_string(),
         })?;
-        host_state_event(kind, body, endpoint)
-    } else if kind == kind::ENDPOINT_VERDICT {
-        verdict_event(
-            &body,
-            nested_header.expect("verdict headers are retained"),
-            endpoint,
-        )?
+        host_state_event(kind, body, endpoint_header(header, schema)?)
     } else if kind == kind::AMSI_SCAN {
         let body = AmsiScanBody::decode(&body).map_err(|e| ConvertError::Body {
             kind,
             reason: e.to_string(),
         })?;
-        amsi_event(body, endpoint)?
+        amsi_event(body, endpoint_header(header, schema)?)?
     } else if kind == kind::WINDOWS_ETW {
         let body = WindowsEtwBody::decode(&body).map_err(|e| ConvertError::Body {
             kind,
             reason: e.to_string(),
         })?;
-        etw_event(body, endpoint)?
+        etw_event(body, endpoint_header(header, schema)?)?
     } else if logs::KINDS.contains(&kind) {
         let body = logs::LogBody::decode(kind, &body).map_err(|e| ConvertError::Body {
             kind,
             reason: e.to_string(),
         })?;
-        log_event(body, endpoint)?
+        log_event(body, endpoint_header(header, schema)?)?
     } else {
         let body = sysmon::Body::from_record_body(kind, &body).map_err(|e| match e {
             sysmon::BodyError::UnsupportedKind(kind) => ConvertError::UnsupportedKind(kind),
@@ -444,8 +441,8 @@ pub(crate) fn convert(record: Record) -> Result<ConvertedRecord, ConvertError> {
                 reason: e.to_string(),
             },
         })?;
-        let agent = Agent { name, id };
-        sysmon_event(body, agent, endpoint)?
+        let (name, id) = agent(&header);
+        sysmon_event(body, Agent { name, id }, endpoint_header(header, schema)?)?
     };
     Ok(ConvertedRecord {
         sensor,
@@ -458,8 +455,8 @@ pub(crate) fn convert(record: Record) -> Result<ConvertedRecord, ConvertError> {
 fn verdict_event(
     body: &senta_protocol::telemetry::RecordBody,
     header: RecordHeader,
-    endpoint: EndpointHeader,
-) -> Result<EndpointEvent, ConvertError> {
+    schema: u16,
+) -> Result<Box<EndpointVerdict>, ConvertError> {
     let body = EndpointVerdictBody::decode(body).map_err(|e| ConvertError::Body {
         kind: kind::ENDPOINT_VERDICT,
         reason: e.to_string(),
@@ -478,7 +475,7 @@ fn verdict_event(
                 return Err(ConvertError::UnsupportedKind(kind));
             }
             let converted = convert(Record {
-                header,
+                header: header.clone(),
                 kind,
                 schema: record.schema,
                 body: record.body,
@@ -538,7 +535,7 @@ fn verdict_event(
             })
         })
         .transpose()?;
-    Ok(EndpointEvent::EndpointVerdict(Box::new(EndpointVerdict {
+    Ok(Box::new(EndpointVerdict {
         verdict_id: body.verdict_id,
         reason: body.reason.as_str().into(),
         pack_sha256: lower_hex(&body.pack_sha256),
@@ -579,8 +576,8 @@ fn verdict_event(
                 count: item.count,
             })
             .collect(),
-        endpoint,
-    })))
+        endpoint: endpoint_header(header, schema)?,
+    }))
 }
 
 fn host_state_event(

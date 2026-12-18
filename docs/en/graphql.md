@@ -432,6 +432,9 @@ schema in its endpoint header. Summaries and verdicts without evidence return
 `record: null`. Invalid verdicts or evidence follow conversion-loss handling
 without storing either the verdict or a separate evidence record.
 
+This column family changes the stored format: earlier releases cannot open
+a database containing it.
+
 ## Endpoint AMSI and ETW records
 
 The endpoint entry accepts senta-protocol kinds 1001 (AMSI) and 1002 (ETW) at

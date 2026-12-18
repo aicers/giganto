@@ -47,10 +47,10 @@ use crate::graphql::client::{
         SearchSysmonConfigChangeEvents, SearchSysmonErrorEvents,
         SearchSysmonServiceStateChangeEvents, SysmonConfigChangeEvents, SysmonErrorEvents,
         SysmonEvents as SysmonEventsDerive, SysmonServiceStateChangeEvents,
-        create_remote_thread_events, dns_query_events, driver_load_events, file_create_events,
-        file_create_stream_hash_events, file_create_time_events, file_delete_detected_events,
-        file_delete_events, image_load_events, network_connect_events, pipe_event_events,
-        process_access_events, process_create_events, process_tamper_events,
+        create_remote_thread_events, dns_query_events, driver_load_events, endpoint_verdict_events,
+        file_create_events, file_create_stream_hash_events, file_create_time_events,
+        file_delete_detected_events, file_delete_events, image_load_events, network_connect_events,
+        pipe_event_events, process_access_events, process_create_events, process_tamper_events,
         process_terminate_events, raw_access_read_events, registry_key_rename_events,
         registry_object_add_del_events, registry_value_set_events,
         search_create_remote_thread_events, search_dns_query_events, search_driver_load_events,
@@ -115,8 +115,7 @@ impl RawEventFilter for SysmonEventFilter {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessCreateEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessCreateEvent,
     process_create_events::ProcessCreateEventsProcessCreateEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnProcessCreateEvent
 ]))]
@@ -161,8 +160,7 @@ pub(super) struct ProcessCreateEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileCreationTimeChangedEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileCreationTimeChangedEvent,
     file_create_time_events::FileCreateTimeEventsFileCreateTimeEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnFileCreationTimeChangedEvent
 ]))]
@@ -187,8 +185,7 @@ pub(super) struct FileCreationTimeChangedEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnNetworkConnectionEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnNetworkConnectionEvent,
     network_connect_events::NetworkConnectEventsNetworkConnectEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnNetworkConnectionEvent
 ]))]
@@ -222,8 +219,7 @@ pub(super) struct NetworkConnectionEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessTerminatedEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessTerminatedEvent,
     process_terminate_events::ProcessTerminateEventsProcessTerminateEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnProcessTerminatedEvent
 ]))]
@@ -245,8 +241,7 @@ pub(super) struct ProcessTerminatedEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnImageLoadedEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnImageLoadedEvent,
     image_load_events::ImageLoadEventsImageLoadEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnImageLoadedEvent
 ]))]
@@ -278,8 +273,7 @@ pub(super) struct ImageLoadedEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileCreateEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileCreateEvent,
     file_create_events::FileCreateEventsFileCreateEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnFileCreateEvent
 ]))]
@@ -303,8 +297,7 @@ pub(super) struct FileCreateEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRegistryValueSetEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRegistryValueSetEvent,
     registry_value_set_events::RegistryValueSetEventsRegistryValueSetEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnRegistryValueSetEvent
 ]))]
@@ -329,8 +322,7 @@ pub(super) struct RegistryValueSetEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRegistryKeyValueRenameEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRegistryKeyValueRenameEvent,
     registry_key_rename_events::RegistryKeyRenameEventsRegistryKeyRenameEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnRegistryKeyValueRenameEvent
 ]))]
@@ -355,8 +347,7 @@ pub(super) struct RegistryKeyValueRenameEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileCreateStreamHashEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileCreateStreamHashEvent,
     file_create_stream_hash_events::FileCreateStreamHashEventsFileCreateStreamHashEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnFileCreateStreamHashEvent
 ]))]
@@ -382,8 +373,7 @@ pub(super) struct FileCreateStreamHashEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnPipeEventEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnPipeEventEvent,
     pipe_event_events::PipeEventEventsPipeEventEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnPipeEventEvent
 ]))]
@@ -407,8 +397,7 @@ pub(super) struct PipeEventEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnDnsEventEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnDnsEventEvent,
     dns_query_events::DnsQueryEventsDnsQueryEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnDnsEventEvent
 ]))]
@@ -433,8 +422,7 @@ pub(super) struct DnsEventEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileDeleteEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileDeleteEvent,
     file_delete_events::FileDeleteEventsFileDeleteEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnFileDeleteEvent
 ]))]
@@ -460,8 +448,7 @@ pub(super) struct FileDeleteEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessTamperingEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessTamperingEvent,
     process_tamper_events::ProcessTamperEventsProcessTamperEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnProcessTamperingEvent
 ]))]
@@ -484,8 +471,7 @@ pub(super) struct ProcessTamperingEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileDeleteDetectedEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnFileDeleteDetectedEvent,
     file_delete_detected_events::FileDeleteDetectedEventsFileDeleteDetectedEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnFileDeleteDetectedEvent
 ]))]
@@ -510,8 +496,7 @@ pub(super) struct FileDeleteDetectedEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnDriverLoadEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnDriverLoadEvent,
     driver_load_events::DriverLoadEventsDriverLoadEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnDriverLoadEvent
 ]))]
@@ -534,8 +519,7 @@ pub(super) struct DriverLoadEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnSysmonErrorEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnSysmonErrorEvent,
     sysmon_error_events::SysmonErrorEventsSysmonErrorEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnSysmonErrorEvent
 ]))]
@@ -553,8 +537,7 @@ pub(super) struct SysmonErrorEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnSysmonConfigChangeEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnSysmonConfigChangeEvent,
     sysmon_config_change_events::SysmonConfigChangeEventsSysmonConfigChangeEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnSysmonConfigChangeEvent
 ]))]
@@ -572,8 +555,7 @@ pub(super) struct SysmonConfigChangeEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnSysmonServiceStateChangeEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnSysmonServiceStateChangeEvent,
     sysmon_service_state_change_events::SysmonServiceStateChangeEventsSysmonServiceStateChangeEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnSysmonServiceStateChangeEvent
 ]))]
@@ -592,8 +574,7 @@ pub(super) struct SysmonServiceStateChangeEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnCreateRemoteThreadEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnCreateRemoteThreadEvent,
     create_remote_thread_events::CreateRemoteThreadEventsCreateRemoteThreadEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnCreateRemoteThreadEvent
 ]))]
@@ -623,8 +604,7 @@ pub(super) struct CreateRemoteThreadEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRawAccessReadEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRawAccessReadEvent,
     raw_access_read_events::RawAccessReadEventsRawAccessReadEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnRawAccessReadEvent
 ]))]
@@ -647,8 +627,7 @@ pub(super) struct RawAccessReadEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessAccessEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnProcessAccessEvent,
     process_access_events::ProcessAccessEventsProcessAccessEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnProcessAccessEvent
 ]))]
@@ -677,8 +656,7 @@ pub(super) struct ProcessAccessEvent {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRegistryObjectAddDelEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnRegistryObjectAddDelEvent,
     registry_object_add_del_events::RegistryObjectAddDelEventsRegistryObjectAddDelEventsEdgesNode,
     sysmon_events_module::SysmonEventsSysmonEventsEdgesNodeOnRegistryObjectAddDelEvent
 ]))]

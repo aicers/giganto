@@ -17,7 +17,7 @@ use super::client::{
     cluster::impl_from_giganto_time_range_struct_for_graphql_client,
     derives::{
         EndpointAmsiRawEvents, EndpointEtwRawEvents, endpoint_amsi_raw_events,
-        endpoint_etw_raw_events,
+        endpoint_etw_raw_events, endpoint_verdict_events,
     },
 };
 use super::{
@@ -96,8 +96,7 @@ impl RawEventFilter for EndpointAmsiFilter {
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointAmsiEvent,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointAmsiEvent,
     endpoint_amsi_raw_events::EndpointAmsiRawEventsEndpointAmsiRawEventsEdgesNode
 ]))]
 pub(super) struct EndpointAmsiEvent {

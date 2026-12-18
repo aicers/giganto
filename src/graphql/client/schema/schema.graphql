@@ -2110,12 +2110,18 @@ enum EndpointLossReason {
 	CONVERSION_FAILED
 }
 
+"""
+A count of verdicts dropped for a rule during the summary minute.
+"""
 type EndpointVerdictDropped {
 	source: String!
 	sourceRuleId: String!
 	count: StringNumberU64!
 }
 
+"""
+An endpoint verdict or a summary of dropped verdicts.
+"""
 type EndpointVerdictEvent {
 	time: DateTime!
 	verdictId: String!
@@ -2173,11 +2179,17 @@ type EndpointVerdictEventEdge {
 
 union EndpointVerdictEvidence = ProcessCreateEvent | FileCreationTimeChangedEvent | NetworkConnectionEvent | ProcessTerminatedEvent | DriverLoadEvent | ImageLoadedEvent | CreateRemoteThreadEvent | RawAccessReadEvent | ProcessAccessEvent | FileCreateEvent | RegistryObjectAddDelEvent | RegistryValueSetEvent | RegistryKeyValueRenameEvent | FileCreateStreamHashEvent | PipeEventEvent | DnsEventEvent | FileDeleteEvent | ProcessTamperingEvent | FileDeleteDetectedEvent | SysmonServiceStateChangeEvent | SysmonConfigChangeEvent | SysmonErrorEvent | EndpointWindowsEventLogEvent | EndpointJournaldEvent | EndpointAuditdEvent | EndpointAmsiEvent
 
+"""
+Filters endpoint verdicts by endpoint ID and optional time range.
+"""
 input EndpointVerdictFilter {
 	sensor: String!
 	time: TimeRange
 }
 
+"""
+The rule that matched an endpoint record.
+"""
 type EndpointVerdictRule {
 	source: String!
 	sourceRuleId: String!
@@ -5189,6 +5201,9 @@ type Query {
 	Returns the ETW records stored for an endpoint.
 	"""
 	endpointEtwRawEvents(filter: EndpointEtwFilter!, after: String, before: String, first: Int, last: Int): EndpointEtwEventConnection!
+	"""
+	Returns the verdicts and dropped-verdict summaries stored for an endpoint.
+	"""
 	endpointVerdictEvents(filter: EndpointVerdictFilter!, after: String, before: String, first: Int, last: Int): EndpointVerdictEventConnection!
 	"""
 	Returns the host state snapshots an endpoint sent.

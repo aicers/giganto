@@ -22,14 +22,14 @@ use super::{
 use crate::{datetime::DateTime, storage::Database};
 #[derive(Default)]
 pub(super) struct EndpointVerdictQuery;
+/// The rule that matched an endpoint record.
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(
     feature = "cluster",
     derive(giganto_proc_macro::ConvertGraphQLEdgesNode)
 )]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRule,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRule,
 ]))]
 struct EndpointVerdictRule {
     source: String,
@@ -42,14 +42,14 @@ struct EndpointVerdictRule {
     techniques: Vec<String>,
     tactics: Vec<String>,
 }
+/// A count of verdicts dropped for a rule during the summary minute.
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(
     feature = "cluster",
     derive(giganto_proc_macro::ConvertGraphQLEdgesNode)
 )]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeDropped,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeDropped,
 ]))]
 struct EndpointVerdictDropped {
     source: String,
@@ -87,14 +87,14 @@ enum EndpointVerdictEvidence {
     EndpointAuditdEvent(EndpointAuditdEvent),
     EndpointAmsiEvent(EndpointAmsiEvent),
 }
+/// An endpoint verdict or a summary of dropped verdicts.
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(
     feature = "cluster",
     derive(giganto_proc_macro::ConvertGraphQLEdgesNode)
 )]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
-crate::graphql::client::derives::endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNode,
-
+    endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNode,
 ]))]
 struct EndpointVerdictEvent {
     time: DateTime,
@@ -310,6 +310,7 @@ impl FromKeyValue<EndpointVerdict> for EndpointVerdictEvent {
         })
     }
 }
+/// Filters endpoint verdicts by endpoint ID and optional time range.
 #[derive(async_graphql::InputObject)]
 struct EndpointVerdictFilter {
     sensor: String,
@@ -358,6 +359,7 @@ async fn handle_endpoint_verdict_events(
 }
 #[Object]
 impl EndpointVerdictQuery {
+    /// Returns the verdicts and dropped-verdict summaries stored for an endpoint.
     async fn endpoint_verdict_events(
         &self,
         ctx: &Context<'_>,

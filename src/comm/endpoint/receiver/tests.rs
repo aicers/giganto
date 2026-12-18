@@ -1437,10 +1437,7 @@ fn times_outside_i64_nanoseconds_are_errors() {
         closed_at_ns: Some(BASE),
     })
     .unwrap();
-    assert_eq!(
-        state.closed_at,
-        Some(Timestamp::from_nanosecond(i128::from(BASE)).unwrap())
-    );
+    assert_eq!(state.closed_at, Some(ts(BASE)));
 }
 
 #[test]

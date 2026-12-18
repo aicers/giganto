@@ -6,6 +6,7 @@ use senta_protocol::{
     host::OsInfo,
     telemetry::{ProcessKey, RecordBody},
 };
+use uuid::Uuid;
 
 use super::*;
 use crate::comm::endpoint::receiver::tests::verdict_body;
@@ -2862,6 +2863,146 @@ fn verdict_preserves_fields_and_unknown_strings() {
             RecordBody::encode(&body).unwrap()
         ))
         .is_ok()
+    );
+}
+
+#[test]
+fn fields_excluded_verdict_preserves_every_field() {
+    use giganto_client::ingest::endpoint_verdict::{EndpointVerdictAction, EndpointVerdictReason};
+    use senta_protocol::telemetry::verdict::{RuleHeader, Severity};
+
+    let body = EndpointVerdictBody {
+        verdict_id: STREAM,
+        reason: "fields_excluded".into(),
+        pack_sha256: [0xab; 32],
+        pack_version: u64::MAX,
+        hog_revision: 42,
+        rule: Some(RuleHeader {
+            source: "future_source".into(),
+            source_rule_id: "rule-id".into(),
+            source_version: "v2".into(),
+            title: "Suspicious process".into(),
+            severity: Severity::High,
+            author: s("Rule author"),
+            license: s("MIT"),
+            techniques: vec!["T1059".into(), "T1059.001".into()],
+            tactics: vec!["execution".into()],
+        }),
+        matched_kind: Some(kind::SYSMON_PROCESS_CREATE),
+        matched_fields: Some(vec!["image".into(), "command_line".into()]),
+        value_truncated: Some(true),
+        dedup_key: Some(vec![0, 0xab, 255]),
+        process_guid: Some(GUID_A),
+        parent_process_guid: Some(GUID_B),
+        image: s("process.exe"),
+        target_filename: s("target.txt"),
+        sha256: Some([0xcd; 32]),
+        event_record_id: Some(u64::MAX),
+        record: None,
+        record_truncated: Some(false),
+        action: s("none"),
+        minute: None,
+        dropped: None,
+    };
+    let EndpointEvent::EndpointVerdict(event) = convert(record(
+        kind::ENDPOINT_VERDICT,
+        RecordBody::encode(&body).unwrap(),
+    ))
+    .unwrap()
+    .event
+    else {
+        panic!("verdict")
+    };
+    assert_eq!(
+        *event,
+        EndpointVerdict {
+            verdict_id: STREAM,
+            reason: EndpointVerdictReason::FieldsExcluded,
+            pack_sha256: "ab".repeat(32),
+            pack_version: u64::MAX,
+            hog_revision: 42,
+            rule: Some(EndpointVerdictRule {
+                source: "future_source".into(),
+                source_rule_id: "rule-id".into(),
+                source_version: "v2".into(),
+                title: "Suspicious process".into(),
+                severity: "high".into(),
+                author: s("Rule author"),
+                license: s("MIT"),
+                techniques: vec!["T1059".into(), "T1059.001".into()],
+                tactics: vec!["execution".into()],
+            }),
+            matched_kind: Some(kind::SYSMON_PROCESS_CREATE),
+            matched_fields: vec!["image".into(), "command_line".into()],
+            value_truncated: Some(true),
+            dedup_key: Some(vec![0, 0xab, 255]),
+            process_guid: s(GUID_A_TEXT),
+            parent_process_guid: s(GUID_B_TEXT),
+            image: s("process.exe"),
+            target_filename: s("target.txt"),
+            sha256: Some("cd".repeat(32)),
+            event_record_id: Some(u64::MAX),
+            record: None,
+            record_truncated: Some(false),
+            action: Some(EndpointVerdictAction::None),
+            minute: None,
+            dropped: vec![],
+            endpoint: expected_header(),
+        }
+    );
+}
+
+#[test]
+fn verdict_summary_preserves_counts_and_absences() {
+    use giganto_client::ingest::endpoint_verdict::EndpointVerdictReason;
+
+    use crate::comm::endpoint::receiver::tests::BASE;
+
+    let mut record = record(
+        kind::ENDPOINT_VERDICT,
+        RecordBody::encode(&verdict_body()).unwrap(),
+    );
+    record.header.process_key = None;
+    let EndpointEvent::EndpointVerdict(event) = convert(record).unwrap().event else {
+        panic!("verdict")
+    };
+    assert_eq!(
+        *event,
+        EndpointVerdict {
+            verdict_id: Uuid::nil(),
+            reason: EndpointVerdictReason::Summary,
+            pack_sha256: "ab".repeat(32),
+            pack_version: u64::MAX,
+            hog_revision: 7,
+            rule: None,
+            matched_kind: None,
+            matched_fields: vec![],
+            value_truncated: None,
+            dedup_key: None,
+            process_guid: None,
+            parent_process_guid: None,
+            image: None,
+            target_filename: None,
+            sha256: None,
+            event_record_id: None,
+            record: None,
+            record_truncated: None,
+            action: None,
+            minute: Some(BASE),
+            dropped: vec![
+                DroppedVerdicts {
+                    source: "sigma_hq".into(),
+                    source_rule_id: "one".into(),
+                    count: 2
+                },
+                DroppedVerdicts {
+                    source: "future".into(),
+                    source_rule_id: "two".into(),
+                    count: u64::MAX
+                },
+            ],
+            endpoint: expected_log_header(),
+        }
     );
 }
 
