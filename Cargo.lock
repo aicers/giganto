@@ -1235,6 +1235,7 @@ dependencies = [
  "anyhow",
  "async-graphql",
  "async-graphql-poem",
+ "aws-lc-rs",
  "base64 0.23.1",
  "bincode",
  "clap",

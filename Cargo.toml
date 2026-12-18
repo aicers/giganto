@@ -19,6 +19,7 @@ path = "src/gen_schema.rs"
 [dependencies]
 anyhow = "1"
 async-graphql = { version = "7", features = ["string_number"] }
+aws-lc-rs = "1.20"
 base64 = "0.23"
 bincode = "1"
 clap = { version = "4", features = ["derive"] }
@@ -78,9 +79,7 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # The endpoint entry's `entry_id`, the type senta-protocol carries it as.
 uuid = "1"
-# `verify-aws` checks which CA certificate signed the node certificate when
-# the endpoint chain is chosen, over the aws-lc-rs rustls already uses.
-x509-parser = { version = "0.18", features = ["verify-aws"] }
+x509-parser = "0.18"
 poem = { version = "3", features = ["rustls"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 async-graphql-poem = "7"

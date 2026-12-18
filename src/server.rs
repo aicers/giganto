@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
+use aws_lc_rs::signature;
 use quinn::{
     ClientConfig, Connection, ServerConfig, TransportConfig,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
@@ -84,9 +85,9 @@ pub fn config_server(certs: &Certs) -> Result<ServerConfig> {
     let mut server_config =
         ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(server_crypto)?));
 
-    Arc::get_mut(&mut server_config.transport)
-        .expect("safe value")
-        .max_concurrent_uni_streams(0_u8.into());
+    let mut transport = quic_transport_config();
+    transport.max_concurrent_uni_streams(0_u8.into());
+    server_config.transport_config(Arc::new(transport));
 
     Ok(server_config)
 }
@@ -206,7 +207,20 @@ fn choose_issuing_intermediate(
     }
 
     if candidates.len() > 1 {
-        candidates.retain(|(_, ca)| leaf_x509.verify_signature(Some(ca.public_key())).is_ok());
+        candidates.retain(|(_, ca)| {
+            let Some(algorithm) = issuer_verification_algorithm(
+                &leaf_x509.signature_algorithm,
+                &ca.public_key().algorithm,
+            ) else {
+                return false;
+            };
+            signature::UnparsedPublicKey::new(algorithm, &ca.public_key().subject_public_key.data)
+                .verify(
+                    leaf_x509.tbs_certificate.as_ref(),
+                    &leaf_x509.signature_value.data,
+                )
+                .is_ok()
+        });
     }
 
     match candidates.as_slice() {
@@ -221,6 +235,42 @@ fn choose_issuing_intermediate(
              its signature",
             many.len()
         ),
+    }
+}
+
+/// Maps the leaf signature and issuer key curve to the supported verifiers.
+fn issuer_verification_algorithm(
+    signature_algorithm: &x509_parser::x509::AlgorithmIdentifier<'_>,
+    key_algorithm: &x509_parser::x509::AlgorithmIdentifier<'_>,
+) -> Option<&'static dyn signature::VerificationAlgorithm> {
+    use x509_parser::der_parser::oid;
+    use x509_parser::oid_registry::{
+        OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY, OID_NIST_EC_P384, OID_SIG_ECDSA_WITH_SHA256,
+        OID_SIG_ECDSA_WITH_SHA384,
+    };
+
+    let algorithm = &signature_algorithm.algorithm;
+    if *algorithm == oid!(2.16.840.1.101.3.4.3.19) {
+        return Some(&signature::ML_DSA_87);
+    }
+    if key_algorithm.algorithm != OID_KEY_TYPE_EC_PUBLIC_KEY {
+        return None;
+    }
+    let curve = key_algorithm.parameters.as_ref()?.as_oid().ok()?;
+    match (algorithm, curve) {
+        (a, c) if *a == OID_SIG_ECDSA_WITH_SHA256 && c == OID_EC_P256 => {
+            Some(&signature::ECDSA_P256_SHA256_ASN1)
+        }
+        (a, c) if *a == OID_SIG_ECDSA_WITH_SHA384 && c == OID_EC_P256 => {
+            Some(&signature::ECDSA_P256_SHA384_ASN1)
+        }
+        (a, c) if *a == OID_SIG_ECDSA_WITH_SHA256 && c == OID_NIST_EC_P384 => {
+            Some(&signature::ECDSA_P384_SHA256_ASN1)
+        }
+        (a, c) if *a == OID_SIG_ECDSA_WITH_SHA384 && c == OID_NIST_EC_P384 => {
+            Some(&signature::ECDSA_P384_SHA384_ASN1)
+        }
+        _ => None,
     }
 }
 
@@ -480,10 +530,25 @@ pub(crate) fn tls_client_config(certs: &Certs) -> Result<rustls::ClientConfig> {
         .context("client config error")
 }
 
+/// Builds the transport shared by every QUIC server and client.
+fn quic_transport_config() -> TransportConfig {
+    const CRYPTO_BUFFER_SIZE: usize = 65_536;
+    const INITIAL_WINDOW: u64 = 32_000;
+
+    let mut transport = TransportConfig::default();
+    let mut cubic = quinn::congestion::CubicConfig::default();
+    cubic.initial_window(INITIAL_WINDOW);
+    // ML-DSA-87 certificate flights need more reassembly space and an initial
+    // window large enough to avoid handshake loss with the current quinn.
+    transport.crypto_buffer_size(CRYPTO_BUFFER_SIZE);
+    transport.congestion_controller_factory(Arc::new(cubic));
+    transport
+}
+
 pub fn config_client(certs: &Certs) -> Result<ClientConfig> {
     let tls_config = tls_client_config(certs)?;
 
-    let mut transport = TransportConfig::default();
+    let mut transport = quic_transport_config();
     transport.keep_alive_interval(Some(KEEP_ALIVE_INTERVAL));
 
     let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls_config)?));
@@ -575,6 +640,121 @@ mod tests {
             "every cipher suite must be a TLS 1.3 suite: {:?}",
             provider.cipher_suites,
         );
+    }
+
+    #[test]
+    fn issuer_algorithm_map_supports_only_the_required_algorithms() {
+        use x509_parser::der_parser::oid;
+        for (key_algorithm, expected) in [
+            (
+                &rcgen::PKCS_ECDSA_P256_SHA256,
+                [
+                    &signature::ECDSA_P256_SHA256_ASN1,
+                    &signature::ECDSA_P256_SHA384_ASN1,
+                ],
+            ),
+            (
+                &rcgen::PKCS_ECDSA_P384_SHA384,
+                [
+                    &signature::ECDSA_P384_SHA256_ASN1,
+                    &signature::ECDSA_P384_SHA384_ASN1,
+                ],
+            ),
+        ] {
+            let key = KeyPair::generate_for(key_algorithm).expect("key");
+            let cert = CertificateParams::new(vec!["localhost".into()])
+                .expect("params")
+                .self_signed(&key)
+                .expect("cert");
+            let (_, parsed) = X509Certificate::from_der(cert.der()).expect("parse cert");
+            let mut sig = parsed.signature_algorithm.clone();
+            for (oid, expected) in [oid!(1.2.840.10045.4.3.2), oid!(1.2.840.10045.4.3.3)]
+                .into_iter()
+                .zip(expected)
+            {
+                sig.algorithm = oid;
+                let algorithm = issuer_verification_algorithm(&sig, &parsed.public_key().algorithm)
+                    .expect("supported ECDSA combination");
+                assert_eq!(format!("{algorithm:?}"), format!("{expected:?}"));
+            }
+            for oid in [
+                oid!(2.16.840.1.101.3.4.3.17),
+                oid!(2.16.840.1.101.3.4.3.18),
+                oid!(1.2.840.10045.4.3.4),
+            ] {
+                sig.algorithm = oid;
+                assert!(
+                    issuer_verification_algorithm(&sig, &parsed.public_key().algorithm).is_none()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn quic_transports_establish_ecdsa_and_ml_dsa_87_mtls() {
+        use crate::test_bootroot::CaGeneration;
+        for algorithm in [&rcgen::PKCS_ECDSA_P256_SHA256, &rcgen::PKCS_ML_DSA_87] {
+            let ca = CaGeneration::with_algorithm("QUIC", "Intermediate", None, algorithm);
+            let make_certs = || {
+                let leaf = ca.issue_node_cert("localhost");
+                let mut root = RootCertStore::empty();
+                root.add(ca.root.der().clone()).expect("root");
+                Certs {
+                    certs: vec![leaf.der, ca.intermediate.der().clone()],
+                    key: to_private_key(leaf.key_pem.as_bytes()).expect("key"),
+                    root,
+                }
+            };
+            let server_config = config_server(&make_certs()).expect("server config");
+            let client_config = config_client(&make_certs()).expect("client config");
+            // Quinn exposes these settings through Debug rather than getters.
+            for config in [format!("{server_config:?}"), format!("{client_config:?}")] {
+                assert!(config.contains("crypto_buffer_size: 65536"), "{config}");
+            }
+            let server_settings = format!("{:?}", server_config.transport);
+            assert!(server_settings.contains("max_concurrent_uni_streams: 0"));
+            assert!(server_settings.contains("keep_alive_interval: None"));
+            let client_settings = format!("{client_config:?}");
+            assert!(client_settings.contains("keep_alive_interval: Some(5s)"));
+            assert!(client_settings.contains("max_concurrent_uni_streams: 100"));
+
+            let server = Endpoint::server(server_config, "127.0.0.1:0".parse().expect("address"))
+                .expect("server");
+            let mut client =
+                Endpoint::client("127.0.0.1:0".parse().expect("address")).expect("client");
+            client.set_default_client_config(client_config);
+            let handshake = async {
+                tokio::join!(
+                    async {
+                        server
+                            .accept()
+                            .await
+                            .expect("incoming")
+                            .await
+                            .expect("server connection")
+                    },
+                    async {
+                        client
+                            .connect(server.local_addr().expect("address"), "localhost")
+                            .expect("connect")
+                            .await
+                            .expect("client connection")
+                    },
+                )
+            };
+            let (server_conn, client_conn) = timeout(Duration::from_secs(10), handshake)
+                .await
+                .expect("mTLS handshake timeout");
+            for conn in [&server_conn, &client_conn] {
+                let controller = conn.congestion_state();
+                assert_eq!(controller.initial_window(), 32_000);
+                assert!(controller.into_any().is::<quinn::congestion::Cubic>());
+                assert_eq!(extract_cert_from_conn(conn).expect("peer chain").len(), 2);
+            }
+            client_conn.close(0_u32.into(), b"done");
+            client.wait_idle().await;
+            server.wait_idle().await;
+        }
     }
 
     mod bootroot_tests {
@@ -1200,6 +1380,43 @@ mod tests {
                 chain(&leaf, &bundle).expect("the signature decides"),
                 vec![leaf.der.clone(), new.intermediate.der().clone()]
             );
+        }
+
+        #[test]
+        fn signature_selects_rotating_issuers_for_ecdsa_and_ml_dsa_87() {
+            for algorithm in [&rcgen::PKCS_ECDSA_P256_SHA256, &rcgen::PKCS_ML_DSA_87] {
+                let old = CaGeneration::with_algorithm(
+                    "Old",
+                    "Shared Intermediate",
+                    Some(vec![9; 20]),
+                    algorithm,
+                );
+                let new = CaGeneration::with_algorithm(
+                    "New",
+                    "Shared Intermediate",
+                    Some(vec![9; 20]),
+                    algorithm,
+                );
+                for bundle in [
+                    format!("{}{}", old.bundle_pem(), new.bundle_pem()),
+                    format!("{}{}", new.bundle_pem(), old.bundle_pem()),
+                ] {
+                    for ca in [&old, &new] {
+                        for leaf in [
+                            ca.issue_node_cert(NODE),
+                            ca.issue_node_cert_without_aki(NODE),
+                        ] {
+                            assert_eq!(
+                                chain(&leaf, &bundle).expect("signature selects issuer"),
+                                vec![leaf.der.clone(), ca.intermediate.der().clone()]
+                            );
+                            let ambiguous =
+                                format!("{}{}", ca.bundle_pem(), ca.reissued_intermediate_pem());
+                            assert_no_match(&leaf, &ambiguous, "2 certificates in the CA bundle");
+                        }
+                    }
+                }
+            }
         }
 
         #[test]
