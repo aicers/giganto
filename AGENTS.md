@@ -713,7 +713,7 @@ Where the crate handles key material or secrets:
   certificate and verifies only the handshake signature, under the same
   `server_crypto_provider`. `endpoint_cert_chain` there chooses the
   intermediate presented after the node's leaf from the CA bundle, checking
-  with `x509_parser` which candidate's key verifies the leaf's signature; it
+  with aws-lc-rs which candidate's key verifies the leaf's signature; it
   decides what Giganto presents, not whom it accepts.
 - The GraphQL caller check reads identity and verifies nothing new. When a
   GraphQL HTTPS connection (`GraphqlTlsStream` in `src/web.rs`) completes

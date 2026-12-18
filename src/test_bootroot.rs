@@ -729,12 +729,27 @@ impl CaGeneration {
     }
 
     fn build(label: &str, intermediate_cn: &str, key_id: Option<Vec<u8>>) -> Self {
+        Self::with_algorithm(
+            label,
+            intermediate_cn,
+            key_id,
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+        )
+    }
+
+    /// Builds a generation using `algorithm` for the root and intermediate.
+    pub(crate) fn with_algorithm(
+        label: &str,
+        intermediate_cn: &str,
+        key_id: Option<Vec<u8>>,
+        algorithm: &'static rcgen::SignatureAlgorithm,
+    ) -> Self {
         let root = CertifiedIssuer::self_signed(
             new_ca_params(
                 &format!("{label} Root CA"),
                 IsCa::Ca(BasicConstraints::Unconstrained),
             ),
-            KeyPair::generate().expect("generate root key"),
+            KeyPair::generate_for(algorithm).expect("generate root key"),
         )
         .expect("build root CA");
 
@@ -743,7 +758,7 @@ impl CaGeneration {
         if let Some(key_id) = key_id {
             intermediate_params.key_identifier_method = rcgen::KeyIdMethod::PreSpecified(key_id);
         }
-        let intermediate_key = KeyPair::generate().expect("generate intermediate key");
+        let intermediate_key = KeyPair::generate_for(algorithm).expect("generate intermediate key");
         let intermediate_key_pem = intermediate_key.serialize_pem();
         let intermediate =
             CertifiedIssuer::signed_by(intermediate_params.clone(), intermediate_key, &root)
@@ -807,7 +822,7 @@ fn issue_node_cert(
         ],
     );
     params.use_authority_key_identifier_extension = authority_key_id;
-    let key = KeyPair::generate().expect("generate node key");
+    let key = KeyPair::generate_for(issuer.key().algorithm()).expect("generate node key");
     let cert = params.signed_by(&key, issuer).expect("issue node cert");
     NodeCert {
         cert_pem: cert.pem(),
