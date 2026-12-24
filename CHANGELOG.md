@@ -4,6 +4,23 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.42.0](https://github.com/aicers/giganto/compare/0.41.0...0.42.0) - 2026-12-24
+
+### Added
+
+- [**breaking**] store, stream, query and export IPv6 neighbor discovery records ([#2164](https://github.com/aicers/giganto/pull/2164))
+- [**breaking**] serve the capture origin and new per-protocol fields of network records ([#2156](https://github.com/aicers/giganto/pull/2156))
+
+### Fixed
+
+- include sensor cores numbered 16 and higher in the statistics query and export ([#2152](https://github.com/aicers/giganto/pull/2152))
+
+### Other
+
+- *(deps)* update Cargo.lock ([#2169](https://github.com/aicers/giganto/pull/2169))
+- update shared instruction blocks to 0.7.4 ([#2158](https://github.com/aicers/giganto/pull/2158))
+- *(deps)* update Cargo.lock ([#2155](https://github.com/aicers/giganto/pull/2155))
+
 ## [0.41.0](https://github.com/aicers/giganto/compare/0.40.2...0.41.0) - 2026-12-18
 
 ### Added
