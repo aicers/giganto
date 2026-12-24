@@ -90,6 +90,11 @@ const PUBLISH_DRAIN_LABEL: &str = "publish";
 /// as it relays it to a peer.
 type PcapRequest = Vec<PcapFilter>;
 
+/// What the log says of a sensor that a peer requested packets from and that is
+/// not connected to this node.
+const PEER_REQUEST_NOT_RELAYED: &str =
+    "is not connected to this node, and the request came from a peer, so it is not relayed";
+
 pub struct Server {
     server_config: ServerConfig,
     server_address: SocketAddr,
@@ -797,10 +802,8 @@ async fn process_pcap_extract_filters(
                     debug!("{error_label}: Failed to relay pcap request: {e}");
                 }
             } else if from_peer {
-                error!(
-                    "{error_label}: Requested pcap sensor {} is not connected to this node, and the request came from a peer, so it is not relayed",
-                    filter.sensor
-                );
+                let sensor = &filter.sensor;
+                error!("{error_label}: Requested pcap sensor {sensor} {PEER_REQUEST_NOT_RELAYED}");
             } else if let Some(peer_addr) =
                 peer_in_charge_publish_addr(peers.clone(), &filter.sensor).await
             {
