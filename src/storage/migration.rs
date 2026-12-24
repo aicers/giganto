@@ -16,12 +16,10 @@ use semver::{Version, VersionReq};
 use super::DbOptions;
 use crate::version_req::version_req;
 
-// The `COMPATIBLE_VERSION_REQ` defines the data directory format versions this release opens.
-// Its lower bound follows the crate's minor release, so a release refuses data directories of
-// earlier minor releases. A later release that must keep opening an earlier one replaces the
-// derived lower bound with a literal and adds a migration step to `migrate_data_dir`.
-// The upper bound is derived too, so a release pull request needs no hand edit.
-pub(crate) const COMPATIBLE_VERSION_REQ: &str = version_req!();
+// The data directory format versions this release opens start at the first customer release.
+// Customer data exists, so a future format break must move this lower bound and add the needed
+// migration or acceptance step to `migrate_data_dir`. The upper bound follows the crate version.
+pub(crate) const COMPATIBLE_VERSION_REQ: &str = version_req!("0.39.0");
 
 /// Checks the format version of the data directory.
 ///
@@ -94,7 +92,6 @@ mod tests {
 
     use super::COMPATIBLE_VERSION_REQ;
     use crate::storage::{DbOptions, migrate_data_dir};
-    use crate::version_req::previous_minor_version;
 
     fn mock_version_file(dir: &TempDir, version_content: &str) -> PathBuf {
         let version_path = dir.path().join("VERSION");
@@ -118,14 +115,14 @@ mod tests {
         assert!(compatible.matches(&current));
         assert!(compatible.matches(&current_minor_version()));
 
-        // Earlier minor releases are not.
-        assert!(!compatible.matches(&previous_minor_version()));
+        // Releases before the baseline are not.
+        assert!(!compatible.matches(&Version::new(0, 38, 0)));
         assert!(!compatible.matches(&Version::new(0, 33, 0)));
     }
 
     #[test]
     fn migrate_data_dir_refuses_earlier_versions() {
-        let previous_minor = previous_minor_version().to_string();
+        let previous_minor = Version::new(0, 38, 0).to_string();
         for marker in ["0.13.0", "0.21.0", "0.33.0", previous_minor.as_str()] {
             let version_dir = tempfile::tempdir().unwrap();
             let version_path = mock_version_file(&version_dir, marker);
