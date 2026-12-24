@@ -707,6 +707,28 @@ impl Database {
             .collect()
     }
 
+    /// Flushes the column family `cf_name` and overwrites the start of each of
+    /// its files, so reading its first records fails with a checksum mismatch.
+    #[cfg(test)]
+    pub(crate) fn corrupt_cf_for_test(&self, cf_name: &str) -> Result<()> {
+        use std::os::unix::fs::FileExt;
+
+        self.db.flush_cf(self.get_cf_handle(cf_name)?)?;
+        let mut corrupted = 0;
+        for file in self.db.live_files()? {
+            if file.column_family_name == cf_name {
+                let path = self.path().join(file.name.trim_start_matches('/'));
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(path)?
+                    .write_all_at(&[0xff; 16], 0)?;
+                corrupted += 1;
+            }
+        }
+        anyhow::ensure!(corrupted > 0, "no file to corrupt in {cf_name}");
+        Ok(())
+    }
+
     /// Drops the column family `cf_name`, so opening its store fails.
     #[cfg(test)]
     pub(crate) fn drop_cf_for_test(&mut self, cf_name: &str) -> Result<()> {
@@ -1678,6 +1700,52 @@ impl<'db, T> RawEventStore<'db, T> {
                 failed = item.is_err();
                 resume
             })
+    }
+}
+
+impl RawEventStore<'_, Statistics> {
+    /// Returns the core numbers `sensor` has a statistics record for, in
+    /// ascending order.
+    ///
+    /// Each core is skipped past at its first key, by seeking to the next
+    /// core number, so the walk costs one seek per stored core, however many
+    /// records a core has and however far apart the numbers are. The core is
+    /// read as the four bytes after `sensor 0x00`, not up to the next `0x00`,
+    /// because a big-endian core number itself contains zero bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store cannot be read.
+    pub(crate) fn statistics_cores(&self, sensor: &str) -> Result<Vec<u32>, rocksdb::Error> {
+        let (from, to) = key_prefix_range(sensor);
+        let mut read_options = ReadOptions::default();
+        read_options.set_iterate_upper_bound(to);
+        let mut iter = self.db.raw_iterator_cf_opt(self.cf, read_options);
+        let mut cores = Vec::new();
+        iter.seek(&from);
+        while let Some(key) = iter.key() {
+            let core = key
+                .get(from.len()..)
+                .and_then(<[u8]>::first_chunk)
+                .map(|bytes| u32::from_be_bytes(*bytes));
+            let next = if let Some(core) = core {
+                cores.push(core);
+                let Some(next_core) = core.checked_add(1) else {
+                    break;
+                };
+                let mut next = from.clone();
+                next.extend_from_slice(&next_core.to_be_bytes());
+                next
+            } else {
+                // Too short to hold a core, which ingest never writes.
+                let mut next = key.to_vec();
+                next.push(0x00);
+                next
+            };
+            iter.seek(&next);
+        }
+        iter.status()?;
+        Ok(cores)
     }
 }
 
@@ -3532,6 +3600,80 @@ mod tests {
             .collect();
         expected.sort_unstable();
         assert_eq!(ids, expected);
+    }
+
+    fn put_statistics_key(db: &Database, sensor: &str, core: u32, timestamp: i64) {
+        let key = StorageKey::builder()
+            .start_key(sensor)
+            .mid_key(Some(core.to_be_bytes().to_vec()))
+            .end_key(timestamp)
+            .build()
+            .key();
+        db.put_cf_for_test("statistics", &key, b"").unwrap();
+    }
+
+    #[test]
+    fn statistics_cores_lists_every_core_of_the_sensor_once() {
+        let (_dir, db) = setup_db();
+        let store = db.statistics_store().unwrap();
+        assert_eq!(store.statistics_cores("s1").unwrap(), [] as [u32; 0]);
+
+        let cores = [0, 1, 15, 16, 47, 255, 256, 257, 65_536, 1 << 24, u32::MAX];
+        for core in cores {
+            for timestamp in [i64::MIN, -1, 0, 1, i64::MAX] {
+                put_statistics_key(&db, "s1", core, timestamp);
+            }
+        }
+        for (sensor, core) in [("s", 2), ("s10", 3), ("s2", 4)] {
+            put_statistics_key(&db, sensor, core, 1);
+        }
+        // Too short to hold a core.
+        for key in [b"s1\x00".as_slice(), b"s1\x00\x00\x00\x01"] {
+            db.put_cf_for_test("statistics", key, b"").unwrap();
+        }
+
+        assert_eq!(store.statistics_cores("s1").unwrap(), cores);
+        assert_eq!(store.statistics_cores("s").unwrap(), [2]);
+        assert_eq!(store.statistics_cores("s10").unwrap(), [3]);
+        assert_eq!(store.statistics_cores("s3").unwrap(), [] as [u32; 0]);
+    }
+
+    #[test]
+    fn statistics_cores_does_not_read_every_record() {
+        use rocksdb::perf::{PerfContext, PerfMetric, PerfStatsLevel, set_perf_stats};
+
+        let (_dir, db) = setup_db();
+        let store = db.statistics_store().unwrap();
+        for core in [3, 70_000] {
+            for timestamp in 0..500 {
+                put_statistics_key(&db, "s1", core, timestamp);
+            }
+        }
+        // Both the level and the counters are local to this thread.
+        set_perf_stats(PerfStatsLevel::EnableCount);
+        let mut perf = PerfContext::default();
+        let skipped = |perf: &PerfContext| perf.metric(PerfMetric::InternalKeySkippedCount);
+
+        perf.reset();
+        assert_eq!(store.statistics_cores("s1").unwrap(), [3, 70_000]);
+        let walk = skipped(&perf);
+        perf.reset();
+        assert_eq!(store.iter_forward().count(), 1_000);
+        let scan = skipped(&perf);
+        set_perf_stats(PerfStatsLevel::Disable);
+
+        assert!(scan >= 999, "a full scan steps over every record: {scan}");
+        assert!(walk <= 2, "the walk stepped over {walk} records");
+    }
+
+    #[test]
+    fn statistics_cores_reports_read_errors() {
+        let (_dir, db) = setup_db();
+        put_statistics_key(&db, "s1", 0, 1);
+        db.corrupt_cf_for_test("statistics").unwrap();
+        let store = db.statistics_store().unwrap();
+        let error = store.statistics_cores("s1").unwrap_err();
+        assert_eq!(error.kind(), rocksdb::ErrorKind::Corruption, "{error}");
     }
 
     #[test]
