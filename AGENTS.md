@@ -654,9 +654,9 @@ Where the crate handles key material or secrets:
     once. Where a crate has mutually exclusive features, that
     combination does not compile; lint each configuration separately
     with `--no-default-features --features <name>`.
-- **Formatting**: Code MUST be formatted with `rustfmt`. `group_imports`
-  is still nightly-gated, so it cannot live in `rustfmt.toml` — pass it on
-  the command line, exactly as CI does:
+- **Formatting**: Code MUST be formatted with `rustfmt`. Pass
+  `group_imports` on the command line, exactly as CI does; it does not
+  take effect from `rustfmt.toml`:
 
   ```sh
   cargo fmt -- --config group_imports=StdExternalCrate
