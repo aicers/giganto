@@ -39,6 +39,73 @@ GraphQL 서버는 `https://<HOST>:<PORT>/graphql/playground`로 접속 가능합
 JSON 내보내기에서 `input_port`, `channel_vlan`, `vlan`은 모든 네트워크 레코드의
 마지막 최상위 키 세 개입니다. CSV에서는 마지막 세 열입니다.
 
+### 네트워크 레코드 필터
+
+`networkRawEvents`를 포함해 `NetworkFilter`를 받는 모든 조회는 센서, 시간, 주소,
+포트 조건 외에 다음 조건을 받습니다. 클러스터 피어로 전달된 조회에도 똑같이
+적용됩니다.
+
+| 필드 | 타입 | 일치하는 레코드 |
+| --- | --- | --- |
+| `protos` | `[Int!]`, 0~255 | 전송 프로토콜 번호가 목록에 있는 레코드 |
+| `vlans` | `[Int!]`, 0~65535 | `vlan`이 목록에 있는 레코드 |
+| `channels` | `[CaptureChannel!]` | 수집 채널이 한 항목과 같은 레코드 |
+| `origL2Bytes` | `ByteRange` | `origL2Bytes`가 범위 안인 레코드 |
+| `respL2Bytes` | `ByteRange` | `respL2Bytes`가 범위 안인 레코드 |
+| `totalL2Bytes` | `ByteRange` | 두 값의 합이 범위 안인 레코드 |
+
+- 레코드는 지정한 모든 조건을 만족해야 합니다. 한 목록 안에서는 어느 한 값과
+  일치하면 됩니다.
+- `null`이거나 생략한 조건은 조건이 없는 것입니다. 빈 목록은 어떤 레코드와도
+  일치하지 않습니다.
+- `CaptureChannel`은 `inputPort`(`String!`)와 `channelVlan`(`Int`)을 가지며, 둘 다
+  레코드의 값과 같아야 일치합니다. `channelVlan`이 `null`이거나 생략되면 모든
+  채널이 아니라 채널 태그가 없음을 뜻합니다. 빈 `inputPort`는 입력 포트가 없는
+  레코드와 일치합니다.
+- `ByteRange`는 `min`과 `max`(`StringNumberU64`)를 가집니다. 시간, 주소, 포트
+  범위의 `end`와 달리 둘 다 경계값을 포함하며, 생략한 쪽은 제한이 없습니다. 합이
+  `StringNumberU64`의 최댓값을 넘으면 어떤 `max`에도 들지 않습니다.
+- 값은 저장된 그대로 비교합니다. Zeek에서 가져온 레코드는 프레임 바이트가 0이므로
+  `min`이 0보다 크면 제외됩니다.
+
+조건에 필요한 값이 없는 레코드는 다음과 같이 처리합니다.
+
+- `protos`는 `proto` 필드가 없는 종류를 고정된 번호로 비교합니다.
+  `TcpSynRawEvent`는 6, `MdnsRawEvent`, `LlmnrRawEvent`, `NbnsRawEvent`,
+  `SsdpRawEvent`, `Dhcpv6RawEvent`는 17, `NdpRawEvent`는 58입니다.
+  `ArpRawEvent`는 일치하지 않습니다.
+- `vlans`는 VLAN이 없는 레코드와 일치하지 않습니다.
+- `origL2Bytes`, `respL2Bytes`, `totalL2Bytes`는 양쪽 경계를 모두 생략해도 프레임
+  바이트 수가 없는 종류와 일치하지 않습니다. `ArpRawEvent`, `NdpRawEvent`,
+  `TcpSynRawEvent`, `MdnsRawEvent`, `LlmnrRawEvent`, `NbnsRawEvent`,
+  `SsdpRawEvent`, `Dhcpv6RawEvent`가 그렇습니다.
+
+다음 조회는 두 채널(하나는 채널 태그 없음)에서 1GB 이상을 전송한 TCP와 UDP
+레코드를 반환합니다.
+
+```graphql
+{
+  networkRawEvents(
+    filter: {
+      sensor: "sensor1"
+      protos: [6, 17]
+      channels: [
+        { inputPort: "0000:3b:00.0", channelVlan: 100 }
+        { inputPort: "0000:3b:00.1" }
+      ]
+      totalL2Bytes: { min: "1000000000" }
+    }
+    first: 100
+  ) {
+    edges {
+      node {
+        __typename
+      }
+    }
+  }
+}
+```
+
 ### 레코드별 필드
 
 | 이벤트 | 필드 | 타입 |

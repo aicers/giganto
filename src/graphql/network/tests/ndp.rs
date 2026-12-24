@@ -96,7 +96,7 @@ pub(crate) fn ndp_bodies(start_time: i64) -> [Ndp; 4] {
     [advertisement, solicitation, answer, empty]
 }
 
-fn key(sensor: &str, time: i64) -> Vec<u8> {
+pub(super) fn key(sensor: &str, time: i64) -> Vec<u8> {
     StorageKey::builder()
         .start_key(sensor)
         .end_key(time)
@@ -389,7 +389,7 @@ async fn filters_match_the_sender_and_receiver_only() {
 
 /// The kinds in union order with their cursor numbers. The numbers are part of
 /// cursors clients hold, so none may ever change.
-const KIND_NUMBERS: [(&str, u8); 28] = [
+pub(super) const KIND_NUMBERS: [(&str, u8); 28] = [
     ("ConnRawEvent", 0),
     ("DnsRawEvent", 1),
     ("MalformedDnsRawEvent", 2),

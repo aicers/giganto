@@ -165,7 +165,50 @@ pub struct PortRange {
     pub end: Option<u16>,
 }
 
+/// Byte count range filter.
+///
+/// Range semantics:
+/// - `min` and `max` are both inclusive.
+/// - Omitting `min` means the range is unbounded below.
+/// - Omitting `max` means the range is unbounded above.
+#[derive(InputObject, Serialize)]
+pub struct ByteRange {
+    min: Option<StringNumberU64>,
+    max: Option<StringNumberU64>,
+}
+
+impl ByteRange {
+    /// Returns whether `bytes`, which may be a sum above the maximum `u64`, is
+    /// in the range.
+    fn contains(&self, bytes: u128) -> bool {
+        self.min
+            .as_ref()
+            .is_none_or(|min| bytes >= u128::from(min.0))
+            && self
+                .max
+                .as_ref()
+                .is_none_or(|max| bytes <= u128::from(max.0))
+    }
+}
+
+/// Capture channel filter.
+///
+/// It matches the records whose input port and channel VLAN both equal the
+/// given ones.
+#[derive(InputObject, Serialize)]
+pub struct CaptureChannel {
+    /// Device name of the input port. An empty string matches the records
+    /// without an input port.
+    input_port: String,
+    /// VLAN ID of the channel tag. `null` matches the records without a
+    /// channel tag, not those with any.
+    channel_vlan: Option<u16>,
+}
+
 /// Filter options for network queries.
+///
+/// A record matches when it meets every condition. A condition that is `null`
+/// or left out is no condition, whereas an empty list matches no record.
 #[allow(clippy::module_name_repetitions)]
 #[derive(InputObject, Serialize)]
 pub struct NetworkFilter {
@@ -176,6 +219,24 @@ pub struct NetworkFilter {
     resp_addr: Option<IpRange>,
     orig_port: Option<PortRange>,
     resp_port: Option<PortRange>,
+    /// Transport protocol numbers, any of which may match. The kinds without a
+    /// `proto` field have a fixed number: 6 for TCP SYN, 17 for mDNS, LLMNR,
+    /// NBNS, SSDP and `DHCPv6`, and 58 for NDP. ARP never matches.
+    protos: Option<Vec<u8>>,
+    /// VLAN IDs of the original network, any of which may match. A record
+    /// without a VLAN never matches.
+    vlans: Option<Vec<u16>>,
+    /// Capture channels, any of which may match.
+    channels: Option<Vec<CaptureChannel>>,
+    /// Frame bytes the source sent. ARP, NDP, TCP SYN, mDNS, LLMNR, NBNS, SSDP
+    /// and `DHCPv6` records have no frame byte counts and never match a byte
+    /// condition, even one without bounds.
+    orig_l2_bytes: Option<ByteRange>,
+    /// Frame bytes the destination sent, for the same kinds as `origL2Bytes`.
+    resp_l2_bytes: Option<ByteRange>,
+    /// Sum of the frame bytes both sides sent, for the same kinds as
+    /// `origL2Bytes`.
+    total_l2_bytes: Option<ByteRange>,
 }
 
 /// Filter options for Sysmon event queries.
@@ -225,6 +286,44 @@ pub trait RawEventFilter {
         agent_id: Option<String>,
         service_name: Option<String>,
     ) -> Result<bool>;
+
+    /// Returns whether the record meets every condition of the filter.
+    ///
+    /// The paged queries, of one kind and merged alike, decide through this
+    /// whether they return a record, so a condition added to `check_record` or
+    /// `check` applies to all of them. A record that `check` fails on does not
+    /// match.
+    #[must_use]
+    fn matches<T: EventFilter>(&self, record: &T) -> bool {
+        self.check_record(record)
+            && matches!(
+                self.check(
+                    record.orig_addr(),
+                    record.resp_addr(),
+                    record.orig_port(),
+                    record.resp_port(),
+                    record.log_level(),
+                    record.log_contents(),
+                    record.text(),
+                    record.sensor(),
+                    record.agent_id(),
+                    record.service_name(),
+                ),
+                Ok(true)
+            )
+    }
+
+    /// Returns whether only a record that matches the whole filter counts as a
+    /// further page.
+    ///
+    /// Otherwise a record that passes `check_record` alone counts, and so does
+    /// one that cannot be read, so that the last page may announce another one
+    /// that turns out to be empty. Clients rely on that page information, so it
+    /// is kept for the filters that have always worked that way.
+    #[must_use]
+    fn has_exact_page_info(&self) -> bool {
+        false
+    }
 }
 
 pub trait FromKeyValue<T>: Sized {
@@ -646,7 +745,7 @@ where
 }
 
 fn collect_records<I, T>(
-    iter: I,
+    mut iter: I,
     size: usize,
     filter: &impl RawEventFilter,
 ) -> (Vec<KeyValue<T>>, bool)
@@ -654,10 +753,6 @@ where
     I: Iterator<Item = anyhow::Result<(Box<[u8]>, T)>>,
     T: EventFilter,
 {
-    let mut iter = iter.filter(|item| {
-        item.as_ref()
-            .map_or(true, |(_, record)| filter.check_record(record))
-    });
     let mut records = Vec::with_capacity(size);
     let mut has_more = false;
     let mut invalid_data_cnt: u32 = 0;
@@ -669,18 +764,7 @@ where
         let item = item.expect("not error value");
         let data_type = item.1.data_type();
 
-        if let Ok(true) = filter.check(
-            item.1.orig_addr(),
-            item.1.resp_addr(),
-            item.1.orig_port(),
-            item.1.resp_port(),
-            item.1.log_level(),
-            item.1.log_contents(),
-            item.1.text(),
-            item.1.sensor(),
-            item.1.agent_id(),
-            item.1.service_name(),
-        ) {
+        if filter.matches(&item.1) {
             if size == 0 {
                 return (records, true);
             }
@@ -693,7 +777,11 @@ where
                     "Failed to read database or invalid data of {data_type} #{invalid_data_cnt}"
                 );
             }
-            has_more = iter.next().is_some();
+            has_more = if filter.has_exact_page_info() {
+                iter.any(|item| item.is_ok_and(|(_, record)| filter.matches(&record)))
+            } else {
+                iter.any(|item| item.map_or(true, |(_, record)| filter.check_record(&record)))
+            };
             break;
         }
     }
@@ -1072,8 +1160,18 @@ pub(crate) fn generate_schema() -> String {
 
 macro_rules! impl_string_number {
     ($struct_name:ident, $type:ty) => {
-        #[derive(Debug, PartialEq, Default, Clone, serde::Serialize)]
+        #[derive(Debug, PartialEq, Default, Clone)]
         pub struct $struct_name(pub $type);
+
+        // The scalar is a string, also in the variables of a peer request.
+        impl serde::Serialize for $struct_name {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: serde::Serializer,
+            {
+                serializer.collect_str(&self.0)
+            }
+        }
 
         impl<'de> serde::Deserialize<'de> for $struct_name {
             fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -1675,6 +1773,14 @@ pub(crate) mod tests {
         let json_str = r#""98765""#;
         let result: StringNumberUsize = serde_json::from_str(json_str).unwrap();
         assert_eq!(result.0, 98765_usize);
+    }
+
+    #[test]
+    fn string_number_serialization_to_string() {
+        let max = serde_json::to_value(StringNumberU64(u64::MAX)).unwrap();
+        assert_eq!(max, serde_json::json!("18446744073709551615"));
+        let min = serde_json::to_value(StringNumberI64(i64::MIN)).unwrap();
+        assert_eq!(min, serde_json::json!("-9223372036854775808"));
     }
 
     #[test]

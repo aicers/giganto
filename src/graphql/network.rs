@@ -96,7 +96,60 @@ impl KeyExtractor for NetworkFilter {
     }
 }
 
+impl NetworkFilter {
+    /// Returns whether the filter has a condition that `check_record` applies.
+    fn has_record_condition(&self) -> bool {
+        self.protos.is_some()
+            || self.vlans.is_some()
+            || self.channels.is_some()
+            || self.orig_l2_bytes.is_some()
+            || self.resp_l2_bytes.is_some()
+            || self.total_l2_bytes.is_some()
+    }
+}
+
+/// Returns whether `value` meets a condition. No condition admits every record,
+/// and a condition no record without the value.
+fn check_condition<C, V>(
+    condition: Option<&C>,
+    value: Option<V>,
+    matches: impl FnOnce(&C, V) -> bool,
+) -> bool {
+    condition.is_none_or(|condition| value.is_some_and(|value| matches(condition, value)))
+}
+
 impl RawEventFilter for NetworkFilter {
+    fn check_record<T: EventFilter>(&self, record: &T) -> bool {
+        let origin = record.origin();
+        let bytes = record
+            .l2_bytes()
+            .map(|(orig, resp)| (u128::from(orig), u128::from(resp)));
+        check_condition(self.protos.as_ref(), record.proto(), |protos, proto| {
+            protos.contains(&proto)
+        }) && check_condition(
+            self.vlans.as_ref(),
+            origin.and_then(|origin| origin.vlan),
+            |vlans, vlan| vlans.contains(&vlan),
+        ) && check_condition(self.channels.as_ref(), origin, |channels, origin| {
+            channels.iter().any(|channel| {
+                channel.input_port == origin.input_port
+                    && channel.channel_vlan == origin.channel_vlan
+            })
+        }) && check_condition(self.orig_l2_bytes.as_ref(), bytes, |range, (orig, _)| {
+            range.contains(orig)
+        }) && check_condition(self.resp_l2_bytes.as_ref(), bytes, |range, (_, resp)| {
+            range.contains(resp)
+        }) && check_condition(
+            self.total_l2_bytes.as_ref(),
+            bytes,
+            |range, (orig, resp)| range.contains(orig + resp),
+        )
+    }
+
+    fn has_exact_page_info(&self) -> bool {
+        self.has_record_condition()
+    }
+
     fn check(
         &self,
         orig_addr: Option<IpAddr>,

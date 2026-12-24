@@ -6,9 +6,9 @@ use giganto_client::ingest::{
     log::{Amsi, Auditd, Etw, Journald, Log, OpLog, OpLogLevel, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
-        Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, Llmnr,
-        MalformedDns, Mdns, Mqtt, Nbns, Ndp, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn,
-        Tls,
+        Arp, Bootp, CaptureOrigin, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos,
+        Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Ndp, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp,
+        Ssh, TcpSyn, Tls,
     },
     statistics::Statistics,
     sysmon::{
@@ -20,6 +20,11 @@ use giganto_client::ingest::{
     },
     timeseries::PeriodicTimeSeries,
 };
+
+/// The protocol numbers of the network records without a `proto` field.
+const PROTO_TCP: u8 = 6;
+const PROTO_UDP: u8 = 17;
+const PROTO_ICMPV6: u8 = 58;
 
 /// Common event metadata used by GraphQL filters.
 ///
@@ -65,6 +70,23 @@ pub trait EventFilter {
     fn service_name(&self) -> Option<String> {
         None
     }
+    /// Returns the transport protocol number of a network record, which is
+    /// fixed for the kinds that do not store one. `Arp` has none.
+    #[must_use]
+    fn proto(&self) -> Option<u8> {
+        None
+    }
+    /// Returns where the traffic of a network record was captured.
+    #[must_use]
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        None
+    }
+    /// Returns the frame bytes the originator and the responder of a network
+    /// record sent, in that order, when its kind counts them.
+    #[must_use]
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 impl EventFilter for Conn {
@@ -88,6 +110,15 @@ impl EventFilter for Conn {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
 }
 
@@ -113,6 +144,15 @@ impl EventFilter for Dns {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
+    }
 }
 
 impl EventFilter for MalformedDns {
@@ -136,6 +176,15 @@ impl EventFilter for MalformedDns {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
 }
 
@@ -164,6 +213,15 @@ impl EventFilter for Http {
     fn text(&self) -> Option<String> {
         Some(self.to_string())
     }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
+    }
 }
 
 impl EventFilter for Rdp {
@@ -187,6 +245,15 @@ impl EventFilter for Rdp {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
 }
 
@@ -212,6 +279,15 @@ impl EventFilter for Smtp {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
+    }
 }
 
 impl EventFilter for Ntlm {
@@ -235,6 +311,15 @@ impl EventFilter for Ntlm {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
 }
 
@@ -260,6 +345,15 @@ impl EventFilter for Kerberos {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
+    }
 }
 
 impl EventFilter for Ssh {
@@ -284,6 +378,15 @@ impl EventFilter for Ssh {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
+    }
 }
 
 impl EventFilter for DceRpc {
@@ -307,6 +410,15 @@ impl EventFilter for DceRpc {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
 }
 
@@ -439,6 +551,15 @@ impl EventFilter for Ftp {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
+    }
 }
 
 impl EventFilter for Mqtt {
@@ -462,6 +583,15 @@ impl EventFilter for Mqtt {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
 }
 
@@ -487,6 +617,15 @@ impl EventFilter for Ldap {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
+    }
 }
 
 impl EventFilter for Tls {
@@ -510,6 +649,15 @@ impl EventFilter for Tls {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
 }
 
@@ -535,6 +683,15 @@ impl EventFilter for Smb {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
+    }
 }
 
 impl EventFilter for Nfs {
@@ -558,6 +715,15 @@ impl EventFilter for Nfs {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
 }
 
@@ -583,6 +749,15 @@ impl EventFilter for Bootp {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
+    }
 }
 
 impl EventFilter for Dhcp {
@@ -606,6 +781,15 @@ impl EventFilter for Dhcp {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
 }
 
@@ -631,6 +815,12 @@ impl EventFilter for TcpSyn {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(PROTO_TCP)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
 }
 impl EventFilter for Mdns {
     fn data_type(&self) -> String {
@@ -653,6 +843,12 @@ impl EventFilter for Mdns {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(PROTO_UDP)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
     }
 }
 impl EventFilter for Nbns {
@@ -677,6 +873,12 @@ impl EventFilter for Nbns {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(PROTO_UDP)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
 }
 impl EventFilter for Ssdp {
     fn data_type(&self) -> String {
@@ -700,6 +902,12 @@ impl EventFilter for Ssdp {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(PROTO_UDP)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
 }
 impl EventFilter for Llmnr {
     fn data_type(&self) -> String {
@@ -722,6 +930,12 @@ impl EventFilter for Llmnr {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(PROTO_UDP)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
     }
 }
 
@@ -747,6 +961,12 @@ impl EventFilter for Dhcpv6 {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(PROTO_UDP)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
 }
 
 impl EventFilter for Radius {
@@ -770,6 +990,15 @@ impl EventFilter for Radius {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
 }
 
@@ -795,6 +1024,9 @@ impl EventFilter for Arp {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
 }
 
 impl EventFilter for Ndp {
@@ -819,6 +1051,12 @@ impl EventFilter for Ndp {
     fn log_contents(&self) -> Option<String> {
         None
     }
+    fn proto(&self) -> Option<u8> {
+        Some(PROTO_ICMPV6)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
 }
 
 impl EventFilter for Icmp {
@@ -842,6 +1080,15 @@ impl EventFilter for Icmp {
     }
     fn log_contents(&self) -> Option<String> {
         None
+    }
+    fn proto(&self) -> Option<u8> {
+        Some(self.proto)
+    }
+    fn origin(&self) -> Option<&CaptureOrigin> {
+        Some(&self.origin)
+    }
+    fn l2_bytes(&self) -> Option<(u64, u64)> {
+        Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
 }
 
