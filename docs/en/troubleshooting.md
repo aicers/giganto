@@ -55,6 +55,12 @@
   entries from `peers`. Relay lookup uses the target IP regardless of service
   port; names differing only in ASCII letter case count as one name. The
   `not a DNS name` check applies only to GraphQL.
+- For PCAP extraction requests, look for `Requested pcap sensor <sensor> is not
+  connected to this node, and the request came from a peer, so it is not
+  relayed` at ERROR. A peer relayed the request here because it holds this node
+  to be in charge of the sensor. This can happen briefly while a sensor moves
+  between nodes. The request is dropped, so send it again once the sensor is
+  connected.
 
 ## When the process exits while it was serving
 

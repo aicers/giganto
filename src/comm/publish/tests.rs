@@ -55,7 +55,7 @@ use tokio::sync::{RwLock, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::fmt::MakeWriter;
 
-use super::{Server, process_stream};
+use super::{PcapRequest, Server, process_stream};
 use crate::test_bootroot::{TestNode, bootroot_cluster_certs, bootroot_cluster_server_name};
 use crate::{
     cancellation::{DrainOutcome, TaskTracker},
@@ -322,7 +322,13 @@ mod fixtures {
 
     impl TestClient {
         pub(super) async fn new(server_addr: SocketAddr, host: &str) -> Self {
-            let endpoint = init_client();
+            Self::with_certs(server_addr, host, &build_test_certs()).await
+        }
+
+        /// Connects presenting `certs`, which decide who the server takes the
+        /// client for.
+        pub(super) async fn with_certs(server_addr: SocketAddr, host: &str, certs: &Certs) -> Self {
+            let endpoint = init_client_with_certs(certs);
             let conn = endpoint
             .connect(server_addr, host)
             .expect(
@@ -1119,7 +1125,7 @@ mod fixtures {
         )])))
     }
 
-    fn peer_service_addr(publish_addr: SocketAddr) -> SocketAddr {
+    pub(super) fn peer_service_addr(publish_addr: SocketAddr) -> SocketAddr {
         let socket = std::net::UdpSocket::bind(SocketAddr::new(publish_addr.ip(), 0))
             .expect("bind a different peer-service port");
         let addr = socket.local_addr().unwrap();
@@ -1160,6 +1166,7 @@ mod fixtures {
             tls_watch,
             &mut server_send,
             "test",
+            false,
             &tracker,
             &token,
         )
@@ -1229,11 +1236,19 @@ mod fixtures {
                 return;
             }
             if let Ok((mut send, mut recv)) = connection.accept_bi().await {
+                let mut ack_error = ack_error;
                 if let Ok((msg_code, data)) = receive_range_data_request(&mut recv).await
                     && msg_code == MessageCode::Pcap
-                    && let Ok(filter) = bincode::deserialize::<PcapFilter>(&data)
                 {
-                    let _ = filter_tx.send(filter);
+                    match bincode::deserialize::<PcapRequest>(&data) {
+                        Ok(filters) => {
+                            for filter in filters {
+                                let _ = filter_tx.send(filter);
+                            }
+                        }
+                        // A real peer refuses what it cannot decode.
+                        Err(e) => ack_error = Some(e.to_string()),
+                    }
                 }
 
                 let mut buf = Vec::new();
@@ -3057,12 +3072,15 @@ mod fixtures {
     }
 
     pub(super) fn init_client() -> Endpoint {
-        let certs = build_test_certs();
+        init_client_with_certs(&build_test_certs())
+    }
+
+    fn init_client_with_certs(certs: &Certs) -> Endpoint {
         let mut endpoint =
             Endpoint::client("[::]:0".parse().expect("Failed to parse Endpoint addr"))
                 .expect("Failed to create endpoint");
         endpoint
-            .set_default_client_config(config_client(&certs).expect("publish test client config"));
+            .set_default_client_config(config_client(certs).expect("publish test client config"));
         endpoint
     }
 
@@ -9649,6 +9667,7 @@ mod shutdown {
     use crate::comm::{new_pcap_sensors, new_peers_data, new_stream_direct_channels};
     use crate::server::config_server;
     use crate::storage::{Database, DbOptions};
+    use crate::test_bootroot::{TestNode, bootroot_cluster_certs};
 
     /// How long a cancelled task is given to return before the assertion that
     /// it does fails.
@@ -9899,6 +9918,7 @@ mod shutdown {
             tls_watch,
             &mut server_send,
             "publish-request-refused",
+            false,
             &tracker,
             &token,
         )
@@ -10539,6 +10559,7 @@ mod shutdown {
             tls_watch,
             &mut server_send,
             "publish-request-cancelled",
+            false,
             &tracker,
             &token,
         )
@@ -10616,7 +10637,10 @@ mod shutdown {
             &certs,
         );
 
-        let mut client = TestClient::new(server_addr, NODE1.server_name()).await;
+        // Not a peer: a peer's request is not relayed.
+        let client_certs = bootroot_cluster_certs(TestNode::Reconverge);
+        let mut client =
+            TestClient::with_certs(server_addr, NODE1.server_name(), &client_certs).await;
         let (logs, _guard) = start_log_capture();
         send_stream_request(
             &mut client.send,
@@ -10765,6 +10789,7 @@ mod shutdown {
             tls_watch,
             &mut server_send,
             "publish-request-before-start",
+            false,
             &tracker,
             &token,
         )
@@ -10834,6 +10859,7 @@ mod shutdown {
             tls_watch,
             &mut server_send,
             "publish-request-quiet-sensor",
+            false,
             &tracker,
             &token,
         )
@@ -10906,6 +10932,7 @@ mod shutdown {
             tls_watch,
             &mut server_send,
             "publish-request-peer-ack",
+            false,
             &tracker,
             &token,
         )
@@ -11007,6 +11034,7 @@ mod shutdown {
             tls_watch,
             &mut server_send,
             "publish-request-unacknowledged",
+            false,
             &tracker,
             &token,
         )
@@ -11510,6 +11538,7 @@ async fn handshake_refuses_a_client_of_an_earlier_release() {
 }
 
 mod multi_source;
+mod pcap_relay;
 
 #[tokio::test]
 async fn host_state_time_series_stream_is_refused_without_subscribing_or_sending_records() {

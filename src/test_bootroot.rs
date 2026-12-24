@@ -192,6 +192,8 @@ pub(crate) enum PeerPresentation {
 pub(crate) enum TestNode {
     Node1,
     Node2,
+    /// Not a Giganto node: a client of the cluster, `REconverge`.
+    Reconverge,
 }
 
 pub(crate) struct BootrootChainFixture {
@@ -220,6 +222,7 @@ pub(crate) struct BootrootClusterFixture {
     _temp_dir: TempDir,
     pub(crate) node1: BootrootNodeFixture,
     pub(crate) node2: BootrootNodeFixture,
+    pub(crate) reconverge: BootrootNodeFixture,
 }
 
 pub(crate) struct BootrootDuplicatePeerFixture {
@@ -241,6 +244,7 @@ impl BootrootClusterFixture {
         match node {
             TestNode::Node1 => &self.node1,
             TestNode::Node2 => &self.node2,
+            TestNode::Reconverge => &self.reconverge,
         }
     }
 }
@@ -585,10 +589,29 @@ pub(crate) fn build_bootroot_cluster_fixture() -> BootrootClusterFixture {
         node2_server_name,
     );
 
+    let reconverge_name = "001.reconverge.node3.example.test";
+    let reconverge_key = KeyPair::generate().expect("generate reconverge key");
+    let reconverge_cert = new_leaf_params(
+        reconverge_name,
+        reconverge_name,
+        vec![ExtendedKeyUsagePurpose::ClientAuth],
+    )
+    .signed_by(&reconverge_key, &intermediate)
+    .expect("build reconverge cert");
+    let reconverge = write_node_fixture(
+        &temp_dir,
+        "reconverge",
+        &reconverge_cert.pem(),
+        &reconverge_key.serialize_pem(),
+        &ca_bundle_path.to_string_lossy(),
+        reconverge_name,
+    );
+
     BootrootClusterFixture {
         _temp_dir: temp_dir,
         node1,
         node2,
+        reconverge,
     }
 }
 
