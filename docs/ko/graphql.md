@@ -423,6 +423,65 @@ lossy UTF-8 이름과 0인 suffix로 보존합니다.
 구분한 TSV를 기록합니다. 통계 이름은 `nbns`, `ssdp`이며 보존 기간 정리와 센서 고객
 데이터 삭제도 두 저장소에 적용합니다.
 
+## IPv6 이웃 탐색 패킷
+
+`NetworkFilter`를 사용하는 `ndpRawEvents`로 페이지 조회하고, `SearchFilter`를
+사용하는 `searchNdpRawEvents`로 일치하는 저장 시각을 찾습니다. 클러스터 피어도
+같은 필드와 값을 반환합니다. `networkRawEvents` 합집합은 마지막 멤버로
+`NdpRawEvent`를 포함하며 종류 번호는 27입니다. 기존 번호는 유지합니다. 합집합
+커서는 `base64(storage key):kind number`이고 저장 시각, 종류 번호 순으로
+정렬합니다. 정방향·역방향 모두 같은 순서를 따르며 페이지 안의 간선은
+오름차순입니다. `ndpRawEvents`는 저장 키의 base64 커서를 사용합니다. 커서는
+`after` 또는 `before`에 그대로 전달합니다.
+
+레코드 하나는 패킷 하나이며, 라우터 요청(RS), 라우터 광고(RA), 이웃 요청(NS),
+이웃 광고(NA), 리다이렉트 중 하나입니다. 같은 센서의 서로 다른 패킷이 시각을
+공유하면 `startTime`을 유지한 채 다음 빈 나노초에 저장하고, 바이트가 동일한
+반복은 한 번만 저장합니다.
+
+`NdpRawEvent`의 필드는 다음 순서이며, 그 뒤에 수집 지점이 옵니다.
+
+| 필드 | 타입과 의미 |
+| --- | --- |
+| `time` | `DateTime!`, 범위·커서·정렬에 사용하는 저장 키 시각 |
+| `origAddr`, `respAddr` | `String!`, 패킷 송신 주소와 수신 주소 |
+| `startTime` | `DateTime!`, 충돌로 키를 옮겨도 유지하는 패킷 시각 |
+| `ethSrcMac`, `ethDstMac` | `String`, 이더넷 헤더가 없으면 `null` |
+| `icmpType` | `Int!`, 133 RS, 134 RA, 135 NS, 136 NA, 137 리다이렉트 |
+| `icmpCode` | `Int!`, ICMPv6 코드 |
+| `hopLimit` | `Int!`, IPv6 헤더의 홉 제한 |
+| `targetAddr` | `String`, NS·NA·리다이렉트의 대상 주소, 그 외에는 `null` |
+| `linkAddr` | `String`, 링크 계층 주소 옵션의 MAC 주소, 없으면 `null` |
+| `flags` | `Int!`, NA 또는 RA의 플래그 바이트, 그 외에는 0 |
+| `routerLifetime` | `Int`, RA의 라우터 수명(초), 그 외에는 `null` |
+| `prefixes` | `[NdpPrefix!]!`, RA의 프리픽스 정보 옵션 |
+| `dnsServers` | `[String!]!`, RA의 재귀 DNS 서버(RDNSS) |
+| `mtu` | `StringNumberU32`, RA의 MTU 옵션, 없으면 `null` |
+
+- `respAddr`는 멀티캐스트 주소인 경우가 많습니다.
+- `linkAddr`는 송신 또는 대상 링크 계층 주소 옵션의 값입니다. MAC 주소는 소문자
+  콜론 구분 문자열입니다.
+- `hopLimit`이 255가 아니면 링크 밖에서 위조한 패킷입니다.
+- `flags`는 시프트하지 않은 패킷의 바이트 그대로이며, NA의 R(0x80)·S(0x40)·
+  O(0x20), RA의 M(0x80)·O(0x40)입니다.
+- `NdpPrefix`는 `prefix: String!`, `length: Int!`, `flags: Int!`(패킷의 바이트
+  그대로)와 초 단위의 `validLifetime`, `preferredLifetime`(모두
+  `StringNumberU32!`)을 갖습니다.
+
+주소 필터는 `origAddr`와 `respAddr`에 적용하며 `targetAddr`에는 적용하지
+않습니다. 이웃 탐색에는 포트가 없으므로 포트 필터를 지정하면 모든 레코드가
+제외됩니다.
+
+내보내기 프로토콜은 주소 필터를 지원하는 `ndp`입니다. JSON은 `time`, `sensor`
+다음에 레코드 필드를 원래 순서의 snake_case 이름으로 기록합니다. `mtu`와
+프리픽스 수명을 포함한 정수는 숫자이고, `start_time`은 나노초 단위 정수이며,
+주소는 GraphQL과 같은 텍스트입니다. `prefixes`는 `prefix`, `length`, `flags`,
+`valid_lifetime`, `preferred_lifetime` 키를 가진 객체의 배열입니다. 없는 값은
+`null`, 빈 목록은 `[]`입니다. `exportType: "csv"`는 저장 시각·센서·클라이언트의
+텍스트 표현을 탭으로 구분한 TSV를 기록하며, 텍스트에서 `prefixes`는 JSON
+배열이고 없는 값과 빈 목록은 `-`입니다. 통계 이름은 `ndp`이며 보존 기간 정리와
+센서 고객 데이터 삭제도 이 저장소에 적용합니다.
+
 ## 엔드포인트 호스트 상태
 
 엔드포인트 진입점은 senta-protocol 호스트 상태 종류 1300–1313을 스키마 버전

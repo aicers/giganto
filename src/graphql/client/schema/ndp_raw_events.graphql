@@ -1,0 +1,52 @@
+query NdpRawEvents(
+  $filter: NetworkFilter!
+  $after: String
+  $before: String
+  $first: Int
+  $last: Int
+) {
+  ndpRawEvents(
+    filter: $filter
+    after: $after
+    before: $before
+    first: $first
+    last: $last
+  ) {
+    pageInfo {
+      hasPreviousPage
+      hasNextPage
+      startCursor
+      endCursor
+    }
+    edges {
+      cursor
+      node {
+        time
+        origAddr
+        respAddr
+        startTime
+        ethSrcMac
+        ethDstMac
+        icmpType
+        icmpCode
+        hopLimit
+        targetAddr
+        linkAddr
+        flags
+        routerLifetime
+        prefixes {
+          prefix
+          length
+          flags
+          validLifetime
+          preferredLifetime
+        }
+        dnsServers
+        mtu
+        inputPort
+        channelVlan
+        vlan
+      }
+    }
+  }
+}

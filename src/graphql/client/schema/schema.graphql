@@ -4591,6 +4591,161 @@ type NbstatName {
 	flags: Int!
 }
 
+"""
+A prefix information option of a router advertisement.
+"""
+type NdpPrefix {
+	"""
+	`IPv6` prefix.
+	"""
+	prefix: String!
+	"""
+	Prefix length in bits.
+	"""
+	length: Int!
+	"""
+	Flags byte as in the packet.
+	"""
+	flags: Int!
+	"""
+	Valid lifetime in seconds.
+	"""
+	validLifetime: StringNumberU32!
+	"""
+	Preferred lifetime in seconds.
+	"""
+	preferredLifetime: StringNumberU32!
+}
+
+"""
+A single `IPv6` neighbor discovery packet: a router solicitation (RS), router
+advertisement (RA), neighbor solicitation (NS), neighbor advertisement (NA)
+or redirect.
+
+The values are those the sensor sent. A value that the packet does not carry
+or that does not apply to its type is `null`, an empty list, or 0 in `flags`.
+"""
+type NdpRawEvent {
+	"""
+	Storage-key timestamp used for ranges, cursors and merge ordering.
+	"""
+	time: DateTime!
+	"""
+	Packet sender address.
+	"""
+	origAddr: String!
+	"""
+	Packet receiver address, which is often a multicast address.
+	"""
+	respAddr: String!
+	"""
+	Packet time supplied by the sensor, unchanged on storage-key collisions.
+	"""
+	startTime: DateTime!
+	"""
+	Lowercase colon-separated Ethernet source MAC, or `null` without an Ethernet header.
+	"""
+	ethSrcMac: String
+	"""
+	Lowercase colon-separated Ethernet destination MAC, or `null` without an Ethernet header.
+	"""
+	ethDstMac: String
+	"""
+	`ICMPv6` type: 133 router solicitation (RS), 134 router advertisement (RA),
+	135 neighbor solicitation (NS), 136 neighbor advertisement (NA), 137 redirect.
+	"""
+	icmpType: Int!
+	"""
+	`ICMPv6` code.
+	"""
+	icmpCode: Int!
+	"""
+	Hop limit of the `IPv6` header. Any value but 255 means the packet was forged
+	from outside the link.
+	"""
+	hopLimit: Int!
+	"""
+	Target address of an NS, NA or redirect, or `null` for other types.
+	"""
+	targetAddr: String
+	"""
+	Lowercase colon-separated MAC address in the source or target link-layer
+	address option, or `null` when absent.
+	"""
+	linkAddr: String
+	"""
+	Flags byte as in the packet, not shifted: R (0x80), S (0x40) and O (0x20) of
+	an NA, M (0x80) and O (0x40) of an RA. 0 for other types.
+	"""
+	flags: Int!
+	"""
+	Router lifetime of an RA in seconds, or `null` for other types.
+	"""
+	routerLifetime: Int
+	"""
+	Prefix information options of an RA, empty when there are none.
+	"""
+	prefixes: [NdpPrefix!]!
+	"""
+	Recursive DNS servers (RDNSS) of an RA, empty when there are none.
+	"""
+	dnsServers: [String!]!
+	"""
+	MTU option of an RA, or `null` when absent.
+	"""
+	mtu: StringNumberU32
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
+}
+
+type NdpRawEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [NdpRawEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [NdpRawEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type NdpRawEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: NdpRawEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
 type Netflow5RawEvent {
 	time: DateTime!
 	srcAddr: String!
@@ -4768,7 +4923,7 @@ input NetworkFilter {
 	respPort: PortRange
 }
 
-union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent | ArpRawEvent | TcpSynRawEvent | Dhcpv6RawEvent | MdnsRawEvent | LlmnrRawEvent | NbnsRawEvent | SsdpRawEvent
+union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent | ArpRawEvent | TcpSynRawEvent | Dhcpv6RawEvent | MdnsRawEvent | LlmnrRawEvent | NbnsRawEvent | SsdpRawEvent | NdpRawEvent
 
 type NetworkRawEventsConnection {
 	"""
@@ -5499,6 +5654,10 @@ type Query {
 	"""
 	ssdpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): SsdpRawEventConnection!
 	"""
+	Returns paginated `IPv6` neighbor discovery packets matching the network filter.
+	"""
+	ndpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): NdpRawEventConnection!
+	"""
 	Returns paginated `DHCPv6` messages, including their relay layers and scoped options.
 	"""
 	dhcpv6RawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): Dhcpv6RawEventConnection!
@@ -5544,6 +5703,10 @@ type Query {
 	Returns storage times of SSDP messages matching the search filter.
 	"""
 	searchSsdpRawEvents(filter: SearchFilter!): [DateTime!]!
+	"""
+	Returns storage times of `IPv6` neighbor discovery packets matching the search filter.
+	"""
+	searchNdpRawEvents(filter: SearchFilter!): [DateTime!]!
 	"""
 	Returns storage times of `DHCPv6` messages matching the search filter.
 	"""
@@ -5591,7 +5754,7 @@ type Query {
 	When provided, `protocols` must contain only the following `RawEventKind`
 	strings supported by the statistics API: `conn`, `dns`, `malformed_dns`,
 	`radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
-	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `mdns`, `llmnr`, `nbns`, `ssdp`, `endpoint_host_state`, or `statistics`.
+	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `mdns`, `llmnr`, `nbns`, `ssdp`, `ndp`, `endpoint_host_state`, or `statistics`.
 	Invalid values are rejected at runtime.
 	"""
 	statistics(sensors: [String!]!, time: TimeRange, protocols: [String!], requestFromPeer: Boolean): [StatisticsRawEvent!]!

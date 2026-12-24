@@ -15,7 +15,7 @@ use async_graphql::{
 use base64::Engine;
 use giganto_client::ingest::network::{
     Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, Llmnr,
-    MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
+    MalformedDns, Mdns, Mqtt, Nbns, Ndp, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
 };
 #[cfg(feature = "cluster")]
 use giganto_proc_macro::ConvertGraphQLEdgesNode;
@@ -42,26 +42,27 @@ use crate::graphql::client::{
         ArpRawEvents, BootpRawEvents, ConnRawEvents, DceRpcRawEvents, DhcpRawEvents,
         Dhcpv6RawEvents, DnsRawEvents, FtpRawEvents, HttpRawEvents, IcmpRawEvents,
         KerberosRawEvents, LdapRawEvents, LlmnrRawEvents, MalformedDnsRawEvents, MdnsRawEvents,
-        MqttRawEvents, NbnsRawEvents, NetworkRawEvents as GraphQlNetworkRawEvents, NfsRawEvents,
-        NtlmRawEvents, RadiusRawEvents, RdpRawEvents, SearchArpRawEvents, SearchBootpRawEvents,
-        SearchConnRawEvents, SearchDceRpcRawEvents, SearchDhcpRawEvents, SearchDhcpv6RawEvents,
-        SearchDnsRawEvents, SearchFtpRawEvents, SearchHttpRawEvents, SearchIcmpRawEvents,
-        SearchKerberosRawEvents, SearchLdapRawEvents, SearchLlmnrRawEvents,
+        MqttRawEvents, NbnsRawEvents, NdpRawEvents, NetworkRawEvents as GraphQlNetworkRawEvents,
+        NfsRawEvents, NtlmRawEvents, RadiusRawEvents, RdpRawEvents, SearchArpRawEvents,
+        SearchBootpRawEvents, SearchConnRawEvents, SearchDceRpcRawEvents, SearchDhcpRawEvents,
+        SearchDhcpv6RawEvents, SearchDnsRawEvents, SearchFtpRawEvents, SearchHttpRawEvents,
+        SearchIcmpRawEvents, SearchKerberosRawEvents, SearchLdapRawEvents, SearchLlmnrRawEvents,
         SearchMalformedDnsRawEvents, SearchMdnsRawEvents, SearchMqttRawEvents, SearchNbnsRawEvents,
-        SearchNfsRawEvents, SearchNtlmRawEvents, SearchRadiusRawEvents, SearchRdpRawEvents,
-        SearchSmbRawEvents, SearchSmtpRawEvents, SearchSsdpRawEvents, SearchSshRawEvents,
-        SearchTcpSynRawEvents, SearchTlsRawEvents, SmbRawEvents, SmtpRawEvents, SsdpRawEvents,
-        SshRawEvents, TcpSynRawEvents, TlsRawEvents, arp_raw_events, bootp_raw_events,
-        conn_raw_events, dce_rpc_raw_events, dhcp_raw_events, dhcpv6_raw_events, dns_raw_events,
-        ftp_raw_events, http_raw_events, icmp_raw_events, kerberos_raw_events, ldap_raw_events,
-        llmnr_raw_events, malformed_dns_raw_events, mdns_raw_events, mqtt_raw_events,
-        nbns_raw_events, network_raw_events, nfs_raw_events, ntlm_raw_events, radius_raw_events,
-        rdp_raw_events, search_arp_raw_events, search_bootp_raw_events, search_conn_raw_events,
-        search_dce_rpc_raw_events, search_dhcp_raw_events, search_dhcpv6_raw_events,
-        search_dns_raw_events, search_ftp_raw_events, search_http_raw_events,
-        search_icmp_raw_events, search_kerberos_raw_events, search_ldap_raw_events,
-        search_llmnr_raw_events, search_malformed_dns_raw_events, search_mdns_raw_events,
-        search_mqtt_raw_events, search_nbns_raw_events, search_nfs_raw_events,
+        SearchNdpRawEvents, SearchNfsRawEvents, SearchNtlmRawEvents, SearchRadiusRawEvents,
+        SearchRdpRawEvents, SearchSmbRawEvents, SearchSmtpRawEvents, SearchSsdpRawEvents,
+        SearchSshRawEvents, SearchTcpSynRawEvents, SearchTlsRawEvents, SmbRawEvents, SmtpRawEvents,
+        SsdpRawEvents, SshRawEvents, TcpSynRawEvents, TlsRawEvents, arp_raw_events,
+        bootp_raw_events, conn_raw_events, dce_rpc_raw_events, dhcp_raw_events, dhcpv6_raw_events,
+        dns_raw_events, ftp_raw_events, http_raw_events, icmp_raw_events, kerberos_raw_events,
+        ldap_raw_events, llmnr_raw_events, malformed_dns_raw_events, mdns_raw_events,
+        mqtt_raw_events, nbns_raw_events, ndp_raw_events, network_raw_events, nfs_raw_events,
+        ntlm_raw_events, radius_raw_events, rdp_raw_events, search_arp_raw_events,
+        search_bootp_raw_events, search_conn_raw_events, search_dce_rpc_raw_events,
+        search_dhcp_raw_events, search_dhcpv6_raw_events, search_dns_raw_events,
+        search_ftp_raw_events, search_http_raw_events, search_icmp_raw_events,
+        search_kerberos_raw_events, search_ldap_raw_events, search_llmnr_raw_events,
+        search_malformed_dns_raw_events, search_mdns_raw_events, search_mqtt_raw_events,
+        search_nbns_raw_events, search_ndp_raw_events, search_nfs_raw_events,
         search_ntlm_raw_events, search_radius_raw_events, search_rdp_raw_events,
         search_smb_raw_events, search_smtp_raw_events, search_ssdp_raw_events,
         search_ssh_raw_events, search_tcp_syn_raw_events, search_tls_raw_events, smb_raw_events,
@@ -2504,6 +2505,32 @@ impl FromKeyValue<Ssdp> for SsdpRawEvent {
     }
 }
 
+impl FromKeyValue<Ndp> for NdpRawEvent {
+    fn from_key_value(key: &[u8], val: Ndp) -> Result<Self> {
+        Ok(Self {
+            time: get_time_from_key(key)?,
+            orig_addr: val.orig_addr.to_string(),
+            resp_addr: val.resp_addr.to_string(),
+            start_time: DateTime::from_timestamp_nanos(val.start_time),
+            eth_src_mac: val.eth_src_mac.map(format_mac),
+            eth_dst_mac: val.eth_dst_mac.map(format_mac),
+            icmp_type: val.icmp_type,
+            icmp_code: val.icmp_code,
+            hop_limit: val.hop_limit,
+            target_addr: val.target_addr.map(|addr| addr.to_string()),
+            link_addr: val.link_addr.map(format_mac),
+            flags: val.flags,
+            router_lifetime: val.router_lifetime,
+            prefixes: val.prefixes.into_iter().map(Into::into).collect(),
+            dns_servers: val.dns_servers.iter().map(ToString::to_string).collect(),
+            mtu: val.mtu.map(Into::into),
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
+        })
+    }
+}
+
 impl From<giganto_client::ingest::network::NbnsQuestion> for NbnsQuestion {
     fn from(value: giganto_client::ingest::network::NbnsQuestion) -> Self {
         Self {
@@ -2554,6 +2581,18 @@ impl From<giganto_client::ingest::network::SsdpHeader> for SsdpHeader {
         Self {
             name: value.name,
             value: value.value,
+        }
+    }
+}
+
+impl From<giganto_client::ingest::network::NdpPrefix> for NdpPrefix {
+    fn from(value: giganto_client::ingest::network::NdpPrefix) -> Self {
+        Self {
+            prefix: value.prefix.to_string(),
+            length: value.length,
+            flags: value.flags,
+            valid_lifetime: value.valid_lifetime.into(),
+            preferred_lifetime: value.preferred_lifetime.into(),
         }
     }
 }
@@ -2736,6 +2775,93 @@ struct SsdpHeader {
     name: String,
     /// Header value as carried.
     value: String,
+}
+
+/// A single `IPv6` neighbor discovery packet: a router solicitation (RS), router
+/// advertisement (RA), neighbor solicitation (NS), neighbor advertisement (NA)
+/// or redirect.
+///
+/// The values are those the sensor sent. A value that the packet does not carry
+/// or that does not apply to its type is `null`, an empty list, or 0 in `flags`.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    ndp_raw_events::NdpRawEventsNdpRawEventsEdgesNode,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNdpRawEvent
+]))]
+struct NdpRawEvent {
+    /// Storage-key timestamp used for ranges, cursors and merge ordering.
+    time: DateTime,
+    /// Packet sender address.
+    orig_addr: String,
+    /// Packet receiver address, which is often a multicast address.
+    resp_addr: String,
+    /// Packet time supplied by the sensor, unchanged on storage-key collisions.
+    start_time: DateTime,
+    /// Lowercase colon-separated Ethernet source MAC, or `null` without an Ethernet header.
+    eth_src_mac: Option<String>,
+    /// Lowercase colon-separated Ethernet destination MAC, or `null` without an Ethernet header.
+    eth_dst_mac: Option<String>,
+    /// `ICMPv6` type: 133 router solicitation (RS), 134 router advertisement (RA),
+    /// 135 neighbor solicitation (NS), 136 neighbor advertisement (NA), 137 redirect.
+    icmp_type: u8,
+    /// `ICMPv6` code.
+    icmp_code: u8,
+    /// Hop limit of the `IPv6` header. Any value but 255 means the packet was forged
+    /// from outside the link.
+    hop_limit: u8,
+    /// Target address of an NS, NA or redirect, or `null` for other types.
+    target_addr: Option<String>,
+    /// Lowercase colon-separated MAC address in the source or target link-layer
+    /// address option, or `null` when absent.
+    link_addr: Option<String>,
+    /// Flags byte as in the packet, not shifted: R (0x80), S (0x40) and O (0x20) of
+    /// an NA, M (0x80) and O (0x40) of an RA. 0 for other types.
+    flags: u8,
+    /// Router lifetime of an RA in seconds, or `null` for other types.
+    router_lifetime: Option<u16>,
+    /// Prefix information options of an RA, empty when there are none.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    prefixes: Vec<NdpPrefix>,
+    /// Recursive DNS servers (RDNSS) of an RA, empty when there are none.
+    dns_servers: Vec<String>,
+    /// MTU option of an RA, or `null` when absent.
+    mtu: Option<StringNumberU32>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
+}
+
+/// A prefix information option of a router advertisement.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    ndp_raw_events::NdpRawEventsNdpRawEventsEdgesNodePrefixes,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNdpRawEventPrefixes
+]))]
+struct NdpPrefix {
+    /// `IPv6` prefix.
+    prefix: String,
+    /// Prefix length in bits.
+    length: u8,
+    /// Flags byte as in the packet.
+    flags: u8,
+    /// Valid lifetime in seconds.
+    valid_lifetime: StringNumberU32,
+    /// Preferred lifetime in seconds.
+    preferred_lifetime: StringNumberU32,
 }
 
 /// A DNS question with its name, type and class as carried.
@@ -3257,6 +3383,7 @@ enum NetworkRawEvents {
     LlmnrRawEvent(LlmnrRawEvent),
     NbnsRawEvent(NbnsRawEvent),
     SsdpRawEvent(SsdpRawEvent),
+    NdpRawEvent(NdpRawEvent),
 }
 
 #[cfg(feature = "cluster")]
@@ -3334,6 +3461,9 @@ impl From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode> for Net
             }
             network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::SsdpRawEvent(event) => {
                 NetworkRawEvents::SsdpRawEvent(event.into())
+            }
+            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::NdpRawEvent(event) => {
+                NetworkRawEvents::NdpRawEvent(event.into())
             }
             network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::Dhcpv6RawEvent(
                 event,
@@ -4459,6 +4589,20 @@ async fn handle_paged_ssdp_raw_events(
 
     handle_paged_events(store, filter, after, before, first, last).await
 }
+/// Returns `IPv6` neighbor discovery packets matching the filter.
+async fn handle_paged_ndp_raw_events(
+    ctx: &Context<'_>,
+    filter: NetworkFilter,
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+) -> Result<Connection<String, NdpRawEvent>> {
+    let db = ctx.data::<Database>()?;
+    let store = db.ndp_store()?;
+
+    handle_paged_events(store, filter, after, before, first, last).await
+}
 async fn handle_paged_dhcpv6_raw_events(
     ctx: &Context<'_>,
     filter: NetworkFilter,
@@ -4533,6 +4677,7 @@ enum NetworkEventKind {
     Llmnr = 24,
     Nbns = 25,
     Ssdp = 26,
+    Ndp = 27,
 }
 
 fn network_cursor(key: &[u8], kind: NetworkEventKind) -> String {
@@ -4832,6 +4977,15 @@ async fn handle_network_raw_events(
                 last,
                 NetworkEventKind::Ssdp,
             )?;
+            let (ndp_iter, _) = get_network_iter(
+                &db.ndp_store()?,
+                &filter,
+                after.as_deref(),
+                before.as_deref(),
+                first,
+                last,
+                NetworkEventKind::Ndp,
+            )?;
             let (dhcpv6_iter, _) = get_network_iter(
                 &db.dhcpv6_store()?,
                 &filter,
@@ -4892,6 +5046,7 @@ async fn handle_network_raw_events(
                 mdns_iter,
                 nbns_iter,
                 ssdp_iter,
+                ndp_iter,
                 dhcpv6_iter,
                 radius_iter,
                 icmp_iter,
@@ -5541,6 +5696,32 @@ impl NetworkQuery {
             ssdp_raw_events::Variables,
             ssdp_raw_events::ResponseData,
             ssdp_raw_events
+        )
+    }
+    /// Returns paginated `IPv6` neighbor discovery packets matching the network filter.
+    async fn ndp_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: NetworkFilter,
+        after: Option<String>,
+        before: Option<String>,
+        first: Option<i32>,
+        last: Option<i32>,
+    ) -> Result<Connection<String, NdpRawEvent>> {
+        let handler = handle_paged_ndp_raw_events;
+        paged_events_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            after,
+            before,
+            first,
+            last,
+            handler,
+            NdpRawEvents,
+            ndp_raw_events::Variables,
+            ndp_raw_events::ResponseData,
+            ndp_raw_events
         )
     }
     /// Returns paginated `DHCPv6` messages, including their relay layers and scoped options.
@@ -6312,6 +6493,34 @@ impl NetworkQuery {
             search_ssdp_raw_events
         )
     }
+    /// Returns storage times of `IPv6` neighbor discovery packets matching the search filter.
+    async fn search_ndp_raw_events(
+        &self,
+        ctx: &Context<'_>,
+        filter: SearchFilter,
+    ) -> Result<Vec<DateTime>> {
+        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+            let db = ctx.data::<Database>()?;
+            let store = db.ndp_store()?;
+            let exist_data = store
+                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
+                .into_iter()
+                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
+
+            Ok(collect_exist_times::<Ndp>(&exist_data, filter))
+        };
+
+        events_vec_in_cluster!(
+            ctx,
+            filter,
+            filter.sensor,
+            handler,
+            SearchNdpRawEvents,
+            search_ndp_raw_events::Variables,
+            search_ndp_raw_events::ResponseData,
+            search_ndp_raw_events
+        )
+    }
     /// Returns storage times of `DHCPv6` messages matching the search filter.
     async fn search_dhcpv6_raw_events(
         &self,
@@ -6429,6 +6638,7 @@ fn network_connection(
     mut mdns_iter: Peekable<FilteredIter<Mdns>>,
     mut nbns_iter: Peekable<FilteredIter<Nbns>>,
     mut ssdp_iter: Peekable<FilteredIter<Ssdp>>,
+    mut ndp_iter: Peekable<FilteredIter<Ndp>>,
     mut dhcpv6_iter: Peekable<FilteredIter<Dhcpv6>>,
     mut radius_iter: Peekable<FilteredIter<Radius>>,
     mut icmp_iter: Peekable<FilteredIter<Icmp>>,
@@ -6536,6 +6746,10 @@ fn network_connection(
         .next()
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
+    let mut ndp_data = ndp_iter
+        .next()
+        .transpose()
+        .map_err(|error| merged_read_error(&error))?;
     let mut dhcpv6_data = dhcpv6_iter
         .next()
         .transpose()
@@ -6575,6 +6789,7 @@ fn network_connection(
                 && mdns_data.is_none()
                 && nbns_data.is_none()
                 && ssdp_data.is_none()
+                && ndp_data.is_none()
                 && dhcpv6_data.is_none()
                 && radius_data.is_none()
                 && icmp_data.is_none())
@@ -6603,6 +6818,7 @@ fn network_connection(
                 || mdns_data.is_some()
                 || nbns_data.is_some()
                 || ssdp_data.is_some()
+                || ndp_data.is_some()
                 || dhcpv6_data.is_some()
                 || radius_data.is_some()
                 || icmp_data.is_some()
@@ -6756,6 +6972,11 @@ fn network_connection(
         } else {
             min_max_time(is_forward)
         };
+        let ndp_ts = if let Some((ref key, _)) = ndp_data {
+            get_time_from_key(key)?
+        } else {
+            min_max_time(is_forward)
+        };
         let dhcpv6_ts = if let Some((ref key, _)) = dhcpv6_data {
             get_time_from_key(key)?
         } else {
@@ -6809,6 +7030,7 @@ fn network_connection(
             (mdns_ts, NetworkEventKind::Mdns, mdns_data.is_some()),
             (nbns_ts, NetworkEventKind::Nbns, nbns_data.is_some()),
             (ssdp_ts, NetworkEventKind::Ssdp, ssdp_data.is_some()),
+            (ndp_ts, NetworkEventKind::Ndp, ndp_data.is_some()),
             (dhcpv6_ts, NetworkEventKind::Dhcpv6, dhcpv6_data.is_some()),
             (radius_ts, NetworkEventKind::Radius, radius_data.is_some()),
             (icmp_ts, NetworkEventKind::Icmp, icmp_data.is_some()),
@@ -7124,6 +7346,18 @@ fn network_connection(
                         .map_err(|error| merged_read_error(&error))?;
                 }
             }
+            NetworkEventKind::Ndp => {
+                if let Some((key, value)) = ndp_data {
+                    result_vec.push(Edge::new(
+                        network_cursor(&key, selected),
+                        NetworkRawEvents::NdpRawEvent(NdpRawEvent::from_key_value(&key, value)?),
+                    ));
+                    ndp_data = ndp_iter
+                        .next()
+                        .transpose()
+                        .map_err(|error| merged_read_error(&error))?;
+                }
+            }
             NetworkEventKind::Dhcpv6 => {
                 if let Some((key, value)) = dhcpv6_data {
                     result_vec.push(Edge::new(
@@ -7200,6 +7434,7 @@ impl_from_giganto_range_structs_for_graphql_client!(
     mdns_raw_events,
     nbns_raw_events,
     ssdp_raw_events,
+    ndp_raw_events,
     dhcpv6_raw_events,
     radius_raw_events,
     icmp_raw_events,
@@ -7227,6 +7462,7 @@ impl_from_giganto_range_structs_for_graphql_client!(
     search_mdns_raw_events,
     search_nbns_raw_events,
     search_ssdp_raw_events,
+    search_ndp_raw_events,
     search_dhcpv6_raw_events,
     search_radius_raw_events,
     search_icmp_raw_events
@@ -7259,6 +7495,7 @@ impl_from_giganto_network_filter_for_graphql_client!(
     mdns_raw_events,
     nbns_raw_events,
     ssdp_raw_events,
+    ndp_raw_events,
     dhcpv6_raw_events,
     radius_raw_events,
     icmp_raw_events
@@ -7290,6 +7527,7 @@ impl_from_giganto_search_filter_for_graphql_client!(
     search_mdns_raw_events,
     search_nbns_raw_events,
     search_ssdp_raw_events,
+    search_ndp_raw_events,
     search_dhcpv6_raw_events,
     search_radius_raw_events,
     search_icmp_raw_events

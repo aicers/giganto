@@ -447,6 +447,67 @@ An empty list is `[]`, while the client's text form uses `-`.
 Statistics names are `nbns` and `ssdp`; retention and sensor customer data
 deletion cover both stores.
 
+## IPv6 neighbor discovery packets
+
+Use `ndpRawEvents` with `NetworkFilter` for paged reads, or
+`searchNdpRawEvents` with `SearchFilter` for matching storage times. Cluster
+peers return the same fields and values. `networkRawEvents` includes
+`NdpRawEvent` as the last member of its union, with kind number 27; existing
+numbers stay unchanged. Union cursors are `base64(storage key):kind number`.
+Forward and backward pages use storage timestamp then kind number, with
+ascending edges within each page. `ndpRawEvents` uses plain base64 storage-key
+cursors. Pass cursors unchanged to `after` or `before`.
+
+Each record is one packet: a router solicitation (RS), router advertisement
+(RA), neighbor solicitation (NS), neighbor advertisement (NA) or redirect.
+Different packets of one sensor with the same timestamp are stored at the next
+free nanosecond and keep their `startTime`; a byte-identical repeat is stored
+once.
+
+`NdpRawEvent` has these fields in order, followed by the
+[capture origin](#capture-origin):
+
+| Field | Type and meaning |
+| --- | --- |
+| `time` | `DateTime!`, storage-key timestamp for ranges, cursors and ordering |
+| `origAddr`, `respAddr` | `String!`, packet sender and receiver address |
+| `startTime` | `DateTime!`, packet time retained when collisions move the key |
+| `ethSrcMac`, `ethDstMac` | `String`, `null` without an Ethernet header |
+| `icmpType` | `Int!`, 133 RS, 134 RA, 135 NS, 136 NA, 137 redirect |
+| `icmpCode` | `Int!`, ICMPv6 code |
+| `hopLimit` | `Int!`, hop limit of the IPv6 header |
+| `targetAddr` | `String`, target of an NS, NA or redirect, else `null` |
+| `linkAddr` | `String`, MAC address in a link-layer address option, or `null` |
+| `flags` | `Int!`, flags byte of an NA or RA, 0 for other types |
+| `routerLifetime` | `Int`, router lifetime of an RA in seconds, else `null` |
+| `prefixes` | `[NdpPrefix!]!`, prefix information options of an RA |
+| `dnsServers` | `[String!]!`, recursive DNS servers (RDNSS) of an RA |
+| `mtu` | `StringNumberU32`, MTU option of an RA, or `null` |
+
+- `respAddr` is often a multicast address.
+- `linkAddr` comes from the source or target link-layer address option. MAC
+  addresses are lowercase colon-separated strings.
+- Any `hopLimit` but 255 means the packet was forged from outside the link.
+- `flags` is the byte as in the packet, not shifted: R (0x80), S (0x40) and O
+  (0x20) of an NA, and M (0x80) and O (0x40) of an RA.
+- `NdpPrefix` has `prefix: String!`, `length: Int!`, `flags: Int!` (the byte as
+  in the packet), and `validLifetime` and `preferredLifetime`, both
+  `StringNumberU32!`, in seconds.
+
+Address filters apply to `origAddr` and `respAddr`, not to `targetAddr`.
+Neighbor discovery has no ports, so a port filter excludes all of its records.
+
+The export protocol is `ndp`, which supports address filters. JSON writes
+`time`, `sensor`, then the record's fields in order with snake_case names.
+Integers, `mtu` and the prefix lifetimes included, are numbers, `start_time` is
+integer nanoseconds, and addresses use the same text as GraphQL. `prefixes` is
+an array of objects with the keys `prefix`, `length`, `flags`, `valid_lifetime`
+and `preferred_lifetime`. A missing value is `null`, and an empty list `[]`.
+`exportType: "csv"` writes TSV: storage time, sensor, then the client's text
+form, in which `prefixes` is a JSON array and a missing value or an empty list
+is `-`. The statistics name is `ndp`; retention and sensor customer data
+deletion cover the store.
+
 ## Endpoint host state
 
 The endpoint entry accepts senta-protocol host-state kinds 1300–1313 at schema

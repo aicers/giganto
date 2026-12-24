@@ -808,6 +808,15 @@ pub struct NbnsRawEvents;
 )]
 pub struct SsdpRawEvents;
 
+/// A cluster query for paginated `IPv6` neighbor discovery packets.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/ndp_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct NdpRawEvents;
+
 /// A cluster query for paginated `DHCPv6` messages.
 #[derive(GraphQLQuery)]
 #[graphql(
@@ -870,6 +879,15 @@ pub struct SearchNbnsRawEvents;
     response_derives = "Clone, Default, PartialEq"
 )]
 pub struct SearchSsdpRawEvents;
+
+/// A cluster query for matching neighbor discovery storage times.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/search_ndp_raw_events.graphql",
+    response_derives = "Clone, Default, PartialEq"
+)]
+pub struct SearchNdpRawEvents;
 
 /// A cluster query for matching `DHCPv6` messages event times.
 #[derive(GraphQLQuery)]

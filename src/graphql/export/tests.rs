@@ -80,6 +80,7 @@ async fn ip_range_rejects_exports_before_registering_tasks() {
             "llmnr",
             "nbns",
             "ssdp",
+            "ndp",
             "radius",
             "icmp",
             "network connect",
@@ -2943,6 +2944,186 @@ async fn export_ssdp_exact_json_and_tsv_use_storage_times() {
         }
         expected.push('}');
         assert_eq!(lines[index], expected);
+    }
+}
+
+// The literals of four records in both forms.
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn export_ndp_exact_json_and_tsv_use_storage_times() {
+    use crate::{
+        graphql::network::tests::ndp::ndp_bodies,
+        storage::{StorageKey, UniqueAppend},
+    };
+    let schema = TestSchema::new();
+    let store = schema.db.ndp_store().unwrap();
+    let timestamp = test_event_timestamp_nanos();
+    let key = StorageKey::builder()
+        .start_key("src1")
+        .end_key(timestamp)
+        .build()
+        .key();
+    let mut times = Vec::new();
+    for (body, stored) in ndp_bodies(timestamp).iter().zip(timestamp..) {
+        assert_eq!(
+            store
+                .append_unique(&key, &bincode::serialize(body).unwrap())
+                .await
+                .unwrap(),
+            UniqueAppend::Stored(stored)
+        );
+        times.push(DateTime::from_timestamp_nanos(stored).format_unix_seconds_with_nanos());
+    }
+    // The packet time as the client's text form writes it.
+    let start = "2026-01-01T00:00:00+00:00";
+    let macs = "00:1a:2b:3c:4d:5e\t33:33:ff:00:00:05";
+    assert_eq!(
+        export_identification_lines(&schema, "ndp", "csv").await,
+        [
+            format!(
+                concat!(
+                    "{}\tsrc1\tfe80::1\tff02::1\t{}\t00:1a:2b:3c:4d:5e\t33:33:00:00:00:01\t",
+                    "134\t0\t255\t-\taa:bb:cc:dd:ee:ff\t192\t65535\t",
+                    r#"[{{"prefix":"2001:db8:1::","length":64,"flags":192,"#,
+                    r#""valid_lifetime":4294967295,"preferred_lifetime":4294967294}},"#,
+                    r#"{{"prefix":"fd00::","length":48,"flags":0,"#,
+                    r#""valid_lifetime":0,"preferred_lifetime":0}}]"#,
+                    "\t2001:db8::53,2001:db8::54\t4294967295\t0000:3b:00.0\t100\t0"
+                ),
+                times[0], start
+            ),
+            format!(
+                "{}\tsrc1\tfe80::2\tff02::1:ff00:5\t{start}\t{macs}\t135\t0\t255\t2001:db8::5\t\
+                 aa:bb:cc:dd:ee:ff\t0\t-\t-\t-\t-\t0000:3b:00.0\t100\t0",
+                times[1]
+            ),
+            format!(
+                "{}\tsrc1\t2001:db8::5\tfe80::2\t{start}\t{macs}\t136\t0\t255\t2001:db8::5\t\
+                 aa:bb:cc:dd:ee:ff\t96\t-\t-\t-\t-\t0000:3b:00.0\t100\t0",
+                times[2]
+            ),
+            format!(
+                "{}\tsrc1\t::\tff02::2\t{start}\t-\t-\t133\t7\t64\t-\t-\t0\t-\t-\t-\t-\t-\t-\t-",
+                times[3]
+            ),
+        ]
+    );
+    let line = |time: &str, payload: &str| {
+        format!(r#"{{"time":"{time}","sensor":"src1",{payload}}}"#)
+            .replace("START", &timestamp.to_string())
+    };
+    assert_eq!(
+        export_identification_lines(&schema, "ndp", "json").await,
+        [
+            line(
+                &times[0],
+                concat!(
+                    r#""orig_addr":"fe80::1","resp_addr":"ff02::1","start_time":START,"#,
+                    r#""eth_src_mac":"00:1a:2b:3c:4d:5e","eth_dst_mac":"33:33:00:00:00:01","#,
+                    r#""icmp_type":134,"icmp_code":0,"hop_limit":255,"target_addr":null,"#,
+                    r#""link_addr":"aa:bb:cc:dd:ee:ff","flags":192,"router_lifetime":65535,"#,
+                    r#""prefixes":[{"prefix":"2001:db8:1::","length":64,"flags":192,"#,
+                    r#""valid_lifetime":4294967295,"preferred_lifetime":4294967294},"#,
+                    r#"{"prefix":"fd00::","length":48,"flags":0,"#,
+                    r#""valid_lifetime":0,"preferred_lifetime":0}],"#,
+                    r#""dns_servers":["2001:db8::53","2001:db8::54"],"mtu":4294967295,"#,
+                    r#""input_port":"0000:3b:00.0","channel_vlan":100,"vlan":0"#
+                )
+            ),
+            line(
+                &times[1],
+                concat!(
+                    r#""orig_addr":"fe80::2","resp_addr":"ff02::1:ff00:5","start_time":START,"#,
+                    r#""eth_src_mac":"00:1a:2b:3c:4d:5e","eth_dst_mac":"33:33:ff:00:00:05","#,
+                    r#""icmp_type":135,"icmp_code":0,"hop_limit":255,"target_addr":"2001:db8::5","#,
+                    r#""link_addr":"aa:bb:cc:dd:ee:ff","flags":0,"router_lifetime":null,"#,
+                    r#""prefixes":[],"dns_servers":[],"mtu":null,"#,
+                    r#""input_port":"0000:3b:00.0","channel_vlan":100,"vlan":0"#
+                )
+            ),
+            line(
+                &times[2],
+                concat!(
+                    r#""orig_addr":"2001:db8::5","resp_addr":"fe80::2","start_time":START,"#,
+                    r#""eth_src_mac":"00:1a:2b:3c:4d:5e","eth_dst_mac":"33:33:ff:00:00:05","#,
+                    r#""icmp_type":136,"icmp_code":0,"hop_limit":255,"target_addr":"2001:db8::5","#,
+                    r#""link_addr":"aa:bb:cc:dd:ee:ff","flags":96,"router_lifetime":null,"#,
+                    r#""prefixes":[],"dns_servers":[],"mtu":null,"#,
+                    r#""input_port":"0000:3b:00.0","channel_vlan":100,"vlan":0"#
+                )
+            ),
+            line(
+                &times[3],
+                concat!(
+                    r#""orig_addr":"::","resp_addr":"ff02::2","start_time":START,"#,
+                    r#""eth_src_mac":null,"eth_dst_mac":null,"#,
+                    r#""icmp_type":133,"icmp_code":7,"hop_limit":64,"target_addr":null,"#,
+                    r#""link_addr":null,"flags":0,"router_lifetime":null,"#,
+                    r#""prefixes":[],"dns_servers":[],"mtu":null,"#,
+                    r#""input_port":"","channel_vlan":null,"vlan":null"#
+                )
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn ndp_exports_apply_address_filters_and_exclude_ports() {
+    use crate::{graphql::network::tests::ndp::ndp_bodies, storage::StorageKey};
+
+    let schema = TestSchema::new();
+    let store = schema.db.ndp_store().unwrap();
+    let timestamp = test_event_timestamp_nanos();
+    for (body, time) in ndp_bodies(timestamp).iter().zip(timestamp..) {
+        let key = StorageKey::builder()
+            .start_key("src1")
+            .end_key(time)
+            .build()
+            .key();
+        store
+            .append(&key, &bincode::serialize(body).unwrap())
+            .unwrap();
+    }
+    for export_type in ["json", "csv"] {
+        for (filter, stored) in [
+            (
+                r#"origAddr: { start: "fe80::1", end: "fe80::2" }"#,
+                Some(timestamp),
+            ),
+            (
+                r#"respAddr: { start: "fe80::2", end: "fe80::3" }"#,
+                Some(timestamp + 2),
+            ),
+            // The target of two records, which only one of them sent.
+            (
+                r#"origAddr: { start: "2001:db8::5", end: "2001:db8::6" }"#,
+                Some(timestamp + 2),
+            ),
+            (
+                r#"respAddr: { start: "2001:db8::5", end: "2001:db8::6" }"#,
+                None,
+            ),
+            ("origPort: { start: 0 }", None),
+            ("respPort: { start: 0 }", None),
+        ] {
+            let query = format!(
+                r#"{{ export(filter: {{ protocol: "ndp" sensorId: "src1" {filter} }} exportType: "{export_type}") }}"#
+            );
+            let response = schema.execute(&query).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let data = response.data.into_json().unwrap();
+            let output = read_export_file_with_retry(data["export"].as_str().unwrap()).await;
+            let lines: Vec<_> = output.lines().collect();
+            assert_eq!(
+                lines.len(),
+                usize::from(stored.is_some()),
+                "{export_type}: {filter}"
+            );
+            for (line, time) in lines.iter().zip(stored) {
+                let time = DateTime::from_timestamp_nanos(time).format_unix_seconds_with_nanos();
+                assert!(line.contains(&time), "{export_type}: {filter}: {line}");
+            }
+        }
     }
 }
 
