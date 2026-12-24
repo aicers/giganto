@@ -707,9 +707,8 @@ impl Database {
             .collect()
     }
 
-    /// Drops the column family `cf_name`, so opening its store fails.
-    /// Makes every later read of the column family's records fail with a
-    /// checksum mismatch, by overwriting the start of its flushed files.
+    /// Flushes the column family `cf_name` and overwrites the start of each of
+    /// its files, so reading its first records fails with a checksum mismatch.
     #[cfg(test)]
     pub(crate) fn corrupt_cf_for_test(&self, cf_name: &str) -> Result<()> {
         use std::os::unix::fs::FileExt;
@@ -730,6 +729,7 @@ impl Database {
         Ok(())
     }
 
+    /// Drops the column family `cf_name`, so opening its store fails.
     #[cfg(test)]
     pub(crate) fn drop_cf_for_test(&mut self, cf_name: &str) -> Result<()> {
         Arc::get_mut(&mut self.db)
