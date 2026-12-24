@@ -54,6 +54,10 @@ query TlsRawEvents(
         issuerOrgUnitName
         issuerCommonName
         lastAlert
+        ja4
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

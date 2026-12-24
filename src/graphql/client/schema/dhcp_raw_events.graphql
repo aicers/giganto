@@ -65,6 +65,11 @@ query DhcpRawEvents(
         sname
         file
         ipTtl
+        optionCodes
+        maxMsgSize
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

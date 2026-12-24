@@ -45,6 +45,9 @@ query MalformedDnsRawEvents(
         respBytes
         queryBody
         respBody
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

@@ -40,6 +40,10 @@ query LdapRawEvents(
         diagnosticMessage
         object
         argument
+        times
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

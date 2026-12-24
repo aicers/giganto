@@ -67,6 +67,9 @@ query NetworkRawEvents(
               data
             }
           }
+          inputPort
+          channelVlan
+          vlan
         }
         ... on MdnsRawEvent {
           time
@@ -114,6 +117,9 @@ query NetworkRawEvents(
               data
             }
           }
+          inputPort
+          channelVlan
+          vlan
         }
         __typename
         ... on ConnRawEvent {
@@ -133,6 +139,12 @@ query NetworkRawEvents(
           respPkts
           origL2Bytes
           respL2Bytes
+          continued
+          origMissedBytes
+          respMissedBytes
+          inputPort
+          channelVlan
+          vlan
         }
         ... on DnsRawEvent {
           time
@@ -190,6 +202,9 @@ query NetworkRawEvents(
               data
             }
           }
+          inputPort
+          channelVlan
+          vlan
         }
         ... on MalformedDnsRawEvent {
           time
@@ -216,6 +231,9 @@ query NetworkRawEvents(
           respBytes
           queryBody
           respBody
+          inputPort
+          channelVlan
+          vlan
         }
         ... on HttpRawEvent {
           time
@@ -256,6 +274,10 @@ query NetworkRawEvents(
           acceptEncoding
           acceptLanguage
           pragma
+          fileSha256
+          inputPort
+          channelVlan
+          vlan
         }
         ... on RdpRawEvent {
           time
@@ -271,6 +293,9 @@ query NetworkRawEvents(
           origL2Bytes
           respL2Bytes
           cookie
+          inputPort
+          channelVlan
+          vlan
         }
         ... on NtlmRawEvent {
           time
@@ -290,6 +315,9 @@ query NetworkRawEvents(
           domainname
           success
           protocol
+          inputPort
+          channelVlan
+          vlan
         }
         ... on KerberosRawEvent {
           time
@@ -318,6 +346,9 @@ query NetworkRawEvents(
           reqEtypes
           encPartEtype
           ticketEtype
+          inputPort
+          channelVlan
+          vlan
         }
         ... on SshRawEvent {
           time
@@ -345,6 +376,9 @@ query NetworkRawEvents(
           hasshServer
           clientShka
           serverShka
+          inputPort
+          channelVlan
+          vlan
         }
         ... on DceRpcRawEvent {
           time
@@ -371,6 +405,9 @@ query NetworkRawEvents(
             reason
           }
           request
+          inputPort
+          channelVlan
+          vlan
         }
         ... on FtpRawEvent {
           time
@@ -398,7 +435,13 @@ query NetworkRawEvents(
             file
             fileSize
             fileId
+            time
+            fileSha256
+            user
           }
+          inputPort
+          channelVlan
+          vlan
         }
         ... on MqttRawEvent {
           time
@@ -419,6 +462,9 @@ query NetworkRawEvents(
           connackReason
           subscribe
           subackReason
+          inputPort
+          channelVlan
+          vlan
         }
         ... on LdapRawEvent {
           time
@@ -440,6 +486,10 @@ query NetworkRawEvents(
           diagnosticMessage
           object
           argument
+          times
+          inputPort
+          channelVlan
+          vlan
         }
         ... on TlsRawEvent {
           time
@@ -475,6 +525,10 @@ query NetworkRawEvents(
           issuerOrgUnitName
           issuerCommonName
           lastAlert
+          ja4
+          inputPort
+          channelVlan
+          vlan
         }
         ... on SmbRawEvent {
           time
@@ -500,6 +554,26 @@ query NetworkRawEvents(
           accessTime
           writeTime
           changeTime
+          dialect
+          status
+          sessionId
+          treeId
+          user
+          domain
+          desiredAccess
+          createDisposition
+          createAction
+          readBytes
+          writeBytes
+          newFileName
+          deleted
+          encrypted
+          continued
+          previousSessionId
+          serverGuid
+          inputPort
+          channelVlan
+          vlan
         }
         ... on NfsRawEvent {
           time
@@ -516,6 +590,9 @@ query NetworkRawEvents(
           respL2Bytes
           readFiles
           writeFiles
+          inputPort
+          channelVlan
+          vlan
         }
         ... on SmtpRawEvent {
           time
@@ -537,6 +614,10 @@ query NetworkRawEvents(
           subject
           agent
           state
+          messageSha256
+          inputPort
+          channelVlan
+          vlan
         }
         ... on BootpRawEvent {
           time
@@ -562,6 +643,9 @@ query NetworkRawEvents(
           chaddr
           sname
           file
+          inputPort
+          channelVlan
+          vlan
         }
         ... on TcpSynRawEvent {
           time
@@ -579,6 +663,9 @@ query NetworkRawEvents(
           windowScale
           mss
           options
+          inputPort
+          channelVlan
+          vlan
         }
         ... on Dhcpv6RawEvent {
           time
@@ -663,6 +750,9 @@ query NetworkRawEvents(
             code
             data
           }
+          inputPort
+          channelVlan
+          vlan
         }
         ... on ArpRawEvent {
           time
@@ -672,10 +762,12 @@ query NetworkRawEvents(
           senderIp
           targetMac
           targetIp
-          vlan
           ethSrcMac
           ethDstMac
           gratuitous
+          inputPort
+          channelVlan
+          vlan
         }
         ... on DhcpRawEvent {
           time
@@ -722,6 +814,11 @@ query NetworkRawEvents(
           sname
           file
           ipTtl
+          optionCodes
+          maxMsgSize
+          inputPort
+          channelVlan
+          vlan
         }
         ... on RadiusRawEvent {
           time
@@ -756,6 +853,14 @@ query NetworkRawEvents(
           calledStationId
           nasPortId
           acctSessionId
+          acctSessionTime
+          acctTerminateCause
+          framedIpv6Addrs
+          framedIpv6Prefixes
+          framedInterfaceId
+          inputPort
+          channelVlan
+          vlan
         }
         ... on IcmpRawEvent {
           time
@@ -774,6 +879,9 @@ query NetworkRawEvents(
           seqNum
           dataLen
           payload
+          inputPort
+          channelVlan
+          vlan
         }
         ... on NbnsRawEvent {
           time
@@ -879,6 +987,9 @@ query NetworkRawEvents(
               }
             }
           }
+          inputPort
+          channelVlan
+          vlan
         }
         ... on SsdpRawEvent {
           time
@@ -893,6 +1004,9 @@ query NetworkRawEvents(
             name
             value
           }
+          inputPort
+          channelVlan
+          vlan
         }
       }
     }

@@ -28,10 +28,12 @@ query ArpRawEvents(
         senderIp
         targetMac
         targetIp
-        vlan
         ethSrcMac
         ethDstMac
         gratuitous
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

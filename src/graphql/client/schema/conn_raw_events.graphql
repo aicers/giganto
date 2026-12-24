@@ -37,6 +37,12 @@ query ConnRawEvents(
         respPkts
         origL2Bytes
         respL2Bytes
+        continued
+        origMissedBytes
+        respMissedBytes
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

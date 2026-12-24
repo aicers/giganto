@@ -15,10 +15,30 @@ type ArpRawEvent {
 	senderIp: String!
 	targetMac: String!
 	targetIp: String!
-	vlan: Int
 	ethSrcMac: String
 	ethDstMac: String
 	gratuitous: Boolean!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type ArpRawEventConnection {
@@ -156,6 +176,27 @@ type BootpRawEvent {
 	Boot Filename
 	"""
 	file: String!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type BootpRawEventConnection {
@@ -305,6 +346,48 @@ type ConnRawEvent {
 	Layer 2 Bytes Received by Destination
 	"""
 	respL2Bytes: StringNumberU64!
+	"""
+	Continued
+	
+	Whether this TCP record continues an earlier record of the same
+	connection that the idle timer closed. `false` when unknown.
+	"""
+	continued: Boolean!
+	"""
+	Missed Bytes Sent by Source
+	
+	The bytes from the source that the sensor did not see. For TCP,
+	`origBytes` includes them. 0 when unknown.
+	"""
+	origMissedBytes: StringNumberU64!
+	"""
+	Missed Bytes Sent by Destination
+	
+	The bytes from the destination that the sensor did not see. For TCP,
+	`respBytes` includes them. 0 when unknown.
+	"""
+	respMissedBytes: StringNumberU64!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type ConnRawEventConnection {
@@ -555,6 +638,27 @@ type DceRpcRawEvent {
 	Requests
 	"""
 	request: [String!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type DceRpcRawEventConnection {
@@ -787,6 +891,40 @@ type DhcpRawEvent {
 	TTL of the `IPv4` packet carrying the message, or null when unknown.
 	"""
 	ipTtl: Int
+	"""
+	Option Codes
+	
+	The codes of the options in the order received, without 0 (pad) and 255
+	(end). Empty when unknown.
+	"""
+	optionCodes: [Int!]!
+	"""
+	Maximum DHCP Message Size
+	
+	The Maximum DHCP Message Size option (57), or `null` when absent.
+	"""
+	maxMsgSize: Int
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type DhcpRawEventConnection {
@@ -1039,6 +1177,27 @@ type Dhcpv6RawEvent {
 	IAs; nested options stay in their own scope.
 	"""
 	options: [Dhcpv6Option!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type Dhcpv6RawEventConnection {
@@ -1342,6 +1501,27 @@ type DnsRawEvent {
 	EDNS OPT pseudo-record, carried here and never in `additionals`.
 	"""
 	edns: DnsEdns
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type DnsRawEventConnection {
@@ -2611,6 +2791,25 @@ type FtpCommandRawEvent {
 	File ID
 	"""
 	fileId: String!
+	"""
+	Time
+	
+	The time of the command. The Unix epoch when unknown.
+	"""
+	time: DateTime!
+	"""
+	File SHA-256
+	
+	The SHA-256 of the transferred file in lowercase hexadecimal. Empty when
+	unknown.
+	"""
+	fileSha256: String!
+	"""
+	User
+	
+	The user logged in when the command was issued. Empty when unknown.
+	"""
+	user: String!
 }
 
 """
@@ -2687,6 +2886,27 @@ type FtpRawEvent {
 	Commands and their responses
 	"""
 	commands: [FtpCommandRawEvent!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type FtpRawEventConnection {
@@ -2899,6 +3119,35 @@ type HttpRawEvent {
 	The value of the request's `Pragma` header. Empty when unknown.
 	"""
 	pragma: String!
+	"""
+	File SHA-256
+	
+	The SHA-256 of each file in lowercase hexadecimal, at the same position
+	as in `filenames`. A file whose hash is unknown has an empty string at
+	its position.
+	"""
+	fileSha256: [String!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type HttpRawEventConnection {
@@ -3006,6 +3255,27 @@ type IcmpRawEvent {
 	Payload
 	"""
 	payload: [Int!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type IcmpRawEventConnection {
@@ -3245,6 +3515,27 @@ type KerberosRawEvent {
 	when absent.
 	"""
 	ticketEtype: Int
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type KerberosRawEventConnection {
@@ -3366,6 +3657,34 @@ type LdapRawEvent {
 	Argument
 	"""
 	argument: [String!]!
+	"""
+	Operation Times
+	
+	The time of each operation, at the same position as in `opcode`. Empty
+	when unknown.
+	"""
+	times: [DateTime!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type LdapRawEventConnection {
@@ -3460,6 +3779,27 @@ type LlmnrRawEvent {
 	EDNS OPT pseudo-record, carried here and never in additionals; null when absent.
 	"""
 	edns: DnsEdns
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type LlmnrRawEventConnection {
@@ -3641,6 +3981,27 @@ type MalformedDnsRawEvent {
 	Raw malformed response payloads
 	"""
 	respBody: [[Int!]!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type MalformedDnsRawEventConnection {
@@ -3735,6 +4096,27 @@ type MdnsRawEvent {
 	EDNS OPT pseudo-record, carried here and never in additionals; null when absent.
 	"""
 	edns: DnsEdns
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type MdnsRawEventConnection {
@@ -3852,6 +4234,27 @@ type MqttRawEvent {
 	Subscription Acknowledgement Response
 	"""
 	subackReason: [Int!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type MqttRawEventConnection {
@@ -4075,6 +4478,27 @@ type NbnsRawEvent {
 	Additional records in message order.
 	"""
 	additionals: [NbnsResourceRecord!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type NbnsRawEventConnection {
@@ -4445,6 +4869,27 @@ type NfsRawEvent {
 	Write Files
 	"""
 	writeFiles: [String!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type NfsRawEventConnection {
@@ -4558,6 +5003,27 @@ type NtlmRawEvent {
 	Transport Protocol
 	"""
 	protocol: String!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type NtlmRawEventConnection {
@@ -5385,6 +5851,49 @@ type RadiusRawEvent {
 	Acct-Session-Id attribute (44).
 	"""
 	acctSessionId: [Int!]!
+	"""
+	Acct-Session-Time attribute (46), or `null` when absent.
+	"""
+	acctSessionTime: StringNumberU32
+	"""
+	Acct-Terminate-Cause attribute (49), or `null` when absent.
+	"""
+	acctTerminateCause: StringNumberU32
+	"""
+	Framed-IPv6-Address attributes (168). Empty when absent.
+	"""
+	framedIpv6Addrs: [String!]!
+	"""
+	Framed-IPv6-Prefix attributes (97), each as `address/length`. Empty when
+	absent.
+	"""
+	framedIpv6Prefixes: [String!]!
+	"""
+	Framed-Interface-Id attribute (96) as 16 lowercase hexadecimal digits, or
+	`null` when absent.
+	"""
+	framedInterfaceId: String
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type RadiusRawEventConnection {
@@ -5528,6 +6037,27 @@ type RdpRawEvent {
 	Cookie
 	"""
 	cookie: String!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type RdpRawEventConnection {
@@ -5836,6 +6366,9 @@ type SmbRawEvent {
 	respL2Bytes: StringNumberU64!
 	"""
 	Command
+	
+	The SMB1 or SMB2 command number; `dialect` tells which. 65535 when
+	encryption hides it.
 	"""
 	command: Int!
 	"""
@@ -5860,8 +6393,12 @@ type SmbRawEvent {
 	resourceType: Int!
 	"""
 	File ID
+	
+	The 16 bytes of the file ID in packet order, as 32 lowercase hexadecimal
+	digits. An SMB1 file ID takes the first 2 bytes (little-endian), and the
+	rest are 0. All 0 when the record is not about a file.
 	"""
-	fid: Int!
+	fid: String!
 	"""
 	Create Time
 	"""
@@ -5878,6 +6415,140 @@ type SmbRawEvent {
 	Change Time
 	"""
 	changeTime: StringNumberI64!
+	"""
+	Dialect
+	
+	The negotiated dialect. 1 for SMB1, and 0 when unknown.
+	"""
+	dialect: Int!
+	"""
+	NT Status
+	
+	The NT status of the final response to the command that started the
+	record (session setup, tree connect or open). 4294967295 when unknown.
+	"""
+	status: StringNumberU32!
+	"""
+	Session ID
+	
+	The UID in SMB1. 0 when unknown.
+	"""
+	sessionId: StringNumberU64!
+	"""
+	Tree Connect ID
+	
+	The TID in SMB1. 0 when unknown.
+	"""
+	treeId: StringNumberU32!
+	"""
+	User
+	
+	The account name seen in the session setup. Empty when unknown.
+	"""
+	user: String!
+	"""
+	Domain
+	
+	The account domain seen in the session setup. Empty when unknown.
+	"""
+	domain: String!
+	"""
+	Desired Access
+	
+	The access mask requested by the open. 0 when unknown.
+	"""
+	desiredAccess: StringNumberU32!
+	"""
+	Create Disposition
+	
+	The create disposition requested by the open. 0 when unknown, but 0 is
+	also a real value (supersede).
+	"""
+	createDisposition: StringNumberU32!
+	"""
+	Create Action
+	
+	The result of the open: 0 superseded, 1 opened, 2 created, 3
+	overwritten. 4294967295 when unknown.
+	"""
+	createAction: StringNumberU32!
+	"""
+	Bytes Read
+	
+	The bytes read from the file during this record, including data received
+	through a named pipe. 0 when unknown.
+	"""
+	readBytes: StringNumberU64!
+	"""
+	Bytes Written
+	
+	The bytes written to the file during this record, including data sent
+	through a named pipe and data copied into the file inside the server. 0
+	when unknown.
+	"""
+	writeBytes: StringNumberU64!
+	"""
+	New Filename
+	
+	The new name, if the server accepted a rename during this record. Empty
+	otherwise.
+	"""
+	newFileName: String!
+	"""
+	Deleted
+	
+	Whether the server accepted a request to delete the file during this
+	record, including delete-on-close at the open. `false` when unknown.
+	"""
+	deleted: Boolean!
+	"""
+	Encrypted
+	
+	Whether SMB3 encryption hides the content. `false` when unknown.
+	"""
+	encrypted: Boolean!
+	"""
+	Continued
+	
+	Whether this record does not start something new. When `true`, it is not
+	a newly opened file or a new logon. `false` when unknown.
+	"""
+	continued: Boolean!
+	"""
+	Previous Session ID
+	
+	The ID of the lost session that this session setup replaces. 0 when
+	there is none.
+	"""
+	previousSessionId: StringNumberU64!
+	"""
+	Server GUID
+	
+	The 16 bytes of the server's GUID in packet order, as 32 lowercase
+	hexadecimal digits. All 0 when unknown.
+	"""
+	serverGuid: String!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type SmbRawEventConnection {
@@ -5999,6 +6670,34 @@ type SmtpRawEvent {
 	State
 	"""
 	state: String!
+	"""
+	Message SHA-256
+	
+	The SHA-256 of the whole mail message, not of an attachment, in lowercase
+	hexadecimal. Empty when unknown.
+	"""
+	messageSha256: String!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type SmtpRawEventConnection {
@@ -6087,6 +6786,27 @@ type SsdpRawEvent {
 	Headers in their original order and name case, with no header extracted into its own field.
 	"""
 	headers: [SsdpHeader!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type SsdpRawEventConnection {
@@ -6232,6 +6952,27 @@ type SshRawEvent {
 	Server Signed Host Key Algorithm
 	"""
 	serverShka: String!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type SshRawEventConnection {
@@ -6522,6 +7263,27 @@ type TcpSynRawEvent {
 	TCP option kind numbers in order of appearance, including NOP and EOL.
 	"""
 	options: [Int!]!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type TcpSynRawEventConnection {
@@ -6753,6 +7515,33 @@ type TlsRawEvent {
 	Last Alert Message
 	"""
 	lastAlert: Int!
+	"""
+	JA4 Fingerprint
+	
+	The JA4 TLS client fingerprint. Empty when unknown.
+	"""
+	ja4: String!
+	"""
+	Input Port
+	
+	The device name of the sensor's input port on which the traffic was
+	captured. Empty when there is none, as for imported data.
+	"""
+	inputPort: String!
+	"""
+	Channel VLAN
+	
+	The ID of the outermost VLAN tag when the sensor reads that tag as a
+	channel tag. `null` when it does not, or when there is no tag.
+	"""
+	channelVlan: Int
+	"""
+	VLAN
+	
+	The VLAN ID of the original network. `null` when untagged. It is never
+	the channel tag, which is `channelVlan`.
+	"""
+	vlan: Int
 }
 
 type TlsRawEventConnection {

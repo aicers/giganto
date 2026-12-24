@@ -76,6 +76,9 @@ query DnsRawEvents(
             data
           }
         }
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

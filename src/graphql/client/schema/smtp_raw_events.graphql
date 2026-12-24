@@ -40,6 +40,10 @@ query SmtpRawEvents(
         subject
         agent
         state
+        messageSha256
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

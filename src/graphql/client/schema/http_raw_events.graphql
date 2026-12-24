@@ -59,6 +59,10 @@ query HttpRawEvents(
         acceptEncoding
         acceptLanguage
         pragma
+        fileSha256
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

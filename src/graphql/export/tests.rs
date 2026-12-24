@@ -40,6 +40,7 @@ use crate::storage::{Database, DbOptions, Direction, KeyExtractor, TimestampKeyE
 
 mod endpoint;
 mod fixture;
+mod record_format;
 
 #[tokio::test]
 async fn ip_range_rejects_exports_before_registering_tasks() {
@@ -1010,13 +1011,23 @@ async fn export_identification_lines(
     protocol: &str,
     export_type: &str,
 ) -> Vec<String> {
+    export_lines(schema, protocol, "src1", export_type).await
+}
+
+/// Exports one sensor's records of 2026-01-01 and returns the lines written.
+async fn export_lines(
+    schema: &TestSchema,
+    protocol: &str,
+    sensor: &str,
+    export_type: &str,
+) -> Vec<String> {
     let query = format!(
         r#"
     {{
         export(
             filter:{{
                 protocol: "{protocol}",
-                sensorId: "src1",
+                sensorId: "{sensor}",
                 time: {{ start: "2026-01-01T00:00:00Z", end: "2026-01-02T00:00:00Z" }}
             }}
             ,exportType:"{export_type}")
@@ -1033,6 +1044,17 @@ async fn export_identification_lines(
         .lines()
         .map(ToString::to_string)
         .collect()
+}
+
+/// Returns the client's serde form of a network record with the three `origin`
+/// values at the top level, as the JSON export writes them.
+fn flat_payload<T: serde::Serialize>(body: &T) -> serde_json::Value {
+    let mut payload = serde_json::to_value(body).unwrap();
+    let origin = payload.as_object_mut().unwrap().remove("origin").unwrap();
+    for key in ["input_port", "channel_vlan", "vlan"] {
+        payload[key] = origin[key].clone();
+    }
+    payload
 }
 
 /// Asserts that `keys` are the last keys of the JSON object `line`, in order.
@@ -1077,9 +1099,9 @@ async fn export_kerberos_identification_fields() {
     let csv = export_identification_lines(&schema, "kerberos", "csv").await;
     assert_eq!(csv.len(), 2);
     assert!(csv[0].ends_with(&format!("\t{request}")));
-    assert!(csv[0].ends_with("\tservice_name\t10\t2\t18,17,23,-135\t-\t-"));
+    assert!(csv[0].ends_with("\tservice_name\t10\t2\t18,17,23,-135\t-\t-\t-\t-\t-"));
     assert!(csv[1].ends_with(&format!("\t{reply}")));
-    assert!(csv[1].ends_with("\tservice_name\t11\t2\t-\t18\t-128"));
+    assert!(csv[1].ends_with("\tservice_name\t11\t2\t-\t18\t-128\t-\t-\t-"));
 
     let lines = export_identification_lines(&schema, "kerberos", "json").await;
     assert_keys_in_order(
@@ -1091,6 +1113,9 @@ async fn export_kerberos_identification_fields() {
             "req_etypes",
             "enc_part_etype",
             "ticket_etype",
+            "input_port",
+            "channel_vlan",
+            "vlan",
         ],
     );
     let json: Vec<serde_json::Value> = lines
@@ -1131,10 +1156,10 @@ async fn export_http_request_header_fields() {
     assert_eq!(csv.len(), 2);
     assert!(csv[0].ends_with(&format!("\t{populated}")));
     assert!(csv[0].ends_with(
-        "\t-\tHost,Accept,Cookie,cookie\ttext/html\tkeep-alive\tgzip, deflate\ten-US,en;q=0.9\tno-cache"
+        "\t-\tHost,Accept,Cookie,cookie\ttext/html\tkeep-alive\tgzip, deflate\ten-US,en;q=0.9\tno-cache\t-\t-\t-\t-"
     ));
     assert!(csv[1].ends_with(&format!("\t{empty}")));
-    assert!(csv[1].ends_with("\t-\t-\t-\t-\t-\t-\t-"));
+    assert!(csv[1].ends_with("\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-"));
 
     let lines = export_identification_lines(&schema, "http", "json").await;
     assert_keys_in_order(
@@ -1147,6 +1172,10 @@ async fn export_http_request_header_fields() {
             "accept_encoding",
             "accept_language",
             "pragma",
+            "file_sha256",
+            "input_port",
+            "channel_vlan",
+            "vlan",
         ],
     );
     let json: Vec<serde_json::Value> = lines
@@ -1791,8 +1820,22 @@ async fn export_dhcp_identification_fields() {
     assert_keys_in_order(
         &lines[1],
         &[
-            "options", "xid", "chaddr", "src_mac", "op", "htype", "hops", "flags", "sname", "file",
+            "options",
+            "xid",
+            "chaddr",
+            "src_mac",
+            "op",
+            "htype",
+            "hops",
+            "flags",
+            "sname",
+            "file",
             "ip_ttl",
+            "option_codes",
+            "max_msg_size",
+            "input_port",
+            "channel_vlan",
+            "vlan",
         ],
     );
     let json: Vec<serde_json::Value> = lines
@@ -2233,7 +2276,7 @@ fn export_writer_failure_removes_progress() {
 
 #[tokio::test]
 async fn export_arp_exact_json_and_tsv_use_storage_times() {
-    use giganto_client::ingest::network::Arp;
+    use giganto_client::ingest::network::{Arp, CaptureOrigin};
     use serde_json::json;
 
     use crate::{
@@ -2249,7 +2292,7 @@ async fn export_arp_exact_json_and_tsv_use_storage_times() {
     second.sender_mac = [0x11; 6];
     let third = Arp {
         op: 2,
-        vlan: None,
+        origin: CaptureOrigin::default(),
         eth_src_mac: None,
         eth_dst_mac: None,
         gratuitous: true,
@@ -2287,18 +2330,29 @@ async fn export_arp_exact_json_and_tsv_use_storage_times() {
             "time": time, "sensor": "src1", "start_time": timestamp, "op": body.op,
             "sender_mac": if index == 1 { "11:11:11:11:11:11" } else { "aa:bb:cc:dd:ee:ff" },
             "sender_ip": "192.168.4.76", "target_mac": "00:00:00:00:00:00", "target_ip": "192.168.4.77",
-            "vlan": if optional { json!(0) } else { json!(null) },
             "eth_src_mac": if optional { json!("00:1a:2b:3c:4d:5e") } else { json!(null) },
             "eth_dst_mac": if optional { json!("ff:ff:ff:ff:ff:ff") } else { json!(null) },
-            "gratuitous": !optional
+            "gratuitous": !optional,
+            "input_port": if optional { "0000:3b:00.0" } else { "" },
+            "channel_vlan": if optional { json!(100) } else { json!(null) },
+            "vlan": if optional { json!(0) } else { json!(null) }
         });
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&lines[index]).unwrap(),
             expected
         );
+        // `vlan` moved to the end of the line together with the origin.
+        assert_keys_in_order(
+            &lines[index],
+            &["gratuitous", "input_port", "channel_vlan", "vlan"],
+        );
+        // The storage time and the sensor precede the record's twelve columns.
+        assert_eq!(csv[index].split('\t').count(), 14);
     }
-    assert!(csv[0].ends_with("\t0\t00:1a:2b:3c:4d:5e\tff:ff:ff:ff:ff:ff\tfalse"));
-    assert!(csv[2].ends_with("\t-\t-\t-\ttrue"));
+    assert!(
+        csv[0].ends_with("\t00:1a:2b:3c:4d:5e\tff:ff:ff:ff:ff:ff\tfalse\t0000:3b:00.0\t100\t0")
+    );
+    assert!(csv[2].ends_with("\t-\t-\ttrue\t-\t-\t-"));
     for port in ["origPort", "respPort"] {
         let query = format!(
             r#"{{ export(filter: {{ protocol: "arp", sensorId: "src1", {port}: {{ start: 0 }} }}, exportType: "json") }}"#
@@ -2472,7 +2526,7 @@ async fn export_tcp_syn_exact_json_and_tsv_use_storage_times() {
             .format_unix_seconds_with_nanos();
         assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
         // The client's serde form is the payload contract, except Ethernet MAC strings.
-        let mut payload = serde_json::to_value(body).unwrap();
+        let mut payload = flat_payload(body);
         payload["eth_src_mac"] = if index == 0 {
             serde_json::json!("00:1a:2b:3c:4d:5e")
         } else {
@@ -2502,6 +2556,9 @@ async fn export_tcp_syn_exact_json_and_tsv_use_storage_times() {
             "window_scale",
             "mss",
             "options",
+            "input_port",
+            "channel_vlan",
+            "vlan",
         ] {
             write!(expected, ",\"{field}\":{}", payload[field]).unwrap();
         }
@@ -2543,7 +2600,7 @@ async fn export_dhcpv6_exact_json_and_tsv_use_storage_times() {
             .format_unix_seconds_with_nanos();
         assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
         // The client's serde form is the payload contract, except Ethernet MAC strings.
-        let mut payload = serde_json::to_value(body).unwrap();
+        let mut payload = flat_payload(body);
         payload["eth_src_mac"] = if index == 0 {
             serde_json::json!("00:1a:2b:3c:4d:5e")
         } else {
@@ -2569,6 +2626,9 @@ async fn export_dhcpv6_exact_json_and_tsv_use_storage_times() {
             "ia_pd",
             "status",
             "options",
+            "input_port",
+            "channel_vlan",
+            "vlan",
         ] {
             let value = match field {
                 "relays" => serde_json::to_string(&body.relays).unwrap(),
@@ -2618,7 +2678,7 @@ async fn export_mdns_exact_json_and_tsv_use_storage_times() {
             .format_unix_seconds_with_nanos();
         assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
         // The client's serde form is the payload contract, except Ethernet MAC strings.
-        let mut payload = serde_json::to_value(body).unwrap();
+        let mut payload = flat_payload(body);
         payload["eth_src_mac"] = if index == 0 {
             serde_json::json!("00:1a:2b:3c:4d:5e")
         } else {
@@ -2642,6 +2702,9 @@ async fn export_mdns_exact_json_and_tsv_use_storage_times() {
             "authorities",
             "additionals",
             "edns",
+            "input_port",
+            "channel_vlan",
+            "vlan",
         ] {
             let value = match field {
                 "questions" => serde_json::to_string(&body.questions).unwrap(),
@@ -2691,7 +2754,7 @@ async fn export_nbns_exact_json_and_tsv_use_storage_times() {
             .format_unix_seconds_with_nanos();
         assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
         // The client's serde form is the payload contract, except Ethernet MAC strings.
-        let mut payload = serde_json::to_value(body).unwrap();
+        let mut payload = flat_payload(body);
         payload["eth_src_mac"] = if index == 0 {
             serde_json::json!("00:1a:2b:3c:4d:5e")
         } else {
@@ -2714,6 +2777,9 @@ async fn export_nbns_exact_json_and_tsv_use_storage_times() {
             "answers",
             "authorities",
             "additionals",
+            "input_port",
+            "channel_vlan",
+            "vlan",
         ] {
             let value = match field {
                 "questions" => serde_json::to_string(&body.questions).unwrap(),
@@ -2849,7 +2915,7 @@ async fn export_ssdp_exact_json_and_tsv_use_storage_times() {
             .format_unix_seconds_with_nanos();
         assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
         // The client's serde form is the payload contract, except Ethernet MAC strings.
-        let mut payload = serde_json::to_value(body).unwrap();
+        let mut payload = flat_payload(body);
         payload["eth_src_mac"] = if index == 0 {
             serde_json::json!("00:1a:2b:3c:4d:5e")
         } else {
@@ -2868,6 +2934,9 @@ async fn export_ssdp_exact_json_and_tsv_use_storage_times() {
             "eth_src_mac",
             "start_line",
             "headers",
+            "input_port",
+            "channel_vlan",
+            "vlan",
         ] {
             let value = payload[field].to_string();
             write!(expected, ",\"{field}\":{value}").unwrap();
@@ -2910,7 +2979,7 @@ async fn export_llmnr_exact_json_and_tsv_use_storage_times() {
             .format_unix_seconds_with_nanos();
         assert_eq!(csv[index], format!("{time}\tsrc1\t{body}"));
         // The client's serde form is the payload contract, except Ethernet MAC strings.
-        let mut payload = serde_json::to_value(body).unwrap();
+        let mut payload = flat_payload(body);
         payload["eth_src_mac"] = if index == 0 {
             serde_json::json!("00:1a:2b:3c:4d:5e")
         } else {
@@ -2934,6 +3003,9 @@ async fn export_llmnr_exact_json_and_tsv_use_storage_times() {
             "authorities",
             "additionals",
             "edns",
+            "input_port",
+            "channel_vlan",
+            "vlan",
         ] {
             let value = match field {
                 "questions" => serde_json::to_string(&body.questions).unwrap(),

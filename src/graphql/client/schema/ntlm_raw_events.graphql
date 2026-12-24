@@ -38,6 +38,9 @@ query NtlmRawEvents(
         domainname
         success
         protocol
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

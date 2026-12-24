@@ -44,6 +44,26 @@ query SmbRawEvents(
         accessTime
         writeTime
         changeTime
+        dialect
+        status
+        sessionId
+        treeId
+        user
+        domain
+        desiredAccess
+        createDisposition
+        createAction
+        readBytes
+        writeBytes
+        newFileName
+        deleted
+        encrypted
+        continued
+        previousSessionId
+        serverGuid
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

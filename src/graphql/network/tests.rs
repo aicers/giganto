@@ -6,8 +6,8 @@ use std::net::SocketAddr;
 
 use base64::{Engine, engine::general_purpose::STANDARD as base64_engine};
 use giganto_client::ingest::network::{
-    Arp, Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp, Kerberos,
-    Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+    Arp, Bootp, CaptureOrigin, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp,
+    Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
 };
 
 use crate::graphql::{
@@ -15,6 +15,8 @@ use crate::graphql::{
     tests::TestSchema,
 };
 use crate::storage::RawEventStore;
+
+pub(crate) mod record_format;
 
 const FIXED_TIME1: &str = "2026-01-01T00:00:00Z";
 const FIXED_TIME2: &str = "2026-01-01T00:00:01Z";
@@ -347,6 +349,10 @@ fn create_conn_body(
         resp_pkts: 511,
         orig_l2_bytes: 21515,
         resp_l2_bytes: 27889,
+        continued: false,
+        orig_missed_bytes: 0,
+        resp_missed_bytes: 0,
+        origin: CaptureOrigin::default(),
     }
 }
 
@@ -412,7 +418,8 @@ async fn conn_with_data_giganto_cluster() {
                             "origPkts": "6",
                             "respPkts": "0",
                             "origL2Bytes": "0",
-                            "respL2Bytes": "0"
+                            "respL2Bytes": "0",
+                            "inputPort": "", "continued": false, "origMissedBytes": "0", "respMissedBytes": "0"
                         }
                     }
                 ]
@@ -722,7 +729,8 @@ async fn network_raw_events_with_data_giganto_cluster() {
                             "origPkts": "6",
                             "respPkts": "0",
                             "origL2Bytes": "0",
-                            "respL2Bytes": "0"
+                            "respL2Bytes": "0",
+                            "inputPort": "", "continued": false, "origMissedBytes": "0", "respMissedBytes": "0"
                         }
                     },
                     {
@@ -753,7 +761,8 @@ async fn network_raw_events_with_data_giganto_cluster() {
                             "raFlag": false,
                             "adFlag": true, "cdFlag": true,
                             "answers": [{"name": "example.com", "rtype": 1, "class": 1, "ttl": "3600", "data": "192.168.1.1"}],
-                            "authorities": [], "additionals": [], "edns": null
+                            "authorities": [], "additionals": [], "edns": null,
+                            "inputPort": ""
                         }
                     },
                     {
@@ -797,7 +806,8 @@ async fn network_raw_events_with_data_giganto_cluster() {
                             "connection": "close",
                             "acceptEncoding": "gzip",
                             "acceptLanguage": "en",
-                            "pragma": ""
+                            "pragma": "",
+                            "inputPort": "", "fileSha256": []
                         }
                     },
                     {
@@ -816,7 +826,8 @@ async fn network_raw_events_with_data_giganto_cluster() {
                             "respPkts": "1",
                             "origL2Bytes": "100",
                             "respL2Bytes": "200",
-                            "cookie": "session=xyz789"
+                            "cookie": "session=xyz789",
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -1209,6 +1220,7 @@ pub(crate) fn dns_body() -> Dns {
         authorities: vec![],
         additionals: vec![],
         edns: None,
+        origin: CaptureOrigin::default(),
     }
 }
 
@@ -1224,17 +1236,8 @@ pub(crate) fn insert_dns_raw_event(store: &RawEventStore<Dns>, sensor: &str, tim
     store.append(&key, &ser_dns_body).unwrap();
 }
 
-fn insert_malformed_dns_raw_event(
-    store: &RawEventStore<MalformedDns>,
-    sensor: &str,
-    timestamp: i64,
-) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let malformed_dns_body = MalformedDns {
+fn malformed_dns_body() -> MalformedDns {
+    MalformedDns {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -1258,8 +1261,21 @@ fn insert_malformed_dns_raw_event(
         resp_bytes: 64,
         query_body: vec![vec![113]],
         resp_body: vec![vec![114]],
-    };
-    let ser_malformed_dns_body = bincode::serialize(&malformed_dns_body).unwrap();
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_malformed_dns_raw_event(
+    store: &RawEventStore<MalformedDns>,
+    sensor: &str,
+    timestamp: i64,
+) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_malformed_dns_body = bincode::serialize(&malformed_dns_body()).unwrap();
 
     store.append(&key, &ser_malformed_dns_body).unwrap();
 }
@@ -1329,7 +1345,8 @@ async fn dns_with_data_giganto_cluster() {
                             "raFlag": false,
                             "adFlag": true, "cdFlag": true,
                             "answers": [{"name": "example.com", "rtype": 1, "class": 1, "ttl": "3600", "data": "192.168.1.1"}],
-                            "authorities": [], "additionals": [], "edns": null
+                            "authorities": [], "additionals": [], "edns": null,
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -1603,7 +1620,8 @@ async fn malformed_dns_with_data_giganto_cluster() {
                             "queryBytes": "32",
                             "respBytes": "64",
                             "queryBody": [[113]],
-                            "respBody": [[114]]
+                            "respBody": [[114]],
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -1884,6 +1902,8 @@ fn http_body() -> Http {
         accept_encoding: "gzip, deflate, br".to_string(),
         accept_language: "ko-KR,ko;q=0.9".to_string(),
         pragma: "no-cache".to_string(),
+        file_sha256: Vec::new(),
+        origin: CaptureOrigin::default(),
     }
 }
 
@@ -2038,6 +2058,8 @@ fn peer_http_node(time: &str, request_headers: &str) -> String {
             "mimeTypes": [],
             "body": [],
             "state": "",
+            "fileSha256": [],
+            "inputPort": "",
             {request_headers}
         }}"#
     )
@@ -2209,7 +2231,8 @@ async fn http_with_data_giganto_cluster() {
                             "connection": "keep-alive",
                             "acceptEncoding": "gzip, deflate, br",
                             "acceptLanguage": "ko-KR,ko;q=0.9",
-                            "pragma": "no-cache"
+                            "pragma": "no-cache",
+                            "inputPort": "", "fileSha256": []
                             }
                         }
                     ]
@@ -2408,13 +2431,8 @@ async fn rdp_with_data() {
     .await;
 }
 
-fn insert_rdp_raw_event(store: &RawEventStore<Rdp>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let rdp_body = Rdp {
+fn rdp_body() -> Rdp {
+    Rdp {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
@@ -2427,8 +2445,17 @@ fn insert_rdp_raw_event(store: &RawEventStore<Rdp>, sensor: &str, timestamp: i64
         orig_l2_bytes: 100,
         resp_l2_bytes: 200,
         cookie: "rdp_test".to_string(),
-    };
-    let ser_rdp_body = bincode::serialize(&rdp_body).unwrap();
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_rdp_raw_event(store: &RawEventStore<Rdp>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_rdp_body = bincode::serialize(&rdp_body()).unwrap();
 
     store.append(&key, &ser_rdp_body).unwrap();
 }
@@ -2485,7 +2512,8 @@ async fn rdp_with_data_giganto_cluster() {
                             "respPkts": "1",
                             "origL2Bytes": "100",
                             "respL2Bytes": "200",
-                            "cookie": "session=xyz789"
+                            "cookie": "session=xyz789",
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -2592,13 +2620,8 @@ async fn smtp_with_data() {
     .await;
 }
 
-fn insert_smtp_raw_event(store: &RawEventStore<Smtp>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let smtp_body = Smtp {
+fn smtp_body() -> Smtp {
+    Smtp {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
@@ -2617,8 +2640,18 @@ fn insert_smtp_raw_event(store: &RawEventStore<Smtp>, sensor: &str, timestamp: i
         subject: "subject".to_string(),
         agent: "agent".to_string(),
         state: String::new(),
-    };
-    let ser_smtp_body = bincode::serialize(&smtp_body).unwrap();
+        message_sha256: String::new(),
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_smtp_raw_event(store: &RawEventStore<Smtp>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_smtp_body = bincode::serialize(&smtp_body()).unwrap();
 
     store.append(&key, &ser_smtp_body).unwrap();
 }
@@ -2675,7 +2708,8 @@ async fn smtp_with_data_giganto_cluster() {
                             "to": "recipient@example.com",
                             "subject": "Test Email",
                             "agent": "SMTP Client 1.0",
-                            "state": "OK"
+                            "state": "OK",
+                            "inputPort": "", "messageSha256": ""
                         }
                     }
                 ]
@@ -2779,13 +2813,8 @@ async fn ntlm_with_data() {
     .await;
 }
 
-fn insert_ntlm_raw_event(store: &RawEventStore<Ntlm>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let ntlm_body = Ntlm {
+fn ntlm_body() -> Ntlm {
+    Ntlm {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
@@ -2802,8 +2831,17 @@ fn insert_ntlm_raw_event(store: &RawEventStore<Ntlm>, sensor: &str, timestamp: i
         domainname: "domain".to_string(),
         success: "tf".to_string(),
         protocol: "protocol".to_string(),
-    };
-    let ser_ntlm_body = bincode::serialize(&ntlm_body).unwrap();
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_ntlm_raw_event(store: &RawEventStore<Ntlm>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_ntlm_body = bincode::serialize(&ntlm_body()).unwrap();
 
     store.append(&key, &ser_ntlm_body).unwrap();
 }
@@ -2858,7 +2896,8 @@ async fn ntlm_with_data_giganto_cluster() {
                             "hostname": "client_machine",
                             "domainname": "example.com",
                             "success": "true",
-                            "protocol": "6"
+                            "protocol": "6",
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -3095,6 +3134,7 @@ fn kerberos_body() -> Kerberos {
         req_etypes: vec![18, 17, 23, -135],
         enc_part_etype: None,
         ticket_etype: None,
+        origin: CaptureOrigin::default(),
     }
 }
 
@@ -3198,7 +3238,8 @@ async fn kerberos_with_data_giganto_cluster() {
                             "preauth": 0,
                             "reqEtypes": [18, -135],
                             "encPartEtype": null,
-                            "ticketEtype": 23
+                            "ticketEtype": 23,
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -3316,13 +3357,8 @@ async fn ssh_with_data() {
     .await;
 }
 
-fn insert_ssh_raw_event(store: &RawEventStore<Ssh>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let ssh_body = Ssh {
+fn ssh_body() -> Ssh {
+    Ssh {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
@@ -3347,8 +3383,17 @@ fn insert_ssh_raw_event(store: &RawEventStore<Ssh>, sensor: &str, timestamp: i64
         hassh_server: "hassh_server".to_string(),
         client_shka: "client_shka".to_string(),
         server_shka: "server_shka".to_string(),
-    };
-    let ser_ssh_body = bincode::serialize(&ssh_body).unwrap();
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_ssh_raw_event(store: &RawEventStore<Ssh>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_ssh_body = bincode::serialize(&ssh_body()).unwrap();
 
     store.append(&key, &ser_ssh_body).unwrap();
 }
@@ -3411,7 +3456,8 @@ async fn ssh_with_data_giganto_cluster() {
                             "hasshServerAlgorithms": "hassh_server_algorithms",
                             "hasshServer": "hassh_server",
                             "clientShka": "client_shka",
-                            "serverShka": "server_shka"
+                            "serverShka": "server_shka",
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -3524,13 +3570,8 @@ async fn dce_rpc_with_data() {
     .await;
 }
 
-fn insert_dce_rpc_raw_event(store: &RawEventStore<DceRpc>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let dce_rpc_body = DceRpc {
+fn dce_rpc_body() -> DceRpc {
+    DceRpc {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
@@ -3544,8 +3585,17 @@ fn insert_dce_rpc_raw_event(store: &RawEventStore<DceRpc>, sensor: &str, timesta
         resp_l2_bytes: 200,
         context: vec![DceRpcContext::default()],
         request: vec!["request_op".to_string()],
-    };
-    let ser_dce_rpc_body = bincode::serialize(&dce_rpc_body).unwrap();
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_dce_rpc_raw_event(store: &RawEventStore<DceRpc>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_dce_rpc_body = bincode::serialize(&dce_rpc_body()).unwrap();
 
     store.append(&key, &ser_dce_rpc_body).unwrap();
 }
@@ -3598,7 +3648,8 @@ async fn dce_rpc_with_data_giganto_cluster() {
                             "origL2Bytes": "100",
                             "respL2Bytes": "200",
                             "context": [],
-                            "request": ["request_op"]
+                            "request": ["request_op"],
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -3713,13 +3764,8 @@ async fn ftp_with_data() {
     .await;
 }
 
-fn insert_ftp_raw_event(store: &RawEventStore<Ftp>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let ftp_body = Ftp {
+fn ftp_body() -> Ftp {
+    Ftp {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -3744,9 +3790,21 @@ fn insert_ftp_raw_event(store: &RawEventStore<Ftp>, sensor: &str, timestamp: i64
             file: "ftp_file".to_string(),
             file_size: 100,
             file_id: "1".to_string(),
+            time: 0,
+            file_sha256: String::new(),
+            user: String::new(),
         }],
-    };
-    let ser_ftp_body = bincode::serialize(&ftp_body).unwrap();
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_ftp_raw_event(store: &RawEventStore<Ftp>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_ftp_body = bincode::serialize(&ftp_body()).unwrap();
 
     store.append(&key, &ser_ftp_body).unwrap();
 }
@@ -3813,9 +3871,11 @@ async fn ftp_with_data_giganto_cluster() {
                                     "dataRespPort": 54321,
                                     "file": "example_file.txt",
                                     "fileSize": "1024",
-                                    "fileId": "123456789"
+                                    "fileId": "123456789",
+                            "time": "1970-01-01T00:00:00Z", "fileSha256": "", "user": ""
                                 }
-                            ]
+                            ],
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -3922,13 +3982,8 @@ async fn mqtt_with_data() {
     .await;
 }
 
-fn insert_mqtt_raw_event(store: &RawEventStore<Mqtt>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let mqtt_body = Mqtt {
+fn mqtt_body() -> Mqtt {
+    Mqtt {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -3946,8 +4001,17 @@ fn insert_mqtt_raw_event(store: &RawEventStore<Mqtt>, sensor: &str, timestamp: i
         connack_reason: 1,
         subscribe: vec!["subscribe".to_string()],
         suback_reason: vec![1],
-    };
-    let ser_mqtt_body = bincode::serialize(&mqtt_body).unwrap();
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_mqtt_raw_event(store: &RawEventStore<Mqtt>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_mqtt_body = bincode::serialize(&mqtt_body()).unwrap();
 
     store.append(&key, &ser_mqtt_body).unwrap();
 }
@@ -4008,7 +4072,8 @@ async fn mqtt_with_data_giganto_cluster() {
                             ],
                             "subackReason": [
                                 0
-                            ]
+                            ],
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -4115,13 +4180,8 @@ async fn ldap_with_data() {
     .await;
 }
 
-fn insert_ldap_raw_event(store: &RawEventStore<Ldap>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let ldap_body = Ldap {
+fn ldap_body() -> Ldap {
+    Ldap {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -4140,8 +4200,18 @@ fn insert_ldap_raw_event(store: &RawEventStore<Ldap>, sensor: &str, timestamp: i
         diagnostic_message: Vec::new(),
         object: Vec::new(),
         argument: Vec::new(),
-    };
-    let ser_ldap_body = bincode::serialize(&ldap_body).unwrap();
+        times: Vec::new(),
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_ldap_raw_event(store: &RawEventStore<Ldap>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_ldap_body = bincode::serialize(&ldap_body()).unwrap();
 
     store.append(&key, &ser_ldap_body).unwrap();
 }
@@ -4214,7 +4284,8 @@ async fn ldap_with_data_giganto_cluster() {
                             "argument": [
                                 "username",
                                 "(&(objectClass=user)(sAMAccountName=jdoe))"
-                            ]
+                            ],
+                            "inputPort": "", "times": []
                         }
                     }
                 ]
@@ -4340,13 +4411,8 @@ async fn tls_with_data() {
     .await;
 }
 
-fn insert_tls_raw_event(store: &RawEventStore<Tls>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let tls_body = Tls {
+fn tls_body() -> Tls {
+    Tls {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -4379,8 +4445,18 @@ fn insert_tls_raw_event(store: &RawEventStore<Tls>, sensor: &str, timestamp: i64
         issuer_org_unit_name: "issuer_org_unit".to_string(),
         issuer_common_name: "issuer_comm".to_string(),
         last_alert: 13,
-    };
-    let ser_tls_body = bincode::serialize(&tls_body).unwrap();
+        ja4: String::new(),
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_tls_raw_event(store: &RawEventStore<Tls>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_tls_body = bincode::serialize(&tls_body()).unwrap();
 
     store.append(&key, &ser_tls_body).unwrap();
 }
@@ -4465,7 +4541,8 @@ async fn tls_with_data_giganto_cluster() {
                             "issuerOrgName": "IssuerOrg",
                             "issuerOrgUnitName": "IssuerUnit",
                             "issuerCommonName": "IssuerCommon",
-                            "lastAlert": 789012345
+                            "lastAlert": 789012345,
+                            "inputPort": "", "ja4": ""
                         }
                     }
                 ]
@@ -4552,7 +4629,7 @@ async fn smb_with_data() {
         res.data.to_string(),
         "{smbRawEvents: {edges: [{node: {origAddr: \"192.168.4.76\", startTime: \"2026-01-01T00:00:00Z\", \
         command: 0, path: \"something/path\", service: \"service\", fileName: \"fine_name\", fileSize: \"10\", \
-        resourceType: 20, fid: 30, createTime: \"10000000\", accessTime: \"20000000\", writeTime: \"10000000\", \
+        resourceType: 20, fid: \"1e000000000000000000000000000000\", createTime: \"10000000\", accessTime: \"20000000\", writeTime: \"10000000\", \
         changeTime: \"20000000\", respAddr: \"31.3.245.133\", origPort: 46378, respPort: 80, proto: 17, \
         time: \"2026-01-01T00:00:00Z\", duration: \"1000000000\", origPkts: \"1\", respPkts: \"1\", \
         origL2Bytes: \"100\", respL2Bytes: \"200\"}}]}}"
@@ -4579,13 +4656,8 @@ async fn smb_with_data() {
     .await;
 }
 
-fn insert_smb_raw_event(store: &RawEventStore<Smb>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let smb_body = Smb {
+fn smb_body() -> Smb {
+    Smb {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -4603,13 +4675,39 @@ fn insert_smb_raw_event(store: &RawEventStore<Smb>, sensor: &str, timestamp: i64
         file_name: "fine_name".to_string(),
         file_size: 10,
         resource_type: 20,
-        fid: 30,
+        fid: [0x1e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         create_time: 10_000_000,
         access_time: 20_000_000,
         write_time: 10_000_000,
         change_time: 20_000_000,
-    };
-    let ser_smb_body = bincode::serialize(&smb_body).unwrap();
+        dialect: 0,
+        status: u32::MAX,
+        session_id: 0,
+        tree_id: 0,
+        user: String::new(),
+        domain: String::new(),
+        desired_access: 0,
+        create_disposition: 0,
+        create_action: u32::MAX,
+        read_bytes: 0,
+        write_bytes: 0,
+        new_file_name: String::new(),
+        deleted: false,
+        encrypted: false,
+        continued: false,
+        previous_session_id: 0,
+        server_guid: [0; 16],
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_smb_raw_event(store: &RawEventStore<Smb>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_smb_body = bincode::serialize(&smb_body()).unwrap();
 
     store.append(&key, &ser_smb_body).unwrap();
 }
@@ -4670,11 +4768,12 @@ async fn smb_with_data_giganto_cluster() {
                             "fileName": "file.txt",
                             "fileSize": "1024",
                             "resourceType": 1,
-                            "fid": 123,
+                            "fid": "7b000000000000000000000000000000",
                             "createTime": "1609459200",
                             "accessTime": "1637076000",
                             "writeTime": "1668612000",
-                            "changeTime": "1700148000"
+                            "changeTime": "1700148000",
+                            "inputPort": "", "dialect": 0, "status": "4294967295", "sessionId": "0", "treeId": "0", "user": "", "domain": "", "desiredAccess": "0", "createDisposition": "0", "createAction": "4294967295", "readBytes": "0", "writeBytes": "0", "newFileName": "", "deleted": false, "encrypted": false, "continued": false, "previousSessionId": "0", "serverGuid": "00000000000000000000000000000000"
                         }
                     }
                 ]
@@ -4778,13 +4877,8 @@ async fn nfs_with_data() {
     .await;
 }
 
-fn insert_nfs_raw_event(store: &RawEventStore<Nfs>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let nfs_body = Nfs {
+fn nfs_body() -> Nfs {
+    Nfs {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -4798,8 +4892,17 @@ fn insert_nfs_raw_event(store: &RawEventStore<Nfs>, sensor: &str, timestamp: i64
         resp_l2_bytes: 200,
         read_files: vec![],
         write_files: vec![],
-    };
-    let ser_nfs_body = bincode::serialize(&nfs_body).unwrap();
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_nfs_raw_event(store: &RawEventStore<Nfs>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_nfs_body = bincode::serialize(&nfs_body()).unwrap();
 
     store.append(&key, &ser_nfs_body).unwrap();
 }
@@ -4856,7 +4959,8 @@ async fn nfs_with_data_giganto_cluster() {
                             "writeFiles": [
                                 "file3.txt",
                                 "file4.txt"
-                            ]
+                            ],
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -4968,13 +5072,8 @@ async fn bootp_with_data() {
     .await;
 }
 
-fn insert_bootp_raw_event(store: &RawEventStore<Bootp>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let bootp_body = Bootp {
+fn bootp_body() -> Bootp {
+    Bootp {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -4997,8 +5096,17 @@ fn insert_bootp_raw_event(store: &RawEventStore<Bootp>, sensor: &str, timestamp:
         chaddr: vec![0, 1, 2],
         sname: "sname".to_string(),
         file: "file".to_string(),
-    };
-    let ser_bootp_body = bincode::serialize(&bootp_body).unwrap();
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_bootp_raw_event(store: &RawEventStore<Bootp>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_bootp_body = bincode::serialize(&bootp_body()).unwrap();
 
     store.append(&key, &ser_bootp_body).unwrap();
 }
@@ -5060,7 +5168,8 @@ async fn bootp_with_data_giganto_cluster() {
                             "giaddr": "192.168.4.4",
                             "chaddr": [0, 1, 2],
                             "sname": "sname",
-                            "file": "file"
+                            "file": "file",
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -5312,6 +5421,9 @@ fn dhcp_body() -> Dhcp {
         sname: "boot.example".to_string(),
         file: "boot.img".to_string(),
         ip_ttl: Some(64),
+        option_codes: Vec::new(),
+        max_msg_size: None,
+        origin: CaptureOrigin::default(),
     }
 }
 
@@ -5419,7 +5531,8 @@ async fn dhcp_with_data_giganto_cluster() {
                             ],
                             "xid": "2147483649",
                             "chaddr": [0, 26, 43, 60, 77, 94],
-                            "srcMac": [170, 187, 204, 0, 17, 34], "op": 2, "htype": 1, "hops": 3, "flags": 32768, "sname": "boot.example", "file": "boot.img", "ipTtl": 64
+                            "srcMac": [170, 187, 204, 0, 17, 34], "op": 2, "htype": 1, "hops": 3, "flags": 32768, "sname": "boot.example", "file": "boot.img", "ipTtl": 64,
+                            "inputPort": "", "optionCodes": []
                         }
                     }
                 ]
@@ -5574,6 +5687,12 @@ pub(crate) fn radius_body() -> Radius {
         called_station_id: vec![0, 30, 254],
         nas_port_id: vec![87, 128],
         acct_session_id: vec![44, 129],
+        acct_session_time: None,
+        acct_terminate_cause: None,
+        framed_ipv6_addrs: Vec::new(),
+        framed_ipv6_prefixes: Vec::new(),
+        framed_interface_id: None,
+        origin: CaptureOrigin::default(),
     }
 }
 
@@ -5651,7 +5770,8 @@ async fn radius_with_data_giganto_cluster() {
                             "state": [3, 3, 3, 3, 3, 3, 3, 3],
                             "nasId": [116, 101, 115, 116, 95, 110, 97, 115],
                             "nasPortType": "15", "acctStatusType": "3", "framedIp": "10.0.0.9", "callingStationId": [0, 31, 255], "calledStationId": [0, 30, 254], "nasPortId": [87, 128], "acctSessionId": [44, 129],
-                            "message": "test_message"
+                            "message": "test_message",
+                            "inputPort": "", "framedIpv6Addrs": [], "framedIpv6Prefixes": []
                         }
                     }
                 ]
@@ -5686,13 +5806,8 @@ async fn radius_with_data_giganto_cluster() {
     mock.assert_async().await;
 }
 
-fn insert_icmp_raw_event(store: &RawEventStore<Icmp>, sensor: &str, timestamp: i64) {
-    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
-    key.extend_from_slice(sensor.as_bytes());
-    key.push(0);
-    key.extend(timestamp.to_be_bytes());
-
-    let icmp_body = Icmp {
+fn icmp_body() -> Icmp {
+    Icmp {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         resp_addr: "192.168.4.77".parse::<IpAddr>().unwrap(),
         proto: 1,
@@ -5708,8 +5823,17 @@ fn insert_icmp_raw_event(store: &RawEventStore<Icmp>, sensor: &str, timestamp: i
         seq_num: 1,
         data_len: 56,
         payload: vec![0x61, 0x62, 0x63, 0x64],
-    };
-    let ser_icmp_body = bincode::serialize(&icmp_body).unwrap();
+        origin: CaptureOrigin::default(),
+    }
+}
+
+fn insert_icmp_raw_event(store: &RawEventStore<Icmp>, sensor: &str, timestamp: i64) {
+    let mut key = Vec::with_capacity(sensor.len() + 1 + mem::size_of::<i64>());
+    key.extend_from_slice(sensor.as_bytes());
+    key.push(0);
+    key.extend(timestamp.to_be_bytes());
+
+    let ser_icmp_body = bincode::serialize(&icmp_body()).unwrap();
 
     store.append(&key, &ser_icmp_body).unwrap();
 }
@@ -5825,7 +5949,8 @@ async fn icmp_with_data_giganto_cluster() {
                             "id": 12345,
                             "seqNum": 1,
                             "dataLen": 56,
-                            "payload": [97, 98, 99, 100]
+                            "payload": [97, 98, 99, 100],
+                            "inputPort": ""
                         }
                     }
                 ]
@@ -8496,6 +8621,7 @@ fn peer_kerberos_node(time: &str, identification: &str) -> String {
             "realm": "realm",
             "snameType": 1,
             "sname": ["service_name"],
+            "inputPort": "",
             {identification}
         }}"#
     )
@@ -8539,6 +8665,8 @@ fn peer_dhcp_node(time: &str, identification: &str) -> String {
             "clientIdType": 1,
             "clientId": [0, 1, 2],
             "options": [{{"code": 53, "value": [1]}}],
+            "optionCodes": [],
+            "inputPort": "",
             {identification}
         }}"#
     )
@@ -8610,6 +8738,30 @@ async fn network_raw_events_identification_fields_giganto_cluster() {
     mock.assert_async().await;
 }
 
+/// Returns a capture origin whose channel tag differs from its VLAN, which must
+/// never be mistaken for each other.
+#[must_use]
+pub(crate) fn capture_origin() -> CaptureOrigin {
+    CaptureOrigin {
+        input_port: "0000:3b:00.0".to_string(),
+        channel_vlan: Some(100),
+        vlan: Some(0),
+    }
+}
+
+/// Adds the GraphQL fields of an empty origin, or of `capture_origin`, to an
+/// expected node.
+fn set_expected_origin(node: &mut serde_json::Value, empty: bool) {
+    let (input_port, channel_vlan, vlan) = if empty {
+        ("", None, None)
+    } else {
+        ("0000:3b:00.0", Some(100), Some(0))
+    };
+    node["inputPort"] = serde_json::json!(input_port);
+    node["channelVlan"] = serde_json::json!(channel_vlan);
+    node["vlan"] = serde_json::json!(vlan);
+}
+
 /// Creates an ARP test frame with explicit optional Ethernet fields.
 #[must_use]
 pub(crate) fn arp_body(start_time: i64) -> Arp {
@@ -8620,15 +8772,14 @@ pub(crate) fn arp_body(start_time: i64) -> Arp {
         sender_ip: "192.168.4.76".parse().unwrap(),
         target_mac: [0; 6],
         target_ip: "192.168.4.77".parse().unwrap(),
-        vlan: Some(0),
         eth_src_mac: Some([0x00, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e]),
         eth_dst_mac: Some([0xff; 6]),
         gratuitous: false,
+        origin: capture_origin(),
     }
 }
 
-const ARP_FIELDS: &str =
-    "time startTime op senderMac senderIp targetMac targetIp vlan ethSrcMac ethDstMac gratuitous";
+const ARP_FIELDS: &str = "time startTime op senderMac senderIp targetMac targetIp ethSrcMac ethDstMac gratuitous inputPort channelVlan vlan";
 
 async fn arp_query(schema: &TestSchema, query: &str) -> serde_json::Value {
     let response = schema.execute(query).await;
@@ -8684,7 +8835,8 @@ async fn arp_collision_pagination_search_filters_and_network_merge() {
             "time": FIXED_TIME1, "startTime": FIXED_TIME1, "op": 1,
             "senderMac": "aa:bb:cc:dd:ee:ff", "senderIp": "192.168.4.76",
             "targetMac": "00:00:00:00:00:00", "targetIp": "192.168.4.77",
-            "vlan": 0, "ethSrcMac": "00:1a:2b:3c:4d:5e", "ethDstMac": "ff:ff:ff:ff:ff:ff", "gratuitous": false
+            "ethSrcMac": "00:1a:2b:3c:4d:5e", "ethDstMac": "ff:ff:ff:ff:ff:ff", "gratuitous": false,
+            "inputPort": "0000:3b:00.0", "channelVlan": 100, "vlan": 0
         })
     );
     assert_eq!(data["arpRawEvents"]["pageInfo"]["hasNextPage"], true);
@@ -8795,7 +8947,7 @@ async fn arp_optional_values_and_operations() {
     for (offset, op) in [1, 2, u16::MAX].into_iter().enumerate() {
         let body = Arp {
             op,
-            vlan: None,
+            origin: CaptureOrigin::default(),
             eth_src_mac: None,
             eth_dst_mac: None,
             gratuitous: true,
@@ -8820,6 +8972,8 @@ async fn arp_optional_values_and_operations() {
         let node = &edge["node"];
         assert_eq!(node["op"], op);
         assert_eq!(node["gratuitous"], true);
+        assert_eq!(node["inputPort"], "");
+        assert!(node["channelVlan"].is_null());
         assert!(node["vlan"].is_null());
         assert!(node["ethSrcMac"].is_null());
         assert!(node["ethDstMac"].is_null());
@@ -8848,10 +9002,10 @@ async fn arp_cluster_paged_union_and_search_preserve_fields() {
                 "time": time, "startTime": FIXED_TIME1, "op": op,
                 "senderMac": "aa:bb:cc:dd:ee:ff", "senderIp": "192.168.4.76",
                 "targetMac": "00:00:00:00:00:00", "targetIp": "192.168.4.77",
-                "vlan": null, "ethSrcMac": null, "ethDstMac": null, "gratuitous": !optional
+                "ethSrcMac": null, "ethDstMac": null, "gratuitous": !optional
             });
+            set_expected_origin(&mut node, !optional);
             if optional {
-                node["vlan"] = json!(0);
                 node["ethSrcMac"] = json!("00:1a:2b:3c:4d:5e");
                 node["ethDstMac"] = json!("ff:ff:ff:ff:ff:ff");
             }
@@ -9784,7 +9938,8 @@ pub(crate) fn tcp_syn_body(start_time: i64) -> giganto_client::ingest::network::
                 1,
                 3,
                 0
-            ]
+            ],
+            "origin": {"input_port": "0000:3b:00.0", "channel_vlan": 100, "vlan": 0}
         }))
         .unwrap();
     body.start_time = start_time;
@@ -9809,17 +9964,18 @@ pub(crate) fn empty_tcp_syn_body(start_time: i64) -> giganto_client::ingest::net
             "window": 65535,
             "window_scale": null,
             "mss": null,
-            "options": []
+            "options": [],
+            "origin": {"input_port": "", "channel_vlan": null, "vlan": null}
         }))
         .unwrap();
     body.start_time = start_time;
     body
 }
 
-const TCP_SYN_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac ethDstMac ipTtl df tcpFlags window windowScale mss options";
+const TCP_SYN_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac ethDstMac ipTtl df tcpFlags window windowScale mss options inputPort channelVlan vlan";
 
 fn expected_tcp_syn(empty: bool) -> serde_json::Value {
-    if empty {
+    let mut node = if empty {
         serde_json::json!({
             "origAddr": "192.168.4.76",
             "origPort": 46378,
@@ -9860,7 +10016,9 @@ fn expected_tcp_syn(empty: bool) -> serde_json::Value {
             ],
             "time": "2026-01-01T00:00:00Z"
         })
-    }
+    };
+    set_expected_origin(&mut node, empty);
+    node
 }
 
 #[allow(clippy::too_many_lines)]
@@ -10273,7 +10431,8 @@ pub(crate) fn dhcpv6_body(start_time: i64) -> giganto_client::ingest::network::D
                         5
                     ]
                 }
-            ]
+            ],
+            "origin": {"input_port": "0000:3b:00.0", "channel_vlan": 100, "vlan": 0}
         }))
         .unwrap();
     body.start_time = start_time;
@@ -10299,19 +10458,20 @@ pub(crate) fn empty_dhcpv6_body(start_time: i64) -> giganto_client::ingest::netw
             "ia_na": [],
             "ia_pd": [],
             "status": null,
-            "options": []
+            "options": [],
+            "origin": {"input_port": "", "channel_vlan": null, "vlan": null}
         }))
         .unwrap();
     body.start_time = start_time;
     body
 }
 
-const DHCPV6_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac relays { msgType hopCount linkAddr peerAddr options { code data } } msgType transactionId clientDuid serverDuid iaNa { iaid t1 t2 addresses { addr preferredLifetime validLifetime status { code message } options { code data } } status { code message } options { code data } } iaPd { iaid t1 t2 prefixes { prefix prefixLen preferredLifetime validLifetime status { code message } options { code data } } status { code message } options { code data } } status { code message } options { code data }";
+const DHCPV6_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac relays { msgType hopCount linkAddr peerAddr options { code data } } msgType transactionId clientDuid serverDuid iaNa { iaid t1 t2 addresses { addr preferredLifetime validLifetime status { code message } options { code data } } status { code message } options { code data } } iaPd { iaid t1 t2 prefixes { prefix prefixLen preferredLifetime validLifetime status { code message } options { code data } } status { code message } options { code data } } status { code message } options { code data } inputPort channelVlan vlan";
 
 // Spell out every GraphQL value independently of the conversion code.
 #[allow(clippy::too_many_lines)]
 fn expected_dhcpv6(empty: bool) -> serde_json::Value {
-    if empty {
+    let mut node = if empty {
         serde_json::json!({
             "origAddr": "2001:db8::76",
             "origPort": 547,
@@ -10510,7 +10670,9 @@ fn expected_dhcpv6(empty: bool) -> serde_json::Value {
             ],
             "time": "2026-01-01T00:00:00Z"
         })
-    }
+    };
+    set_expected_origin(&mut node, empty);
+    node
 }
 
 #[allow(clippy::too_many_lines)]
@@ -10984,6 +11146,7 @@ pub(crate) fn mdns_body(start_time: i64) -> giganto_client::ingest::network::Mdn
         authorities: dns.authorities,
         additionals: dns.additionals,
         edns: dns.edns,
+        origin: capture_origin(),
     }
 }
 
@@ -10997,11 +11160,12 @@ pub(crate) fn empty_mdns_body(start_time: i64) -> giganto_client::ingest::networ
         authorities: vec![],
         additionals: vec![],
         edns: None,
+        origin: CaptureOrigin::default(),
         ..mdns_body(start_time)
     }
 }
 
-const MDNS_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac transId flags questions { name qtype qclass } answers { name rtype class ttl data } authorities { name rtype class ttl data } additionals { name rtype class ttl data } edns { udpPayloadSize extendedRcode version dnssecOk options { code data } }";
+const MDNS_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac transId flags questions { name qtype qclass } answers { name rtype class ttl data } authorities { name rtype class ttl data } additionals { name rtype class ttl data } edns { udpPayloadSize extendedRcode version dnssecOk options { code data } } inputPort channelVlan vlan";
 
 fn expected_mdns(empty: bool) -> serde_json::Value {
     let body = if empty {
@@ -11012,7 +11176,7 @@ fn expected_mdns(empty: bool) -> serde_json::Value {
     let records = |records: Vec<giganto_client::ingest::network::DnsResourceRecord>| {
         records.into_iter().map(|r| serde_json::json!({"name": r.name, "rtype": r.rtype, "class": r.class, "ttl": r.ttl.to_string(), "data": r.data.to_string()})).collect::<Vec<_>>()
     };
-    serde_json::json!({
+    let mut node = serde_json::json!({
         "time": FIXED_TIME1, "origAddr": body.orig_addr.to_string(), "origPort": body.orig_port,
         "respAddr": body.resp_addr.to_string(), "respPort": body.resp_port, "startTime": FIXED_TIME1,
         "ethSrcMac": if empty { None } else { Some("00:1a:2b:3c:4d:5e") }, "transId": body.trans_id, "flags": body.flags,
@@ -11020,7 +11184,9 @@ fn expected_mdns(empty: bool) -> serde_json::Value {
         "additionals": records(body.additionals), "edns": body.edns.map(|e| serde_json::json!({
             "udpPayloadSize": e.udp_payload_size, "extendedRcode": e.extended_rcode, "version": e.version, "dnssecOk": e.dnssec_ok, "options": e.options
         }))
-    })
+    });
+    set_expected_origin(&mut node, empty);
+    node
 }
 
 /// Creates a Llmnr fixture with every DNS data variant and section populated.
@@ -11052,6 +11218,7 @@ pub(crate) fn llmnr_body(start_time: i64) -> giganto_client::ingest::network::Ll
         authorities: dns.authorities,
         additionals: dns.additionals,
         edns: dns.edns,
+        origin: capture_origin(),
     }
 }
 
@@ -11065,11 +11232,12 @@ pub(crate) fn empty_llmnr_body(start_time: i64) -> giganto_client::ingest::netwo
         authorities: vec![],
         additionals: vec![],
         edns: None,
+        origin: CaptureOrigin::default(),
         ..llmnr_body(start_time)
     }
 }
 
-const LLMNR_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac transId flags questions { name qtype qclass } answers { name rtype class ttl data } authorities { name rtype class ttl data } additionals { name rtype class ttl data } edns { udpPayloadSize extendedRcode version dnssecOk options { code data } }";
+const LLMNR_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac transId flags questions { name qtype qclass } answers { name rtype class ttl data } authorities { name rtype class ttl data } additionals { name rtype class ttl data } edns { udpPayloadSize extendedRcode version dnssecOk options { code data } } inputPort channelVlan vlan";
 
 fn expected_llmnr(empty: bool) -> serde_json::Value {
     let body = if empty {
@@ -11080,7 +11248,7 @@ fn expected_llmnr(empty: bool) -> serde_json::Value {
     let records = |records: Vec<giganto_client::ingest::network::DnsResourceRecord>| {
         records.into_iter().map(|r| serde_json::json!({"name": r.name, "rtype": r.rtype, "class": r.class, "ttl": r.ttl.to_string(), "data": r.data.to_string()})).collect::<Vec<_>>()
     };
-    serde_json::json!({
+    let mut node = serde_json::json!({
         "time": FIXED_TIME1, "origAddr": body.orig_addr.to_string(), "origPort": body.orig_port,
         "respAddr": body.resp_addr.to_string(), "respPort": body.resp_port, "startTime": FIXED_TIME1,
         "ethSrcMac": if empty { None } else { Some("00:1a:2b:3c:4d:5e") }, "transId": body.trans_id, "flags": body.flags,
@@ -11088,7 +11256,9 @@ fn expected_llmnr(empty: bool) -> serde_json::Value {
         "additionals": records(body.additionals), "edns": body.edns.map(|e| serde_json::json!({
             "udpPayloadSize": e.udp_payload_size, "extendedRcode": e.extended_rcode, "version": e.version, "dnssecOk": e.dnssec_ok, "options": e.options
         }))
-    })
+    });
+    set_expected_origin(&mut node, empty);
+    node
 }
 
 #[tokio::test]
@@ -12378,6 +12548,7 @@ pub(crate) fn nbns_body(start_time: i64) -> giganto_client::ingest::network::Nbn
             65535,
             NbnsRecordData::Raw(vec![0, 255, 9, 44]),
         )],
+        origin: capture_origin(),
     };
     // Exercise every generated section-specific relay conversion.
     let records: Vec<_> = body
@@ -12402,6 +12573,7 @@ pub(crate) fn empty_nbns_body(start_time: i64) -> giganto_client::ingest::networ
         answers: vec![],
         authorities: vec![],
         additionals: vec![],
+        origin: CaptureOrigin::default(),
         ..nbns_body(start_time)
     }
 }
@@ -12436,6 +12608,7 @@ pub(crate) fn ssdp_body(start_time: i64) -> giganto_client::ingest::network::Ssd
                 value: "second".to_string(),
             },
         ],
+        origin: capture_origin(),
     }
 }
 
@@ -12445,13 +12618,13 @@ pub(crate) fn empty_ssdp_body(start_time: i64) -> giganto_client::ingest::networ
     giganto_client::ingest::network::Ssdp {
         eth_src_mac: None,
         headers: vec![],
+        origin: CaptureOrigin::default(),
         ..ssdp_body(start_time)
     }
 }
 
-const NBNS_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac transId flags questions { name suffix scope qtype qclass } answers { name suffix scope rtype class ttl data { __typename ... on NbnsNbData { addresses { flags addr } } ... on NbnsNbstatData { names { name suffix flags } unitId statistics } ... on NbnsRawData { data } } } authorities { name suffix scope rtype class ttl data { __typename ... on NbnsNbData { addresses { flags addr } } ... on NbnsNbstatData { names { name suffix flags } unitId statistics } ... on NbnsRawData { data } } } additionals { name suffix scope rtype class ttl data { __typename ... on NbnsNbData { addresses { flags addr } } ... on NbnsNbstatData { names { name suffix flags } unitId statistics } ... on NbnsRawData { data } } }";
-const SSDP_FIELDS: &str =
-    "time origAddr origPort respAddr respPort startTime ethSrcMac startLine headers { name value }";
+const NBNS_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac transId flags questions { name suffix scope qtype qclass } answers { name suffix scope rtype class ttl data { __typename ... on NbnsNbData { addresses { flags addr } } ... on NbnsNbstatData { names { name suffix flags } unitId statistics } ... on NbnsRawData { data } } } authorities { name suffix scope rtype class ttl data { __typename ... on NbnsNbData { addresses { flags addr } } ... on NbnsNbstatData { names { name suffix flags } unitId statistics } ... on NbnsRawData { data } } } additionals { name suffix scope rtype class ttl data { __typename ... on NbnsNbData { addresses { flags addr } } ... on NbnsNbstatData { names { name suffix flags } unitId statistics } ... on NbnsRawData { data } } } inputPort channelVlan vlan";
+const SSDP_FIELDS: &str = "time origAddr origPort respAddr respPort startTime ethSrcMac startLine headers { name value } inputPort channelVlan vlan";
 
 fn expected_nbns(empty: bool) -> serde_json::Value {
     use giganto_client::ingest::network::NbnsRecordData;
@@ -12471,10 +12644,12 @@ fn expected_nbns(empty: bool) -> serde_json::Value {
         json!({"name": r.name, "suffix": r.suffix, "scope": r.scope, "rtype": r.rtype, "class": r.class, "ttl": r.ttl.to_string(), "data": data})
     }).collect::<Vec<_>>()
     };
-    json!({"time": FIXED_TIME1, "origAddr": body.orig_addr.to_string(), "origPort": body.orig_port,
+    let mut node = json!({"time": FIXED_TIME1, "origAddr": body.orig_addr.to_string(), "origPort": body.orig_port,
         "respAddr": body.resp_addr.to_string(), "respPort": body.resp_port, "startTime": FIXED_TIME1,
         "ethSrcMac": if empty { None } else { Some("00:1a:2b:3c:4d:5e") }, "transId": body.trans_id, "flags": body.flags,
-        "questions": body.questions, "answers": records(body.answers), "authorities": records(body.authorities), "additionals": records(body.additionals)})
+        "questions": body.questions, "answers": records(body.answers), "authorities": records(body.authorities), "additionals": records(body.additionals)});
+    set_expected_origin(&mut node, empty);
+    node
 }
 
 fn expected_ssdp(empty: bool) -> serde_json::Value {
@@ -12483,9 +12658,11 @@ fn expected_ssdp(empty: bool) -> serde_json::Value {
     } else {
         ssdp_body(FIXED_TIME1_NANOS)
     };
-    serde_json::json!({"time": FIXED_TIME1, "origAddr": body.orig_addr.to_string(), "origPort": body.orig_port,
+    let mut node = serde_json::json!({"time": FIXED_TIME1, "origAddr": body.orig_addr.to_string(), "origPort": body.orig_port,
         "respAddr": body.resp_addr.to_string(), "respPort": body.resp_port, "startTime": FIXED_TIME1,
-        "ethSrcMac": if empty { None } else { Some("00:1a:2b:3c:4d:5e") }, "startLine": body.start_line, "headers": body.headers})
+        "ethSrcMac": if empty { None } else { Some("00:1a:2b:3c:4d:5e") }, "startLine": body.start_line, "headers": body.headers});
+    set_expected_origin(&mut node, empty);
+    node
 }
 
 #[tokio::test]

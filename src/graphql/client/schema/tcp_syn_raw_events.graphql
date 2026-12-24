@@ -36,6 +36,9 @@ query TcpSynRawEvents(
         windowScale
         mss
         options
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

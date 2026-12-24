@@ -37,6 +37,9 @@ query IcmpRawEvents(
         seqNum
         dataLen
         payload
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

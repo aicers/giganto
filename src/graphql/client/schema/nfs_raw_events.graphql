@@ -35,6 +35,9 @@ query NfsRawEvents(
         respL2Bytes
         readFiles
         writeFiles
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

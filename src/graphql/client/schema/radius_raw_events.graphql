@@ -53,6 +53,14 @@ query RadiusRawEvents(
         calledStationId
         nasPortId
         acctSessionId
+        acctSessionTime
+        acctTerminateCause
+        framedIpv6Addrs
+        framedIpv6Prefixes
+        framedInterfaceId
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

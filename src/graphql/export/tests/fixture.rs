@@ -9,8 +9,8 @@ use giganto_client::{
         log::{Log, OpLog, OpLogLevel, SecuLog},
         netflow::{Netflow5, Netflow9},
         network::{
-            Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp, Kerberos,
-            Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+            Bootp, CaptureOrigin, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http,
+            Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
         },
         statistics::Statistics,
         sysmon::{
@@ -959,6 +959,10 @@ pub(super) fn insert_conn_raw_event(
         resp_pkts: 511,
         orig_l2_bytes: 21515,
         resp_l2_bytes: 27889,
+        continued: false,
+        orig_missed_bytes: 0,
+        resp_missed_bytes: 0,
+        origin: CaptureOrigin::default(),
     };
     let ser_conn_body = bincode::serialize(&conn_body).unwrap();
 
@@ -999,6 +1003,7 @@ pub(super) fn insert_malformed_dns_raw_event(
         resp_bytes: 0,
         query_body: vec![b"example.com".to_vec()],
         resp_body: Vec::new(),
+        origin: CaptureOrigin::default(),
     };
     let value = bincode::serialize(&malformed_dns_body).unwrap();
     store.append(&key, &value).unwrap();
@@ -1042,6 +1047,12 @@ pub(super) fn insert_radius_raw_event(store: &RawEventStore<Radius>, sensor: &st
         called_station_id: vec![0, 30, 254],
         nas_port_id: vec![87, 128],
         acct_session_id: vec![44, 129],
+        acct_session_time: None,
+        acct_terminate_cause: None,
+        framed_ipv6_addrs: Vec::new(),
+        framed_ipv6_prefixes: Vec::new(),
+        framed_interface_id: None,
+        origin: CaptureOrigin::default(),
     };
     let value = bincode::serialize(&radius_body).unwrap();
     store.append(&key, &value).unwrap();
@@ -1069,6 +1080,7 @@ pub(super) fn insert_icmp_raw_event(store: &RawEventStore<Icmp>, sensor: &str, t
         seq_num: 1,
         data_len: 56,
         payload: vec![0x61, 0x62, 0x63, 0x64],
+        origin: CaptureOrigin::default(),
     };
     let value = bincode::serialize(&icmp_body).unwrap();
     store.append(&key, &value).unwrap();
@@ -1094,6 +1106,7 @@ pub(super) fn insert_statistics_raw_event(
         core,
         period,
         stats: vec![(RawEventKind::Statistics, count, size)],
+        channels: Vec::new(),
     };
     let value = bincode::serialize(&stats).unwrap();
     store.append(&key, &value).unwrap();
@@ -1615,6 +1628,7 @@ pub(super) fn insert_dns_raw_event(store: &RawEventStore<Dns>, sensor: &str, tim
         authorities: vec![],
         additionals: vec![],
         edns: None,
+        origin: CaptureOrigin::default(),
     };
     let ser_dns_body = bincode::serialize(&dns_body).unwrap();
 
@@ -1687,6 +1701,8 @@ pub(super) fn http_raw_event_body() -> Http {
         accept_encoding: "gzip, deflate".to_string(),
         accept_language: "en-US,en;q=0.9".to_string(),
         pragma: "no-cache".to_string(),
+        file_sha256: Vec::new(),
+        origin: CaptureOrigin::default(),
     }
 }
 
@@ -1709,6 +1725,7 @@ pub(super) fn insert_rdp_raw_event(store: &RawEventStore<Rdp>, sensor: &str, tim
         orig_l2_bytes: 100,
         resp_l2_bytes: 200,
         cookie: "rdp_test".to_string(),
+        origin: CaptureOrigin::default(),
     };
     let ser_rdp_body = bincode::serialize(&rdp_body).unwrap();
 
@@ -1740,6 +1757,8 @@ pub(super) fn insert_smtp_raw_event(store: &RawEventStore<Smtp>, sensor: &str, t
         subject: "subject".to_string(),
         agent: "agent".to_string(),
         state: String::new(),
+        message_sha256: String::new(),
+        origin: CaptureOrigin::default(),
     };
     let ser_smtp_body = bincode::serialize(&smtp_body).unwrap();
 
@@ -1769,6 +1788,7 @@ pub(super) fn insert_ntlm_raw_event(store: &RawEventStore<Ntlm>, sensor: &str, t
         domainname: "domain".to_string(),
         success: "tf".to_string(),
         protocol: "protocol".to_string(),
+        origin: CaptureOrigin::default(),
     };
     let ser_ntlm_body = bincode::serialize(&ntlm_body).unwrap();
 
@@ -1826,6 +1846,7 @@ pub(super) fn kerberos_raw_event_body() -> Kerberos {
         req_etypes: vec![],
         enc_part_etype: None,
         ticket_etype: None,
+        origin: CaptureOrigin::default(),
     }
 }
 
@@ -1860,6 +1881,7 @@ pub(super) fn insert_ssh_raw_event(store: &RawEventStore<Ssh>, sensor: &str, tim
         hassh_server: "hassh_server".to_string(),
         client_shka: "client_shka".to_string(),
         server_shka: "server_shka".to_string(),
+        origin: CaptureOrigin::default(),
     };
     let ser_ssh_body = bincode::serialize(&ssh_body).unwrap();
 
@@ -1890,6 +1912,7 @@ pub(super) fn insert_dce_rpc_raw_event(
         resp_l2_bytes: 200,
         context: vec![DceRpcContext::default()],
         request: vec!["request_op".to_string()],
+        origin: CaptureOrigin::default(),
     };
     let ser_dce_rpc_body = bincode::serialize(&dce_rpc_body).unwrap();
 
@@ -1993,7 +2016,11 @@ pub(super) fn insert_ftp_raw_event(store: &RawEventStore<Ftp>, sensor: &str, tim
             file: "ftp_file".to_string(),
             file_size: 100,
             file_id: "1".to_string(),
+            time: 0,
+            file_sha256: String::new(),
+            user: String::new(),
         }],
+        origin: CaptureOrigin::default(),
     };
     let ser_ftp_body = bincode::serialize(&ftp_body).unwrap();
 
@@ -2024,6 +2051,7 @@ pub(super) fn insert_mqtt_raw_event(store: &RawEventStore<Mqtt>, sensor: &str, t
         connack_reason: 1,
         subscribe: vec!["subscribe".to_string()],
         suback_reason: vec![1],
+        origin: CaptureOrigin::default(),
     };
     let ser_mqtt_body = bincode::serialize(&mqtt_body).unwrap();
 
@@ -2055,6 +2083,8 @@ pub(super) fn insert_ldap_raw_event(store: &RawEventStore<Ldap>, sensor: &str, t
         diagnostic_message: Vec::new(),
         object: Vec::new(),
         argument: Vec::new(),
+        times: Vec::new(),
+        origin: CaptureOrigin::default(),
     };
     let ser_ldap_body = bincode::serialize(&ldap_body).unwrap();
 
@@ -2100,6 +2130,8 @@ pub(super) fn insert_tls_raw_event(store: &RawEventStore<Tls>, sensor: &str, tim
         issuer_org_unit_name: "issuer_org_unit".to_string(),
         issuer_common_name: "issuer_comm".to_string(),
         last_alert: 13,
+        ja4: String::new(),
+        origin: CaptureOrigin::default(),
     };
     let ser_tls_body = bincode::serialize(&tls_body).unwrap();
 
@@ -2130,11 +2162,29 @@ pub(super) fn insert_smb_raw_event(store: &RawEventStore<Smb>, sensor: &str, tim
         file_name: "fine_name".to_string(),
         file_size: 10,
         resource_type: 20,
-        fid: 30,
+        fid: [0x1e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         create_time: 10_000_000,
         access_time: 20_000_000,
         write_time: 10_000_000,
         change_time: 20_000_000,
+        dialect: 0,
+        status: u32::MAX,
+        session_id: 0,
+        tree_id: 0,
+        user: String::new(),
+        domain: String::new(),
+        desired_access: 0,
+        create_disposition: 0,
+        create_action: u32::MAX,
+        read_bytes: 0,
+        write_bytes: 0,
+        new_file_name: String::new(),
+        deleted: false,
+        encrypted: false,
+        continued: false,
+        previous_session_id: 0,
+        server_guid: [0; 16],
+        origin: CaptureOrigin::default(),
     };
     let ser_smb_body = bincode::serialize(&smb_body).unwrap();
 
@@ -2161,6 +2211,7 @@ pub(super) fn insert_nfs_raw_event(store: &RawEventStore<Nfs>, sensor: &str, tim
         resp_l2_bytes: 200,
         read_files: vec![],
         write_files: vec![],
+        origin: CaptureOrigin::default(),
     };
     let ser_nfs_body = bincode::serialize(&nfs_body).unwrap();
 
@@ -2196,6 +2247,7 @@ pub(super) fn insert_bootp_raw_event(store: &RawEventStore<Bootp>, sensor: &str,
         chaddr: vec![0, 1, 2],
         sname: "sname".to_string(),
         file: "file".to_string(),
+        origin: CaptureOrigin::default(),
     };
     let ser_bootp_body = bincode::serialize(&bootp_body).unwrap();
 
@@ -2270,5 +2322,8 @@ pub(super) fn dhcp_raw_event_body() -> Dhcp {
         sname: "boot.example".to_string(),
         file: "boot.img".to_string(),
         ip_ttl: Some(64),
+        option_codes: Vec::new(),
+        max_msg_size: None,
+        origin: CaptureOrigin::default(),
     }
 }

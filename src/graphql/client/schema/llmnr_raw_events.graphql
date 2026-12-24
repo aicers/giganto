@@ -66,6 +66,9 @@ query LlmnrRawEvents(
             data
           }
         }
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }
