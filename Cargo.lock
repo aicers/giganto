@@ -1303,10 +1303,11 @@ dependencies = [
 
 [[package]]
 name = "giganto-client"
-version = "0.38.0"
-source = "git+https://github.com/aicers/giganto-client.git?tag=0.38.0#822fd838ec2ed5b58330b33c53785716741400a5"
+version = "0.39.0"
+source = "git+https://github.com/aicers/giganto-client.git?tag=0.39.0#5b60e3e108d38f5d4f3de02c7a7a98c4a23493ef"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "bincode",
  "jiff",
  "num_enum",
@@ -1314,6 +1315,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "strum",
  "strum_macros",
  "thiserror 2.0.24",
@@ -1448,7 +1450,7 @@ dependencies = [
  "http",
  "httpdate",
  "mime",
- "sha1",
+ "sha1 0.10.7",
 ]
 
 [[package]]
@@ -3149,6 +3151,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "sha2"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3775,7 +3788,7 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
- "sha1",
+ "sha1 0.10.7",
  "thiserror 2.0.24",
  "utf-8",
 ]

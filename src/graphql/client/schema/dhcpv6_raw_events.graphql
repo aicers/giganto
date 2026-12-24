@@ -103,6 +103,9 @@ query Dhcpv6RawEvents(
           code
           data
         }
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

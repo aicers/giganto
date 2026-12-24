@@ -1,7 +1,12 @@
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::{collections::BTreeSet, fmt::Debug, iter::Peekable, net::IpAddr};
+use std::{
+    collections::BTreeSet,
+    fmt::Debug,
+    iter::Peekable,
+    net::{IpAddr, Ipv6Addr},
+};
 
 use async_graphql::{
     Context, Object, Result, SimpleObject, Union,
@@ -22,8 +27,8 @@ use serde::de::DeserializeOwned;
 use super::{
     FromKeyValue, NetworkFilter, RawEventFilter, SearchFilter, StringNumberI64, StringNumberU32,
     StringNumberU64, StringNumberUsize, base64_engine, check_address, check_agent_id, check_port,
-    collect_exist_times, events_vec_in_cluster, get_filtered_iter, get_time_from_key,
-    handle_paged_events, min_max_time, paged_events_in_cluster,
+    collect_exist_times, endpoint_header::to_hex, events_vec_in_cluster, get_filtered_iter,
+    get_time_from_key, handle_paged_events, min_max_time, paged_events_in_cluster,
 };
 use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
@@ -212,6 +217,36 @@ struct ConnRawEvent {
     orig_l2_bytes: StringNumberU64,
     /// Layer 2 Bytes Received by Destination
     resp_l2_bytes: StringNumberU64,
+    /// Continued
+    ///
+    /// Whether this TCP record continues an earlier record of the same
+    /// connection that the idle timer closed. `false` when unknown.
+    continued: bool,
+    /// Missed Bytes Sent by Source
+    ///
+    /// The bytes from the source that the sensor did not see. For TCP,
+    /// `origBytes` includes them. 0 when unknown.
+    orig_missed_bytes: StringNumberU64,
+    /// Missed Bytes Sent by Destination
+    ///
+    /// The bytes from the destination that the sensor did not see. For TCP,
+    /// `respBytes` includes them. 0 when unknown.
+    resp_missed_bytes: StringNumberU64,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the DNS protocol.
@@ -293,6 +328,21 @@ struct DnsRawEvent {
     /// EDNS OPT pseudo-record, carried here and never in `additionals`.
     #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
     edns: Option<DnsEdns>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// A DNS resource record with its owner, metadata and value as text.
@@ -473,6 +523,21 @@ struct MalformedDnsRawEvent {
     query_body: Vec<Vec<u8>>,
     /// Raw malformed response payloads
     resp_body: Vec<Vec<u8>>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the HTTP protocol.
@@ -584,6 +649,27 @@ struct HttpRawEvent {
     ///
     /// The value of the request's `Pragma` header. Empty when unknown.
     pragma: String,
+    /// File SHA-256
+    ///
+    /// The SHA-256 of each file in lowercase hexadecimal, at the same position
+    /// as in `filenames`. A file whose hash is unknown has an empty string at
+    /// its position.
+    file_sha256: Vec<String>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the RDP protocol.
@@ -630,6 +716,21 @@ struct RdpRawEvent {
     resp_l2_bytes: StringNumberU64,
     /// Cookie
     cookie: String,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the SMTP protocol.
@@ -688,6 +789,26 @@ struct SmtpRawEvent {
     agent: String,
     /// State
     state: String,
+    /// Message SHA-256
+    ///
+    /// The SHA-256 of the whole mail message, not of an attachment, in lowercase
+    /// hexadecimal. Empty when unknown.
+    message_sha256: String,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the NTLM protocol.
@@ -742,6 +863,21 @@ struct NtlmRawEvent {
     success: String,
     /// Transport Protocol
     protocol: String,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the Kerberos protocol.
@@ -835,6 +971,21 @@ struct KerberosRawEvent {
     /// `reqEtypes`. Filled only for replies (AS-REP and TGS-REP), and `null`
     /// when absent.
     ticket_etype: Option<i32>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the SSH protocol.
@@ -905,6 +1056,21 @@ struct SshRawEvent {
     client_shka: String,
     /// Server Signed Host Key Algorithm
     server_shka: String,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents a DCE-RPC bind context entry.
@@ -982,6 +1148,21 @@ struct DceRpcRawEvent {
     context: Vec<DceRpcContextRawEvent>,
     /// Requests
     request: Vec<String>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an individual FTP command with its response and associated data.
@@ -1012,6 +1193,19 @@ struct FtpCommandRawEvent {
     file_size: StringNumberU64,
     /// File ID
     file_id: String,
+    /// Time
+    ///
+    /// The time of the command. The Unix epoch when unknown.
+    time: DateTime,
+    /// File SHA-256
+    ///
+    /// The SHA-256 of the transferred file in lowercase hexadecimal. Empty when
+    /// unknown.
+    file_sha256: String,
+    /// User
+    ///
+    /// The user logged in when the command was issued. Empty when unknown.
+    user: String,
 }
 
 /// Represents an event extracted from the FTP protocol.
@@ -1063,6 +1257,21 @@ struct FtpRawEvent {
     /// Commands and their responses
     #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
     commands: Vec<FtpCommandRawEvent>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the MQTT protocol.
@@ -1119,6 +1328,21 @@ struct MqttRawEvent {
     subscribe: Vec<String>,
     /// Subscription Acknowledgement Response
     suback_reason: Vec<u8>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the LDAP protocol.
@@ -1177,6 +1401,26 @@ struct LdapRawEvent {
     object: Vec<String>,
     /// Argument
     argument: Vec<String>,
+    /// Operation Times
+    ///
+    /// The time of each operation, at the same position as in `opcode`. Empty
+    /// when unknown.
+    times: Vec<DateTime>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the TLS protocol.
@@ -1264,6 +1508,25 @@ struct TlsRawEvent {
     issuer_common_name: String,
     /// Last Alert Message
     last_alert: u8,
+    /// JA4 Fingerprint
+    ///
+    /// The JA4 TLS client fingerprint. Empty when unknown.
+    ja4: String,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the SMB protocol.
@@ -1309,7 +1572,10 @@ struct SmbRawEvent {
     /// Layer 2 Bytes Received by Destination
     resp_l2_bytes: StringNumberU64,
     /// Command
-    command: u8,
+    ///
+    /// The SMB1 or SMB2 command number; `dialect` tells which. 65535 when
+    /// encryption hides it.
+    command: u16,
     /// Path
     path: String,
     /// Service
@@ -1321,7 +1587,11 @@ struct SmbRawEvent {
     /// Resource Type
     resource_type: u16,
     /// File ID
-    fid: u16,
+    ///
+    /// The 16 bytes of the file ID in packet order, as 32 lowercase hexadecimal
+    /// digits. An SMB1 file ID takes the first 2 bytes (little-endian), and the
+    /// rest are 0. All 0 when the record is not about a file.
+    fid: String,
     /// Create Time
     create_time: StringNumberI64,
     /// Access Time
@@ -1330,6 +1600,100 @@ struct SmbRawEvent {
     write_time: StringNumberI64,
     /// Change Time
     change_time: StringNumberI64,
+    /// Dialect
+    ///
+    /// The negotiated dialect. 1 for SMB1, and 0 when unknown.
+    dialect: u16,
+    /// NT Status
+    ///
+    /// The NT status of the final response to the command that started the
+    /// record (session setup, tree connect or open). 4294967295 when unknown.
+    status: StringNumberU32,
+    /// Session ID
+    ///
+    /// The UID in SMB1. 0 when unknown.
+    session_id: StringNumberU64,
+    /// Tree Connect ID
+    ///
+    /// The TID in SMB1. 0 when unknown.
+    tree_id: StringNumberU32,
+    /// User
+    ///
+    /// The account name seen in the session setup. Empty when unknown.
+    user: String,
+    /// Domain
+    ///
+    /// The account domain seen in the session setup. Empty when unknown.
+    domain: String,
+    /// Desired Access
+    ///
+    /// The access mask requested by the open. 0 when unknown.
+    desired_access: StringNumberU32,
+    /// Create Disposition
+    ///
+    /// The create disposition requested by the open. 0 when unknown, but 0 is
+    /// also a real value (supersede).
+    create_disposition: StringNumberU32,
+    /// Create Action
+    ///
+    /// The result of the open: 0 superseded, 1 opened, 2 created, 3
+    /// overwritten. 4294967295 when unknown.
+    create_action: StringNumberU32,
+    /// Bytes Read
+    ///
+    /// The bytes read from the file during this record, including data received
+    /// through a named pipe. 0 when unknown.
+    read_bytes: StringNumberU64,
+    /// Bytes Written
+    ///
+    /// The bytes written to the file during this record, including data sent
+    /// through a named pipe and data copied into the file inside the server. 0
+    /// when unknown.
+    write_bytes: StringNumberU64,
+    /// New Filename
+    ///
+    /// The new name, if the server accepted a rename during this record. Empty
+    /// otherwise.
+    new_file_name: String,
+    /// Deleted
+    ///
+    /// Whether the server accepted a request to delete the file during this
+    /// record, including delete-on-close at the open. `false` when unknown.
+    deleted: bool,
+    /// Encrypted
+    ///
+    /// Whether SMB3 encryption hides the content. `false` when unknown.
+    encrypted: bool,
+    /// Continued
+    ///
+    /// Whether this record does not start something new. When `true`, it is not
+    /// a newly opened file or a new logon. `false` when unknown.
+    continued: bool,
+    /// Previous Session ID
+    ///
+    /// The ID of the lost session that this session setup replaces. 0 when
+    /// there is none.
+    previous_session_id: StringNumberU64,
+    /// Server GUID
+    ///
+    /// The 16 bytes of the server's GUID in packet order, as 32 lowercase
+    /// hexadecimal digits. All 0 when unknown.
+    server_guid: String,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the NFS protocol.
@@ -1378,6 +1742,21 @@ struct NfsRawEvent {
     read_files: Vec<String>,
     /// Write Files
     write_files: Vec<String>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the BOOTP protocol.
@@ -1444,6 +1823,21 @@ struct BootpRawEvent {
     sname: String,
     /// Boot Filename
     file: String,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 impl From<i64> for StringNumberI64 {
@@ -1594,6 +1988,30 @@ struct DhcpRawEvent {
     file: String,
     /// TTL of the `IPv4` packet carrying the message, or null when unknown.
     ip_ttl: Option<u8>,
+    /// Option Codes
+    ///
+    /// The codes of the options in the order received, without 0 (pad) and 255
+    /// (end). Empty when unknown.
+    option_codes: Vec<u8>,
+    /// Maximum DHCP Message Size
+    ///
+    /// The Maximum DHCP Message Size option (57), or `null` when absent.
+    max_msg_size: Option<u16>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// A fingerprint of the first packet of a TCP flow when it is SYN without ACK.
@@ -1638,6 +2056,21 @@ struct TcpSynRawEvent {
     mss: Option<u16>,
     /// TCP option kind numbers in order of appearance, including NOP and EOL.
     options: Vec<u8>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// A single mDNS message, including queries, responses and unsolicited announcements.
@@ -1684,6 +2117,21 @@ struct MdnsRawEvent {
     /// EDNS OPT pseudo-record, carried here and never in additionals; null when absent.
     #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
     edns: Option<DnsEdns>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 impl FromKeyValue<Mdns> for MdnsRawEvent {
@@ -1703,6 +2151,9 @@ impl FromKeyValue<Mdns> for MdnsRawEvent {
             authorities: val.authorities.into_iter().map(Into::into).collect(),
             additionals: val.additionals.into_iter().map(Into::into).collect(),
             edns: val.edns.map(Into::into),
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -1751,6 +2202,21 @@ struct LlmnrRawEvent {
     /// EDNS OPT pseudo-record, carried here and never in additionals; null when absent.
     #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
     edns: Option<DnsEdns>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 impl FromKeyValue<Llmnr> for LlmnrRawEvent {
@@ -1770,6 +2236,9 @@ impl FromKeyValue<Llmnr> for LlmnrRawEvent {
             authorities: val.authorities.into_iter().map(Into::into).collect(),
             additionals: val.additionals.into_iter().map(Into::into).collect(),
             edns: val.edns.map(Into::into),
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -1815,6 +2284,21 @@ struct NbnsRawEvent {
     /// Additional records in message order.
     #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
     additionals: Vec<NbnsResourceRecord>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// A `NetBIOS` Name Service question.
@@ -1994,6 +2478,9 @@ impl FromKeyValue<Nbns> for NbnsRawEvent {
             answers: val.answers.into_iter().map(Into::into).collect(),
             authorities: val.authorities.into_iter().map(Into::into).collect(),
             additionals: val.additionals.into_iter().map(Into::into).collect(),
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -2010,6 +2497,9 @@ impl FromKeyValue<Ssdp> for SsdpRawEvent {
             eth_src_mac: val.eth_src_mac.map(format_mac),
             start_line: val.start_line,
             headers: val.headers.into_iter().map(Into::into).collect(),
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -2217,6 +2707,21 @@ struct SsdpRawEvent {
     /// Headers in their original order and name case, with no header extracted into its own field.
     #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
     headers: Vec<SsdpHeader>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// An SSDP header with its original name case.
@@ -2319,6 +2824,21 @@ struct Dhcpv6RawEvent {
     /// IAs; nested options stay in their own scope.
     #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
     options: Vec<Dhcpv6Option>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// A `DHCPv6` relay layer.
@@ -2511,10 +3031,24 @@ struct ArpRawEvent {
     sender_ip: String,
     target_mac: String,
     target_ip: String,
-    vlan: Option<u16>,
     eth_src_mac: Option<String>,
     eth_dst_mac: Option<String>,
     gratuitous: bool,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the RADIUS protocol.
@@ -2599,6 +3133,33 @@ struct RadiusRawEvent {
     nas_port_id: Vec<u8>,
     /// Acct-Session-Id attribute (44).
     acct_session_id: Vec<u8>,
+    /// Acct-Session-Time attribute (46), or `null` when absent.
+    acct_session_time: Option<StringNumberU32>,
+    /// Acct-Terminate-Cause attribute (49), or `null` when absent.
+    acct_terminate_cause: Option<StringNumberU32>,
+    /// Framed-IPv6-Address attributes (168). Empty when absent.
+    framed_ipv6_addrs: Vec<String>,
+    /// Framed-IPv6-Prefix attributes (97), each as `address/length`. Empty when
+    /// absent.
+    framed_ipv6_prefixes: Vec<String>,
+    /// Framed-Interface-Id attribute (96) as 16 lowercase hexadecimal digits, or
+    /// `null` when absent.
+    framed_interface_id: Option<String>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 /// Represents an event extracted from the ICMP protocol.
@@ -2649,6 +3210,21 @@ struct IcmpRawEvent {
     data_len: u16,
     /// Payload
     payload: Vec<u8>,
+    /// Input Port
+    ///
+    /// The device name of the sensor's input port on which the traffic was
+    /// captured. Empty when there is none, as for imported data.
+    input_port: String,
+    /// Channel VLAN
+    ///
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `null` when it does not, or when there is no tag.
+    channel_vlan: Option<u16>,
+    /// VLAN
+    ///
+    /// The VLAN ID of the original network. `null` when untagged. It is never
+    /// the channel tag, which is `channelVlan`.
+    vlan: Option<u16>,
 }
 
 #[allow(clippy::enum_variant_names)]
@@ -2772,8 +3348,17 @@ impl From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode> for Net
     }
 }
 
+/// Implements `FromKeyValue` for a record that has the common session fields.
+///
+/// The fields after the record type are moved as they are, those after the first
+/// `;` become string numbers, and those after the second `;` go through the
+/// function given with `=>`.
 macro_rules! from_key_value {
-    ($to:ty, $from:ty,$( $plain_field:ident ),* ; $( $str_num_field:ident ),* ) => {
+    (
+        $to:ty, $from:ty, $( $plain_field:ident ),* ;
+        $( $str_num_field:ident ),*
+        $( ; $( $converted_field:ident => $convert:expr ),+ )?
+    ) => {
         impl FromKeyValue<$from> for $to {
             fn from_key_value(key: &[u8], val: $from) -> Result<Self> {
                 let time = get_time_from_key(key)?;
@@ -2798,6 +3383,12 @@ macro_rules! from_key_value {
                             val.$str_num_field.into()
                         },
                     )*
+                    $( $(
+                        $converted_field: $convert(val.$converted_field),
+                    )+ )?
+                    input_port: val.origin.input_port,
+                    channel_vlan: val.origin.channel_vlan,
+                    vlan: val.origin.vlan,
                 })
             }
         }
@@ -2845,6 +3436,10 @@ impl FromKeyValue<Http> for HttpRawEvent {
             accept_encoding: val.accept_encoding,
             accept_language: val.accept_language,
             pragma: val.pragma,
+            file_sha256: val.file_sha256,
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -2876,6 +3471,9 @@ impl FromKeyValue<MalformedDns> for MalformedDnsRawEvent {
             resp_bytes: val.resp_bytes.into(),
             query_body: val.query_body,
             resp_body: val.resp_body,
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -2899,6 +3497,12 @@ impl FromKeyValue<Conn> for ConnRawEvent {
             resp_pkts: val.resp_pkts.into(),
             orig_l2_bytes: val.orig_l2_bytes.into(),
             resp_l2_bytes: val.resp_l2_bytes.into(),
+            continued: val.continued,
+            orig_missed_bytes: val.orig_missed_bytes.into(),
+            resp_missed_bytes: val.resp_missed_bytes.into(),
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -2934,8 +3538,14 @@ impl FromKeyValue<Ftp> for FtpRawEvent {
                     file: cmd.file,
                     file_size: cmd.file_size.into(),
                     file_id: cmd.file_id,
+                    time: DateTime::from_timestamp_nanos(cmd.time),
+                    file_sha256: cmd.file_sha256,
+                    user: cmd.user,
                 })
                 .collect(),
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -2966,6 +3576,9 @@ impl FromKeyValue<Bootp> for BootpRawEvent {
             chaddr: val.chaddr.clone(),
             sname: val.sname.clone(),
             file: val.file.clone(),
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -3022,8 +3635,35 @@ impl FromKeyValue<Dhcp> for DhcpRawEvent {
             sname: val.sname,
             file: val.file,
             ip_ttl: val.ip_ttl,
+            option_codes: val.option_codes,
+            max_msg_size: val.max_msg_size,
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
+}
+
+/// Converts times in nanoseconds since the Unix epoch.
+fn to_date_times(times: Vec<i64>) -> Vec<DateTime> {
+    times
+        .into_iter()
+        .map(DateTime::from_timestamp_nanos)
+        .collect()
+}
+
+/// Formats 16 bytes in their order as 32 lowercase hexadecimal digits.
+fn format_bytes(bytes: [u8; 16]) -> String {
+    to_hex(&bytes)
+}
+
+/// Formats each `IPv6` prefix as `address/length`.
+#[must_use]
+pub(super) fn format_ipv6_prefixes(prefixes: &[(Ipv6Addr, u8)]) -> Vec<String> {
+    prefixes
+        .iter()
+        .map(|(prefix, length)| format!("{prefix}/{length}"))
+        .collect()
 }
 
 /// Formats a MAC address as lowercase colon-separated hexadecimal.
@@ -3051,6 +3691,9 @@ impl FromKeyValue<TcpSyn> for TcpSynRawEvent {
             window_scale: val.window_scale,
             mss: val.mss,
             options: val.options,
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -3074,6 +3717,9 @@ impl FromKeyValue<Dhcpv6> for Dhcpv6RawEvent {
             ia_pd: val.ia_pd.into_iter().map(Into::into).collect(),
             status: val.status.map(Into::into),
             options: val.options.into_iter().map(Into::into).collect(),
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -3169,10 +3815,12 @@ impl FromKeyValue<Arp> for ArpRawEvent {
             sender_ip: val.sender_ip.to_string(),
             target_mac: format_mac(val.target_mac),
             target_ip: val.target_ip.to_string(),
-            vlan: val.vlan,
             eth_src_mac: val.eth_src_mac.map(format_mac),
             eth_dst_mac: val.eth_dst_mac.map(format_mac),
             gratuitous: val.gratuitous,
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -3212,6 +3860,18 @@ impl FromKeyValue<Radius> for RadiusRawEvent {
             called_station_id: val.called_station_id,
             nas_port_id: val.nas_port_id,
             acct_session_id: val.acct_session_id,
+            acct_session_time: val.acct_session_time.map(Into::into),
+            acct_terminate_cause: val.acct_terminate_cause.map(Into::into),
+            framed_ipv6_addrs: val
+                .framed_ipv6_addrs
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            framed_ipv6_prefixes: format_ipv6_prefixes(&val.framed_ipv6_prefixes),
+            framed_interface_id: val.framed_interface_id.map(|id| to_hex(&id)),
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -3235,6 +3895,9 @@ impl FromKeyValue<Icmp> for IcmpRawEvent {
             seq_num: val.seq_num,
             data_len: val.data_len,
             payload: val.payload,
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -3272,6 +3935,9 @@ impl FromKeyValue<Dns> for DnsRawEvent {
             authorities: val.authorities.into_iter().map(Into::into).collect(),
             additionals: val.additionals.into_iter().map(Into::into).collect(),
             edns: val.edns.map(Into::into),
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -3285,7 +3951,8 @@ from_key_value!(
     to,
     subject,
     agent,
-    state;
+    state,
+    message_sha256;
 );
 
 from_key_value!(
@@ -3367,6 +4034,9 @@ impl FromKeyValue<DceRpc> for DceRpcRawEvent {
                 })
                 .collect(),
             request: val.request,
+            input_port: val.origin.input_port,
+            channel_vlan: val.origin.channel_vlan,
+            vlan: val.origin.vlan,
         })
     }
 }
@@ -3391,7 +4061,8 @@ from_key_value!(
     diagnostic_message,
     object,
     argument;
-    message_id
+    message_id;
+    times => to_date_times
 );
 
 from_key_value!(
@@ -3415,7 +4086,8 @@ from_key_value!(
     issuer_org_name,
     issuer_org_unit_name,
     issuer_common_name,
-    last_alert;
+    last_alert,
+    ja4;
     validity_not_before,
     validity_not_after
 );
@@ -3428,12 +4100,29 @@ from_key_value!(
     service,
     file_name,
     resource_type,
-    fid;
+    dialect,
+    user,
+    domain,
+    new_file_name,
+    deleted,
+    encrypted,
+    continued;
     file_size,
     create_time,
     access_time,
     write_time,
-    change_time
+    change_time,
+    status,
+    session_id,
+    tree_id,
+    desired_access,
+    create_disposition,
+    create_action,
+    read_bytes,
+    write_bytes,
+    previous_session_id;
+    fid => format_bytes,
+    server_guid => format_bytes
 );
 
 from_key_value!(NfsRawEvent, Nfs, read_files, write_files;);

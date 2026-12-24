@@ -28,8 +28,8 @@ use giganto_client::{
         Packet,
         log::{Log, OpLog, OpLogLevel},
         network::{
-            Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Kerberos, Ldap,
-            Mqtt, Nfs, Ntlm, Rdp, Smb, Smtp, Ssh, Tls,
+            Bootp, CaptureOrigin, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http,
+            Kerberos, Ldap, Mqtt, Nfs, Ntlm, Rdp, Smb, Smtp, Ssh, Tls,
         },
         receive_ack_timestamp, send_record_header,
         statistics::Statistics,
@@ -136,6 +136,15 @@ const STOREABLE_RAW_EVENT_KINDS: &[RawEventKind] = &[
     RawEventKind::Netflow9,
     RawEventKind::SecuLog,
 ];
+
+/// Returns the capture origin the network fixtures carry.
+fn capture_origin() -> CaptureOrigin {
+    CaptureOrigin {
+        input_port: "0000:3b:00.0".to_string(),
+        channel_vlan: Some(100),
+        vlan: Some(20),
+    }
+}
 
 fn test_server_name() -> &'static str {
     &bootroot_chain_node1_fixture().server_name
@@ -687,6 +696,10 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 resp_pkts: 511,
                 orig_l2_bytes: 21515,
                 resp_l2_bytes: 27889,
+                continued: true,
+                orig_missed_bytes: u64::MAX,
+                resp_missed_bytes: 7,
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -728,6 +741,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 authorities: vec![],
                 additionals: vec![],
                 edns: None,
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -757,6 +771,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 resp_pkts: 1,
                 orig_l2_bytes: 100,
                 resp_l2_bytes: 100,
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -808,6 +823,8 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 accept_encoding: "gzip, deflate".to_string(),
                 accept_language: "en-US,en;q=0.9".to_string(),
                 pragma: "no-cache".to_string(),
+                file_sha256: vec![String::new(), "ab".repeat(32)],
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -826,6 +843,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 orig_l2_bytes: 100,
                 resp_l2_bytes: 100,
                 cookie: "rdp_test".to_string(),
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -858,6 +876,8 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 subject: "subject".to_string(),
                 agent: "agent".to_string(),
                 state: String::new(),
+                message_sha256: "ab".repeat(32),
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -880,6 +900,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 domainname: "domain".to_string(),
                 success: "tf".to_string(),
                 protocol: "protocol".to_string(),
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -911,6 +932,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 req_etypes: vec![18, -135],
                 enc_part_etype: Some(18),
                 ticket_etype: Some(23),
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -941,6 +963,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 hassh_server: "hassh_server".to_string(),
                 client_shka: "client_shka".to_string(),
                 server_shka: "server_shka".to_string(),
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -960,6 +983,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 resp_l2_bytes: 200,
                 context: vec![DceRpcContext::default()],
                 request: vec!["request_op".to_string()],
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -969,6 +993,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 core: 1,
                 period: 600,
                 stats: vec![(RawEventKind::Statistics, 1000, 10_001_000)],
+                channels: Vec::new(),
             },
         ),
         single_event_case(
@@ -1017,7 +1042,11 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                     file: "ftp_file".to_string(),
                     file_size: 100,
                     file_id: "1".to_string(),
+                    time: i64::MAX,
+                    file_sha256: "ab".repeat(32),
+                    user: "user (1), 100%".to_string(),
                 }],
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -1041,6 +1070,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 connack_reason: 1,
                 subscribe: vec!["subscribe".to_string()],
                 suback_reason: vec![1],
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -1065,6 +1095,8 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 diagnostic_message: Vec::new(),
                 object: Vec::new(),
                 argument: Vec::new(),
+                times: vec![i64::MAX, 1],
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -1103,6 +1135,8 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 issuer_org_unit_name: "issuer_org_unit".to_string(),
                 issuer_common_name: "issuer_comm".to_string(),
                 last_alert: 13,
+                ja4: "t13d1516h2_8daaf6152771_b186095e22b6".to_string(),
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -1126,11 +1160,29 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 file_name: "fine_name".to_string(),
                 file_size: 10,
                 resource_type: 20,
-                fid: 30,
+                fid: [0x1e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 create_time: 10_000_000,
                 access_time: 20_000_000,
                 write_time: 10_000_000,
                 change_time: 20_000_000,
+                dialect: 0x0311,
+                status: u32::MAX,
+                session_id: u64::MAX,
+                tree_id: u32::MAX,
+                user: "user (1), 100%".to_string(),
+                domain: "DOMAIN".to_string(),
+                desired_access: 0x0012_019f,
+                create_disposition: 1,
+                create_action: u32::MAX,
+                read_bytes: u64::MAX,
+                write_bytes: 1,
+                new_file_name: "renamed".to_string(),
+                deleted: true,
+                encrypted: true,
+                continued: true,
+                previous_session_id: 0,
+                server_guid: [0xab; 16],
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -1150,6 +1202,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 resp_l2_bytes: 200,
                 read_files: vec![],
                 write_files: vec![],
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -1178,6 +1231,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 chaddr: vec![0, 1, 2],
                 sname: "sname".to_string(),
                 file: "file".to_string(),
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -1224,6 +1278,9 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 sname: "boot.example".to_string(),
                 file: "boot.img".to_string(),
                 ip_ttl: Some(64),
+                option_codes: vec![53, 57],
+                max_msg_size: Some(1500),
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -1261,6 +1318,12 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 called_station_id: vec![0, 30, 254],
                 nas_port_id: vec![87, 128],
                 acct_session_id: vec![44, 129],
+                acct_session_time: Some(u32::MAX),
+                acct_terminate_cause: Some(1),
+                framed_ipv6_addrs: vec!["2001:db8::1".parse().unwrap()],
+                framed_ipv6_prefixes: vec![("2001:db8::".parse().unwrap(), 64)],
+                framed_interface_id: Some([0, 1, 2, 3, 4, 5, 6, 0xff]),
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -1282,6 +1345,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 seq_num: 1,
                 data_len: 56,
                 payload: vec![0x61, 0x62, 0x63, 0x64],
+                origin: capture_origin(),
             },
         ),
         single_event_case(
@@ -1700,6 +1764,7 @@ async fn statistics_key_includes_core() {
         core: 7,
         period: 600,
         stats: vec![(RAW_EVENT_KIND_STATISTICS, 1000, 10_001_000)],
+        channels: Vec::new(),
     };
 
     send_record(&mut send, RAW_EVENT_KIND_STATISTICS, timestamp, &body)
@@ -1878,6 +1943,8 @@ fn http_event(uri: &str) -> Vec<u8> {
         accept_encoding: String::new(),
         accept_language: String::new(),
         pragma: String::new(),
+        file_sha256: vec![String::new(), "ab".repeat(32)],
+        origin: capture_origin(),
     })
     .expect("serialize http event")
 }
@@ -2031,6 +2098,69 @@ async fn sysmon_records_with_an_endpoint_header_reach_stream_subscribers_unchang
         );
         send.finish().expect("failed to shutdown stream");
     }
+    harness.shutdown(b"done").await;
+}
+
+/// Every network record with its origin and new fields filled is stored and
+/// forwarded to its subscriber byte for byte.
+#[tokio::test]
+async fn network_records_with_the_new_fields_are_stored_and_forwarded_unchanged() {
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let origin = bincode::serialize(&capture_origin()).unwrap();
+    // The records built by the GraphQL fixtures carry another filled origin.
+    let shared_origin =
+        bincode::serialize(&crate::graphql::network::tests::capture_origin()).unwrap();
+    let mut ingested = 0;
+    for case in single_event_cases() {
+        if !case.body.ends_with(&origin) && !case.body.ends_with(&shared_origin) {
+            continue;
+        }
+        let record_type = RequestStreamRecord::all()
+            .into_iter()
+            .find(|record_type| record_type.raw_event_kind() == Some(case.kind))
+            .unwrap();
+        let (subscriber, mut subscription) =
+            crate::comm::stream_channel::stream_channel("test".to_string());
+        harness.server.stream_direct_channels.write().await.insert(
+            StreamChannelKey::SemiSupervised {
+                publisher_sensor: "semi-supervised".to_string(),
+                target_sensor: test_sensor_name(),
+                record_type,
+            },
+            subscriber,
+        );
+
+        let (mut send, mut recv) = harness.open_bi().await;
+        send_record_header(&mut send, case.kind).await.unwrap();
+        let timestamp = next_timestamp();
+        let batch = [(timestamp, case.body.clone())];
+        let ack = send_batch_and_receive_ack(&mut send, &mut recv, &batch).await;
+        assert_eq!(ack, timestamp, "{}", case.name);
+        send.finish().expect("failed to shutdown stream");
+
+        let frame = subscription.try_recv().unwrap();
+        assert_eq!(
+            decode_semi_supervised_frame(&frame),
+            (timestamp, test_sensor_name(), case.body.clone()),
+            "{}",
+            case.name
+        );
+        let column_family = match case.kind {
+            RawEventKind::DceRpc => "dce rpc",
+            RawEventKind::TcpSyn => "tcp syn",
+            _ => case.name,
+        };
+        let stored: Vec<_> = harness
+            .db
+            .entries_for_test(column_family)
+            .unwrap()
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect();
+        assert_eq!(stored, [case.body], "{}", case.name);
+        ingested += 1;
+    }
+    assert_eq!(ingested, 27);
     harness.shutdown(b"done").await;
 }
 
@@ -2402,6 +2532,7 @@ async fn colliding_statistics_of_one_core_are_both_kept() {
                 core: 3,
                 period: 600,
                 stats: vec![(RawEventKind::Conn, count, count * 100)],
+                channels: Vec::new(),
             })
             .unwrap()
         })

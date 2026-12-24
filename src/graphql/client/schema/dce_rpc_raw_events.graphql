@@ -45,6 +45,9 @@ query DceRpcRawEvents(
           reason
         }
         request
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

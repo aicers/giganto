@@ -541,7 +541,10 @@ mod tests {
     #[cfg(feature = "cluster")]
     use std::net::SocketAddr;
 
-    use giganto_client::{RawEventKind, ingest::statistics::Statistics};
+    use giganto_client::{
+        RawEventKind,
+        ingest::statistics::{ChannelCount, ChannelStatistics, Statistics},
+    };
 
     use crate::graphql::StringNumberU64;
     #[cfg(all(test, feature = "storage_diagnostics"))]
@@ -552,7 +555,10 @@ mod tests {
         STATS_ALLOWED_KINDS, convert_to_stats_allowed_type, gen_statistics, get_statistics_iter,
         skip_statistics_decode_errors,
     };
-    use crate::{graphql::tests::TestSchema, storage::RawEventStore};
+    use crate::{
+        graphql::tests::TestSchema,
+        storage::{RawEventStore, StorageKey},
+    };
 
     const FIXED_STATISTICS_TIMESTAMP_NANOS: i64 = 1_709_528_767_000_000_000;
 
@@ -1194,6 +1200,91 @@ mod tests {
         assert_core_counts(&schema, "src1", false, &[(2, 1)]).await;
     }
 
+    /// `channels` divides the totals in `stats`, so filling it changes nothing
+    /// in the result, whatever the number of cores and with or without `time`.
+    #[tokio::test]
+    async fn statistics_ignores_channels() {
+        let channel = |channel_vlan, packets| ChannelStatistics {
+            input_port: "0000:3b:00.0".to_string(),
+            channel_vlan,
+            counts: [RawEventKind::Statistics, RawEventKind::Conn]
+                .map(|kind| ChannelCount {
+                    kind,
+                    events: 5,
+                    packets,
+                    bytes: packets * 10,
+                })
+                .to_vec(),
+        };
+        let filled = vec![channel(Some(100), 40), channel(None, 60)];
+        let sensors: [(&str, Vec<u32>); 2] = [("several", vec![0, 1, 47]), ("single", vec![0])];
+        let mut results = Vec::new();
+        for channels in [Vec::new(), filled] {
+            let schema = TestSchema::new_with_ingest_sensors(&["single", "several"]);
+            let store = schema.db.statistics_store().unwrap();
+            for (sensor, cores) in &sensors {
+                for &core in cores {
+                    for second in [0, 1] {
+                        let key = StorageKey::builder()
+                            .start_key(sensor)
+                            .mid_key(Some(core.to_be_bytes().to_vec()))
+                            .end_key(FIXED_STATISTICS_TIMESTAMP_NANOS + second * 1_000_000_000)
+                            .build()
+                            .key();
+                        let statistics = Statistics {
+                            core,
+                            period: 60,
+                            stats: vec![
+                                (RawEventKind::Statistics, 100, 1000),
+                                (RawEventKind::Conn, 100, 1000),
+                            ],
+                            channels: channels.clone(),
+                        };
+                        store
+                            .append(&key, &bincode::serialize(&statistics).unwrap())
+                            .unwrap();
+                    }
+                }
+            }
+            for (time, seconds) in [
+                ("", 1),
+                (
+                    ", time: { start: \"2024-03-04T05:06:07Z\", end: \"2024-03-04T05:06:09Z\" }",
+                    2,
+                ),
+            ] {
+                let query = format!(
+                    "{{ statistics(sensors: [\"single\", \"several\"]{time}) {{
+                        sensor stats {{ timestamp detail {{ protocol bps pps eps count size }} }}
+                    }} }}"
+                );
+                let response = schema.execute(&query).await;
+                assert!(response.errors.is_empty(), "{response:?}");
+                let result = response.data.into_json().unwrap();
+                // The order of the sensors and of the protocols is not defined.
+                let mut result = result["statistics"].as_array().unwrap().clone();
+                result.sort_by_key(|sensor| sensor["sensor"].to_string());
+                assert_eq!(result.len(), sensors.len());
+                for (sensor_result, (sensor, cores)) in result.iter_mut().zip(&sensors) {
+                    assert_eq!(sensor_result["sensor"], *sensor);
+                    let stats = sensor_result["stats"].as_array_mut().unwrap();
+                    assert_eq!(stats.len(), seconds);
+                    for stat in stats {
+                        let details = stat["detail"].as_array_mut().unwrap();
+                        details.sort_by_key(|detail| detail["protocol"].to_string());
+                        assert_eq!(details.len(), 2);
+                        for detail in details {
+                            assert_eq!(detail["count"], (100 * cores.len()).to_string());
+                            assert_eq!(detail["size"], (1000 * cores.len()).to_string());
+                        }
+                    }
+                }
+                results.push(result);
+            }
+        }
+        assert_eq!(results[..2], results[2..]);
+    }
+
     #[tokio::test]
     async fn statistics_reports_a_failed_core_lookup() {
         let (logs, _guard) = crate::test_bootroot::capture_logs();
@@ -1227,6 +1318,7 @@ mod tests {
                 core: 3,
                 period: 60,
                 stats: vec![],
+                channels: Vec::new(),
             },
         ));
         let mut iter = skip_statistics_decode_errors(
@@ -1262,6 +1354,7 @@ mod tests {
                         core: 0,
                         period: 60,
                         stats: vec![],
+                        channels: Vec::new(),
                     },
                 )));
             }
@@ -1295,6 +1388,7 @@ mod tests {
                     core: 0,
                     period: 60,
                     stats: vec![(RawEventKind::Statistics, 60, 120)],
+                    channels: Vec::new(),
                 },
             ))
         };
@@ -1484,6 +1578,7 @@ mod tests {
             core,
             period,
             stats: vec![(kind, count, size)],
+            channels: Vec::new(),
         };
         let msg = bincode::serialize(&msg).unwrap();
         store.append(&key, &msg).unwrap();

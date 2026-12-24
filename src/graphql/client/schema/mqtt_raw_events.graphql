@@ -39,6 +39,9 @@ query MqttRawEvents(
         connackReason
         subscribe
         subackReason
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

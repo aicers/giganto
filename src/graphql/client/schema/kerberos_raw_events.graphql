@@ -47,6 +47,9 @@ query KerberosRawEvents(
         reqEtypes
         encPartEtype
         ticketEtype
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

@@ -46,7 +46,13 @@ query FtpRawEvents(
           file
           fileSize
           fileId
+          time
+          fileSha256
+          user
         }
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

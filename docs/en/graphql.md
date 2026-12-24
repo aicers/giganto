@@ -14,6 +14,175 @@ client certificate.
 
 The GraphQL Playground is available at `https://<HOST>:<PORT>/graphql/playground`.
 
+## Network records
+
+The network record format is that of giganto-client 0.39.0. Earlier encodings
+of the records are incompatible; deployments reinstall without migration or
+fallback decoding. Giganto stores and returns the values as received and
+neither computes, corrects nor validates them.
+
+The fields below are returned by the query of each kind, by
+`networkRawEvents`, and by queries forwarded to cluster peers. JSON exports use
+the record's field names in snake_case, and CSV exports append the values as
+columns of the client's record text form, where a missing value, an empty
+string and an empty list are all `-`.
+
+### Capture origin
+
+Every network event has the point where its traffic was captured:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `inputPort` | `String!` | Device name of the input port, empty when none |
+| `channelVlan` | `Int` | VLAN ID the sensor reads as a channel tag, or `null` |
+| `vlan` | `Int` | VLAN ID of the original network, `null` when untagged |
+
+`channelVlan` is the ID of the outermost VLAN tag, and is set only when the
+sensor reads that tag as a channel tag. When the packets of one session carry
+different tags, the values are those of the first packet.
+
+In JSON exports, `input_port`, `channel_vlan` and `vlan` are the last three
+top-level keys of every network record. In CSV they are the last three columns.
+
+### Fields of single records
+
+| Event | Field | Type |
+| --- | --- | --- |
+| `ConnRawEvent` | `continued` | `Boolean!` |
+| `ConnRawEvent` | `origMissedBytes`, `respMissedBytes` | `StringNumberU64!` |
+| `TlsRawEvent` | `ja4` | `String!` |
+| `HttpRawEvent` | `fileSha256` | `[String!]!` |
+| `FtpCommandRawEvent` | `time` | `DateTime!` |
+| `FtpCommandRawEvent` | `fileSha256`, `user` | `String!` |
+| `SmtpRawEvent` | `messageSha256` | `String!` |
+| `LdapRawEvent` | `times` | `[DateTime!]!` |
+| `RadiusRawEvent` | `acctSessionTime` | `StringNumberU32` |
+| `RadiusRawEvent` | `acctTerminateCause` | `StringNumberU32` |
+| `RadiusRawEvent` | `framedIpv6Addrs`, `framedIpv6Prefixes` | `[String!]!` |
+| `RadiusRawEvent` | `framedInterfaceId` | `String` |
+| `DhcpRawEvent` | `optionCodes` | `[Int!]!` |
+| `DhcpRawEvent` | `maxMsgSize` | `Int` |
+
+- `continued` of a connection is `true` when this TCP record continues an
+  earlier record of the same connection that the idle timer closed. It is
+  `false` when unknown.
+- `origMissedBytes` and `respMissedBytes` are the bytes from each side that the
+  sensor did not see, and 0 when unknown. For TCP, `origBytes` and `respBytes`
+  include them.
+- `ja4` is the JA4 TLS client fingerprint, empty when unknown.
+- `fileSha256` of an HTTP event holds the SHA-256 of each file at the same
+  position as in `filenames`. A file whose hash is unknown has an empty string
+  at its position. In CSV its position is left empty: one file without a hash
+  gives an empty column, two give `,`, and no files give `-`.
+- `time`, `fileSha256` and `user` of an FTP command are the time of the command,
+  the SHA-256 of the transferred file, and the user logged in when the command
+  was issued. An unknown time is the Unix epoch, and the others are empty when
+  unknown.
+- `messageSha256` is the SHA-256 of the whole mail message, not of an
+  attachment. It is empty when unknown.
+- `times` holds the time of each LDAP operation at the same position as in
+  `opcode`. It is an empty list when unknown.
+- `acctSessionTime` and `acctTerminateCause` are RADIUS attributes 46 and 49, or
+  `null`. `framedIpv6Addrs` (attribute 168) holds addresses,
+  `framedIpv6Prefixes` (97) holds `address/length` strings, and both are empty
+  lists when absent. `framedInterfaceId` (96) is 16 lowercase hexadecimal
+  digits, or `null`.
+- `optionCodes` holds the DHCP option codes in the order received, without 0 and
+  255, and is an empty list when unknown. `maxMsgSize` is option 57, or `null`.
+
+In JSON exports, integers are numbers and times are integer nanoseconds like
+`start_time`; an unknown FTP command time is `0`. `framed_ipv6_addrs`,
+`framed_ipv6_prefixes` and `framed_interface_id` use the same text as GraphQL. A
+missing optional value is `null`, an empty list `[]`, and an empty string `""`.
+The new keys follow the existing ones, before the three origin keys.
+
+### SMB
+
+An `SmbRawEvent` describes one session setup, tree connect or open file, or the
+encrypted traffic of one session.
+
+| Field | Type | Meaning and unknown value |
+| --- | --- | --- |
+| `command` | `Int!` | Command number, 65535 when encryption hides it |
+| `fid` | `String!` | File ID, all 0 when not about a file |
+| `dialect` | `Int!` | Negotiated dialect, 1 for SMB1, 0 when unknown |
+| `status` | `StringNumberU32!` | NT status, 4294967295 when unknown |
+| `sessionId` | `StringNumberU64!` | Session ID, 0 when unknown |
+| `treeId` | `StringNumberU32!` | Tree connect ID, 0 when unknown |
+| `user`, `domain` | `String!` | Account of the session, empty when unknown |
+| `desiredAccess` | `StringNumberU32!` | Requested access mask, 0 when unknown |
+| `createDisposition` | `StringNumberU32!` | Requested action, 0 when unknown |
+| `createAction` | `StringNumberU32!` | Open result, 4294967295 when unknown |
+| `readBytes` | `StringNumberU64!` | Bytes read, 0 when unknown |
+| `writeBytes` | `StringNumberU64!` | Bytes written, 0 when unknown |
+| `newFileName` | `String!` | New name after an accepted rename, else empty |
+| `deleted` | `Boolean!` | Whether a request to delete the file was accepted |
+| `encrypted` | `Boolean!` | Whether SMB3 encryption hides the content |
+| `continued` | `Boolean!` | Whether the record starts nothing new |
+| `previousSessionId` | `StringNumberU64!` | Lost session replaced, 0 if none |
+| `serverGuid` | `String!` | GUID of the server, all 0 when unknown |
+
+- `command` is an SMB1 or SMB2 command number; `dialect` tells which.
+- `fid` is 32 lowercase hexadecimal digits: the 16 bytes in packet order. An SMB1
+  file ID takes the first 2 bytes (little-endian), and the rest are 0. `fid` was
+  a number before: it is now a string in GraphQL and in JSON exports.
+- `status` is the final response to the command that started the record: the
+  session setup, tree connect or open.
+- `sessionId` and `treeId` are the UID and TID in SMB1.
+- 0 is also a real value of `createDisposition` (supersede).
+- `createAction` is 0 superseded, 1 opened, 2 created or 3 overwritten.
+- `readBytes` and `writeBytes` cover this record only and include data exchanged
+  through a named pipe. `writeBytes` also includes data copied into the file
+  inside the server.
+- `deleted` includes delete-on-close at the open.
+- When `continued` is `true`, the record is not a newly opened file or a new
+  logon.
+- `previousSessionId` is the ID of the lost session that this session setup
+  replaces.
+- `serverGuid` is the 16 bytes in order, as 32 lowercase hexadecimal digits.
+
+JSON exports write `fid` and `server_guid` as the same text as GraphQL and the
+other integers as numbers.
+
+### FTP command list in CSV
+
+The `commands` column joins the commands with `,`. Each command is
+parenthesized and has 13 elements, ending in `time`, `file_sha256` and `user`:
+
+```text
+(command,reply_code,reply_msg,data_passive,data_orig_addr,data_resp_addr,data_resp_port,file,file_size,file_id,time,file_sha256,user)
+```
+
+In `reply_msg`, `file` and `user`, `%` is written as `%25`, `,` as `%2C`, `(` as
+`%28` and `)` as `%29`. No other element is escaped, and an empty string is `-`.
+To read the column, remove the outer parentheses, split it on `),(` and each
+command on `,`, and then reverse the escaping in one pass. GraphQL and JSON
+carry the original values.
+
+## Statistics export
+
+Exports of protocol `statistics` end with `channels`, a breakdown of the totals
+in `stats` by capture channel. It is never to be added to them.
+
+In JSON, `channels` is an array of objects with `input_port`, `channel_vlan` and
+`counts`. Each count has `kind`, `events`, `packets` and `bytes`:
+
+```json
+[
+  {
+    "input_port": "0000:3b:00.0",
+    "channel_vlan": 100,
+    "counts": [{ "kind": "Conn", "events": 7, "packets": 100, "bytes": 1024 }]
+  }
+]
+```
+
+An untagged channel is an entry whose `channel_vlan` is `null`. An empty list
+means that the totals were not divided by channel; it is `[]` in JSON. In CSV,
+`channels` is the last column and holds the same JSON array, or `-` when it is
+empty. The GraphQL `statistics` query does not expose `channels`, and its result
+does not depend on it.
+
 ## DNS, DHCP and RADIUS records
 
 Use `dnsRawEvents`, `dhcpRawEvents` or `radiusRawEvents` with `NetworkFilter`.
@@ -45,9 +214,9 @@ the client's externally tagged JSON, such as `{"Address":"192.0.2.1"}`
 or `{"Raw":[0,255]}`, instead of the GraphQL text representation.
 CSV exports are tab-separated and use the client's record text form.
 
-These record bodies require giganto-client 0.36.0. Earlier DNS, DHCP and
-RADIUS encodings are incompatible; deployments reinstall without migration
-or fallback decoding.
+These record bodies require giganto-client 0.39.0. Their capture origin and
+the further DHCP and RADIUS fields are described under
+[Network records](#network-records).
 
 ## ARP frames
 
@@ -57,12 +226,15 @@ Use `arpRawEvents` with a `NetworkFilter` to page through ARP frames, or
 The same fields are available when a query is forwarded to a cluster peer.
 
 An `ArpRawEvent` exposes `time`, `startTime`, `op`, `senderMac`, `senderIp`,
-`targetMac`, `targetIp`, `vlan`, `ethSrcMac`, `ethDstMac`, and `gratuitous`.
+`targetMac`, `targetIp`, `ethSrcMac`, `ethDstMac`, `gratuitous`, and the
+[capture origin](#capture-origin) `inputPort`, `channelVlan` and `vlan`.
 MAC addresses are lowercase colon-separated strings, such as
-`aa:bb:cc:dd:ee:ff`. An absent VLAN or Ethernet MAC is `null`; VLAN zero
-remains `0`. Operations other than request (`1`) and reply (`2`) are preserved.
-Source address filters apply to `senderIp`, and destination address filters
-apply to `targetIp`. ARP has no ports, so a port filter excludes all ARP frames.
+`aa:bb:cc:dd:ee:ff`. An absent VLAN or Ethernet MAC is `null`. `vlan` is the
+VLAN ID of the original network, taken from the capture origin, and never the
+channel tag, which is `channelVlan`. Operations other than request (`1`) and
+reply (`2`) are preserved. Source address filters apply to `senderIp`, and
+destination address filters apply to `targetIp`. ARP has no ports, so a port
+filter excludes all ARP frames.
 
 `time`, time ranges, cursors, and merge ordering use the storage-key timestamp.
 `startTime` is the producer's frame receipt time. If different frames from one
@@ -72,9 +244,10 @@ stored only once.
 
 For exports, select `protocol: "arp"` and `exportType: "json"` or
 `exportType: "csv"`. The `csv` selector produces tab-separated lines with the
-storage time and sensor followed by all ten client record fields. Absent
-optional values are `-`. JSON uses snake_case payload fields, colon-separated
-MAC strings, and explicit `null` values. In both formats, the time metadata
+storage time and sensor followed by the twelve columns of the client record:
+nine of its own and the three of the capture origin. Absent optional values are
+`-`. JSON uses snake_case payload fields, colon-separated MAC strings, and
+explicit `null` values. In both formats `vlan` comes last, and the time metadata
 uses the storage key, while the payload retains the original receipt time:
 JSON writes `start_time` as integer nanoseconds, and TSV uses the client's
 formatted date and time.
@@ -100,7 +273,8 @@ are arrays of `Int`.
 
 `TcpSynRawEvent` is the first packet of a TCP flow when it is SYN without
 ACK. Join it to the connection record by sensor, 5-tuple and `startTime`.
-Its remaining fields are `ethDstMac`, `ipTtl` (IPv4 TTL or IPv6 hop limit),
+Besides the [capture origin](#capture-origin), which both types have, its
+remaining fields are `ethDstMac`, `ipTtl` (IPv4 TTL or IPv6 hop limit),
 `df` (false for IPv6), `tcpFlags`, `window`, nullable `windowScale` and `mss`,
 and `options` (TCP option kind numbers in order, including NOP and EOL).
 
@@ -150,7 +324,8 @@ are separate records. IPv6 messages appear only from sensors with IPv6 enabled.
 Address and port filters map to the sender's `origAddr` and `origPort` and
 the receiver's `respAddr` and `respPort`. The receiver may be a multicast group.
 
-Both objects expose these fields in order:
+Both objects expose these fields in order, followed by the
+[capture origin](#capture-origin):
 
 | Field | Type and meaning |
 | --- | --- |
@@ -259,7 +434,8 @@ unparsed input as raw bytes: those labels become lossy UTF-8 names and suffix 0.
 and `headers: [SsdpHeader!]!`. `SsdpHeader` has `name: String!` and
 `value: String!`. Headers retain their order, repeated names and name case as
 carried; no header is extracted into its own field. Every list may be empty,
-and all byte vectors use `[Int!]!`.
+and all byte vectors use `[Int!]!`. Both objects end with the
+[capture origin](#capture-origin).
 
 Export protocols are `nbns` and `ssdp`, both supporting address filters.
 JSON writes `time`, `sensor`, then the record's fields in order with snake_case

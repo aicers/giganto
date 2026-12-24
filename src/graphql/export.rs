@@ -32,11 +32,11 @@ use giganto_client::{
         },
         netflow::{Netflow5, Netflow9},
         network::{
-            Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, DnsEdns, DnsResourceRecord, Ftp, Http,
-            Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm, Qclass, Qtype,
-            Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
+            Arp, Bootp, CaptureOrigin, Conn, DceRpc, Dhcp, Dhcpv6, Dns, DnsEdns, DnsResourceRecord,
+            Ftp, Http, Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm,
+            Qclass, Qtype, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
         },
-        statistics::Statistics,
+        statistics::{ChannelStatistics, Statistics},
         sysmon::{
             CreateRemoteThread, DnsEvent, DriverLoad, FileCreate, FileCreateStreamHash,
             FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded,
@@ -59,7 +59,7 @@ use super::{
     check_agent_id, check_port,
     endpoint_header::to_hex,
     netflow::{millis_to_secs, tcp_flags},
-    network::format_mac,
+    network::{format_ipv6_prefixes, format_mac},
 };
 use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
@@ -227,6 +227,11 @@ struct ConnJsonOutput {
     resp_pkts: u64,
     orig_l2_bytes: u64,
     resp_l2_bytes: u64,
+    continued: bool,
+    orig_missed_bytes: u64,
+    resp_missed_bytes: u64,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -261,6 +266,8 @@ struct DnsJsonOutput {
     authorities: Vec<DnsResourceRecord>,
     additionals: Vec<DnsResourceRecord>,
     edns: Option<DnsEdns>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -290,6 +297,8 @@ struct MalformedDnsJsonOutput {
     resp_bytes: u64,
     query_body: Vec<Vec<u8>>,
     resp_body: Vec<Vec<u8>>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -333,6 +342,9 @@ struct HttpJsonOutput {
     accept_encoding: String,
     accept_language: String,
     pragma: String,
+    file_sha256: Vec<String>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -351,6 +363,8 @@ struct RdpJsonOutput {
     orig_l2_bytes: u64,
     resp_l2_bytes: u64,
     cookie: String,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -375,6 +389,9 @@ struct SmtpJsonOutput {
     subject: String,
     agent: String,
     state: String,
+    message_sha256: String,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -397,6 +414,8 @@ struct NtlmJsonOutput {
     domainname: String,
     success: String,
     protocol: String,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -428,6 +447,8 @@ struct KerberosJsonOutput {
     req_etypes: Vec<i32>,
     enc_part_etype: Option<i32>,
     ticket_etype: Option<i32>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -458,6 +479,8 @@ struct SshJsonOutput {
     hassh_server: String,
     client_shka: String,
     server_shka: String,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -490,6 +513,8 @@ struct DceRpcJsonOutput {
     resp_l2_bytes: u64,
     context: Vec<DceRpcContextJsonOutput>,
     request: Vec<String>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -504,6 +529,9 @@ struct FtpCommandJsonOutput {
     file: String,
     file_size: u64,
     file_id: String,
+    time: i64,
+    file_sha256: String,
+    user: String,
 }
 
 #[derive(Serialize, Debug)]
@@ -524,6 +552,8 @@ struct FtpJsonOutput {
     user: String,
     password: String,
     commands: Vec<FtpCommandJsonOutput>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -547,6 +577,8 @@ struct MqttJsonOutput {
     connack_reason: u8,
     subscribe: Vec<String>,
     suback_reason: Vec<String>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -571,6 +603,9 @@ struct LdapJsonOutput {
     diagnostic_message: Vec<String>,
     object: Vec<String>,
     argument: Vec<String>,
+    times: Vec<i64>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -609,6 +644,9 @@ struct TlsJsonOutput {
     issuer_org_unit_name: String,
     issuer_common_name: String,
     last_alert: u8,
+    ja4: String,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -626,17 +664,36 @@ struct SmbJsonOutput {
     resp_pkts: u64,
     orig_l2_bytes: u64,
     resp_l2_bytes: u64,
-    command: u8,
+    command: u16,
     path: String,
     service: String,
     file_name: String,
     file_size: u64,
     resource_type: u16,
-    fid: u16,
+    fid: String,
     create_time: i64,
     access_time: i64,
     write_time: i64,
     change_time: i64,
+    dialect: u16,
+    status: u32,
+    session_id: u64,
+    tree_id: u32,
+    user: String,
+    domain: String,
+    desired_access: u32,
+    create_disposition: u32,
+    create_action: u32,
+    read_bytes: u64,
+    write_bytes: u64,
+    new_file_name: String,
+    deleted: bool,
+    encrypted: bool,
+    continued: bool,
+    previous_session_id: u64,
+    server_guid: String,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -656,6 +713,8 @@ struct NfsJsonOutput {
     resp_l2_bytes: u64,
     read_files: Vec<String>,
     write_files: Vec<String>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -684,6 +743,8 @@ struct BootpJsonOutput {
     chaddr: Vec<u8>,
     sname: String,
     file: String,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -730,6 +791,10 @@ struct DhcpJsonOutput {
     sname: String,
     file: String,
     ip_ttl: Option<u8>,
+    option_codes: Vec<u8>,
+    max_msg_size: Option<u16>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -750,6 +815,8 @@ struct TcpSynJsonOutput {
     window_scale: Option<u8>,
     mss: Option<u16>,
     options: Vec<u8>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -769,6 +836,8 @@ struct MdnsJsonOutput {
     authorities: Vec<giganto_client::ingest::network::DnsResourceRecord>,
     additionals: Vec<giganto_client::ingest::network::DnsResourceRecord>,
     edns: Option<giganto_client::ingest::network::DnsEdns>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -787,6 +856,8 @@ struct NbnsJsonOutput {
     answers: Vec<giganto_client::ingest::network::NbnsResourceRecord>,
     authorities: Vec<giganto_client::ingest::network::NbnsResourceRecord>,
     additionals: Vec<giganto_client::ingest::network::NbnsResourceRecord>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -801,6 +872,8 @@ struct SsdpJsonOutput {
     eth_src_mac: Option<String>,
     start_line: String,
     headers: Vec<giganto_client::ingest::network::SsdpHeader>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -820,6 +893,8 @@ struct LlmnrJsonOutput {
     authorities: Vec<giganto_client::ingest::network::DnsResourceRecord>,
     additionals: Vec<giganto_client::ingest::network::DnsResourceRecord>,
     edns: Option<giganto_client::ingest::network::DnsEdns>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -841,6 +916,8 @@ struct Dhcpv6JsonOutput {
     ia_pd: Vec<giganto_client::ingest::network::Dhcpv6IaPd>,
     status: Option<giganto_client::ingest::network::Dhcpv6Status>,
     options: Vec<giganto_client::ingest::network::Dhcpv6Option>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -853,10 +930,11 @@ struct ArpJsonOutput {
     sender_ip: String,
     target_mac: String,
     target_ip: String,
-    vlan: Option<u16>,
     eth_src_mac: Option<String>,
     eth_dst_mac: Option<String>,
     gratuitous: bool,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -894,6 +972,13 @@ struct RadiusJsonOutput {
     called_station_id: Vec<u8>,
     nas_port_id: Vec<u8>,
     acct_session_id: Vec<u8>,
+    acct_session_time: Option<u32>,
+    acct_terminate_cause: Option<u32>,
+    framed_ipv6_addrs: Vec<String>,
+    framed_ipv6_prefixes: Vec<String>,
+    framed_interface_id: Option<String>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -915,6 +1000,8 @@ struct IcmpJsonOutput {
     seq_num: u16,
     data_len: u16,
     payload: Vec<u8>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
 }
 
 #[derive(Serialize, Debug)]
@@ -961,6 +1048,7 @@ struct StatisticsJsonOutput {
     core: u32,
     period: u16,
     stats: Vec<(RawEventKind, u64, u64)>,
+    channels: Vec<ChannelStatistics>,
 }
 
 #[derive(Serialize, Debug)]
@@ -1622,8 +1710,12 @@ pub trait JsonOutput<T>: Sized {
     fn convert_json_output(&self, time: String, sensor: String) -> Result<T>;
 }
 
+/// Implements `JsonOutput` for a record that has the common session fields.
+///
+/// The fields after the record type are copied as they are, and those after `;`
+/// go through the function given with `=>`.
 macro_rules! convert_json_output {
-    ($to:ident, $from:ty, $($fields:ident),*) => {
+    ($to:ident, $from:ty, $($fields:ident),* $(; $($converted:ident => $convert:ident),+)?) => {
         impl JsonOutput<$to> for $from {
             fn convert_json_output(&self, time:String, sensor:String) -> Result<$to> {
                 Ok($to {
@@ -1643,6 +1735,10 @@ macro_rules! convert_json_output {
                     $(
                         $fields: self.$fields.clone(),
                     )*
+                    $($(
+                        $converted: $convert(&self.$converted),
+                    )+)?
+                    origin: self.origin.clone(),
                 })
             }
         }
@@ -1677,7 +1773,8 @@ convert_json_output!(
     connection,
     accept_encoding,
     accept_language,
-    pragma
+    pragma,
+    file_sha256
 );
 
 convert_json_output!(RdpJsonOutput, Rdp, cookie);
@@ -1691,7 +1788,8 @@ convert_json_output!(
     to,
     subject,
     agent,
-    state
+    state,
+    message_sha256
 );
 
 convert_json_output!(
@@ -1775,6 +1873,7 @@ impl JsonOutput<DceRpcJsonOutput> for DceRpc {
             resp_l2_bytes: self.resp_l2_bytes,
             context,
             request: self.request.clone(),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -1788,7 +1887,8 @@ convert_json_output!(
     result,
     diagnostic_message,
     object,
-    argument
+    argument,
+    times
 );
 
 convert_json_output!(
@@ -1814,7 +1914,8 @@ convert_json_output!(
     issuer_org_name,
     issuer_org_unit_name,
     issuer_common_name,
-    last_alert
+    last_alert,
+    ja4
 );
 
 convert_json_output!(
@@ -1826,11 +1927,28 @@ convert_json_output!(
     file_name,
     file_size,
     resource_type,
-    fid,
     create_time,
     access_time,
     write_time,
-    change_time
+    change_time,
+    dialect,
+    status,
+    session_id,
+    tree_id,
+    user,
+    domain,
+    desired_access,
+    create_disposition,
+    create_action,
+    read_bytes,
+    write_bytes,
+    new_file_name,
+    deleted,
+    encrypted,
+    continued,
+    previous_session_id;
+    fid => to_hex,
+    server_guid => to_hex
 );
 
 convert_json_output!(NfsJsonOutput, Nfs, read_files, write_files);
@@ -1855,6 +1973,10 @@ impl JsonOutput<ConnJsonOutput> for Conn {
             resp_pkts: self.resp_pkts,
             orig_l2_bytes: self.orig_l2_bytes,
             resp_l2_bytes: self.resp_l2_bytes,
+            continued: self.continued,
+            orig_missed_bytes: self.orig_missed_bytes,
+            resp_missed_bytes: self.resp_missed_bytes,
+            origin: self.origin.clone(),
         })
     }
 }
@@ -1891,6 +2013,7 @@ impl JsonOutput<DnsJsonOutput> for Dns {
             authorities: self.authorities.clone(),
             additionals: self.additionals.clone(),
             edns: self.edns.clone(),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -1923,6 +2046,7 @@ impl JsonOutput<MalformedDnsJsonOutput> for MalformedDns {
             resp_bytes: self.resp_bytes,
             query_body: self.query_body.clone(),
             resp_body: self.resp_body.clone(),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -1992,6 +2116,9 @@ impl JsonOutput<FtpJsonOutput> for Ftp {
                 file: cmd.file.clone(),
                 file_size: cmd.file_size,
                 file_id: cmd.file_id.clone(),
+                time: cmd.time,
+                file_sha256: cmd.file_sha256.clone(),
+                user: cmd.user.clone(),
             })
             .collect();
 
@@ -2012,6 +2139,7 @@ impl JsonOutput<FtpJsonOutput> for Ftp {
             user: self.user.clone(),
             password: self.password.clone(),
             commands,
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2038,6 +2166,7 @@ impl JsonOutput<MqttJsonOutput> for Mqtt {
             connack_reason: self.connack_reason,
             subscribe: self.subscribe.clone(),
             suback_reason: to_vec_string(&self.suback_reason),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2069,6 +2198,7 @@ impl JsonOutput<BootpJsonOutput> for Bootp {
             chaddr: self.chaddr.clone(),
             sname: self.sname.clone(),
             file: self.file.clone(),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2122,6 +2252,9 @@ impl JsonOutput<DhcpJsonOutput> for Dhcp {
             sname: self.sname.clone(),
             file: self.file.clone(),
             ip_ttl: self.ip_ttl,
+            option_codes: self.option_codes.clone(),
+            max_msg_size: self.max_msg_size,
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2145,6 +2278,7 @@ impl JsonOutput<TcpSynJsonOutput> for TcpSyn {
             window_scale: self.window_scale,
             mss: self.mss,
             options: self.options.clone(),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2167,6 +2301,7 @@ impl JsonOutput<MdnsJsonOutput> for Mdns {
             authorities: self.authorities.clone(),
             additionals: self.additionals.clone(),
             edns: self.edns.clone(),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2188,6 +2323,7 @@ impl JsonOutput<NbnsJsonOutput> for Nbns {
             answers: self.answers.clone(),
             authorities: self.authorities.clone(),
             additionals: self.additionals.clone(),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2205,6 +2341,7 @@ impl JsonOutput<SsdpJsonOutput> for Ssdp {
             eth_src_mac: self.eth_src_mac.map(format_mac),
             start_line: self.start_line.clone(),
             headers: self.headers.clone(),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2227,6 +2364,7 @@ impl JsonOutput<LlmnrJsonOutput> for Llmnr {
             authorities: self.authorities.clone(),
             additionals: self.additionals.clone(),
             edns: self.edns.clone(),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2251,6 +2389,7 @@ impl JsonOutput<Dhcpv6JsonOutput> for Dhcpv6 {
             ia_pd: self.ia_pd.clone(),
             status: self.status.clone(),
             options: self.options.clone(),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2266,10 +2405,10 @@ impl JsonOutput<ArpJsonOutput> for Arp {
             sender_ip: self.sender_ip.to_string(),
             target_mac: format_mac(self.target_mac),
             target_ip: self.target_ip.to_string(),
-            vlan: self.vlan,
             eth_src_mac: self.eth_src_mac.map(format_mac),
             eth_dst_mac: self.eth_dst_mac.map(format_mac),
             gratuitous: self.gratuitous,
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2310,6 +2449,16 @@ impl JsonOutput<RadiusJsonOutput> for Radius {
             called_station_id: self.called_station_id.clone(),
             nas_port_id: self.nas_port_id.clone(),
             acct_session_id: self.acct_session_id.clone(),
+            acct_session_time: self.acct_session_time,
+            acct_terminate_cause: self.acct_terminate_cause,
+            framed_ipv6_addrs: self
+                .framed_ipv6_addrs
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            framed_ipv6_prefixes: format_ipv6_prefixes(&self.framed_ipv6_prefixes),
+            framed_interface_id: self.framed_interface_id.map(|id| to_hex(&id)),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2334,6 +2483,7 @@ impl JsonOutput<IcmpJsonOutput> for Icmp {
             seq_num: self.seq_num,
             data_len: self.data_len,
             payload: self.payload.clone(),
+            origin: self.origin.clone(),
         })
     }
 }
@@ -2346,6 +2496,7 @@ impl JsonOutput<StatisticsJsonOutput> for Statistics {
             core: self.core,
             period: self.period,
             stats: self.stats.clone(),
+            channels: self.channels.clone(),
         })
     }
 }

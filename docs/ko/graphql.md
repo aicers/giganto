@@ -12,6 +12,165 @@ Playground는 별도 예외 없이 GraphQL 서버 라우트에 포함되어 있�
 
 GraphQL 서버는 `https://<HOST>:<PORT>/graphql/playground`로 접속 가능합니다.
 
+## 네트워크 레코드
+
+네트워크 레코드 형식은 giganto-client 0.39.0의 형식입니다. 이전 인코딩과
+호환되지 않으므로 마이그레이션이나 대체 디코딩 없이 재설치합니다. Giganto는 값을
+받은 그대로 저장하고 반환하며, 계산하거나 보정하거나 검증하지 않습니다.
+
+아래 필드는 종류별 조회, `networkRawEvents`, 클러스터 피어로 전달된 조회에서 모두
+제공합니다. JSON 내보내기는 레코드의 필드명을 snake_case로 사용합니다. CSV
+내보내기는 클라이언트의 레코드 텍스트 형식에 값을 열로 추가하며, 없는 값, 빈
+문자열, 빈 목록은 모두 `-`입니다.
+
+### 수집 지점
+
+모든 네트워크 이벤트는 트래픽을 수집한 지점을 포함합니다.
+
+| 필드 | 타입 | 의미 |
+| --- | --- | --- |
+| `inputPort` | `String!` | 센서 입력 포트의 장치 이름. 없으면 빈 문자열 |
+| `channelVlan` | `Int` | 센서가 채널 태그로 읽은 VLAN ID, 아니면 `null` |
+| `vlan` | `Int` | 원래 네트워크의 VLAN ID. 태그가 없으면 `null` |
+
+`channelVlan`은 가장 바깥 VLAN 태그의 ID이며, 센서가 그 태그를 채널 태그로 읽을
+때만 값이 있습니다. 한 세션의 패킷들이 서로 다른 태그를 가지면 첫 패킷의 값입니다.
+
+JSON 내보내기에서 `input_port`, `channel_vlan`, `vlan`은 모든 네트워크 레코드의
+마지막 최상위 키 세 개입니다. CSV에서는 마지막 세 열입니다.
+
+### 레코드별 필드
+
+| 이벤트 | 필드 | 타입 |
+| --- | --- | --- |
+| `ConnRawEvent` | `continued` | `Boolean!` |
+| `ConnRawEvent` | `origMissedBytes`, `respMissedBytes` | `StringNumberU64!` |
+| `TlsRawEvent` | `ja4` | `String!` |
+| `HttpRawEvent` | `fileSha256` | `[String!]!` |
+| `FtpCommandRawEvent` | `time` | `DateTime!` |
+| `FtpCommandRawEvent` | `fileSha256`, `user` | `String!` |
+| `SmtpRawEvent` | `messageSha256` | `String!` |
+| `LdapRawEvent` | `times` | `[DateTime!]!` |
+| `RadiusRawEvent` | `acctSessionTime` | `StringNumberU32` |
+| `RadiusRawEvent` | `acctTerminateCause` | `StringNumberU32` |
+| `RadiusRawEvent` | `framedIpv6Addrs`, `framedIpv6Prefixes` | `[String!]!` |
+| `RadiusRawEvent` | `framedInterfaceId` | `String` |
+| `DhcpRawEvent` | `optionCodes` | `[Int!]!` |
+| `DhcpRawEvent` | `maxMsgSize` | `Int` |
+
+- 연결의 `continued`는 이 TCP 레코드가 유휴 타이머로 닫힌 같은 연결의 이전
+  레코드를 이어받으면 `true`입니다. 알 수 없으면 `false`입니다.
+- `origMissedBytes`, `respMissedBytes`는 양쪽이 보낸 바이트 중 센서가 보지 못한
+  바이트 수이며, 알 수 없으면 0입니다. TCP의 `origBytes`, `respBytes`는 이 값을
+  포함합니다.
+- `ja4`는 JA4 TLS 클라이언트 지문이며, 알 수 없으면 빈 문자열입니다.
+- HTTP 이벤트의 `fileSha256`은 각 파일의 SHA-256을 `filenames`와 같은 위치에
+  담습니다. 해시를 알 수 없는 파일의 위치에는 빈 문자열이 있습니다. CSV에서는 그
+  위치를 비워 둡니다. 해시 없는 파일이 하나면 빈 열, 둘이면 `,`, 파일이 없으면
+  `-`입니다.
+- FTP 명령의 `time`, `fileSha256`, `user`는 각각 명령 시각, 전송한 파일의 SHA-256,
+  명령을 실행할 때 로그인한 사용자입니다. 시각을 알 수 없으면 Unix epoch이고,
+  나머지는 알 수 없으면 빈 문자열입니다.
+- `messageSha256`은 첨부 파일이 아닌 메일 메시지 전체의 SHA-256이며, 알 수 없으면
+  빈 문자열입니다.
+- `times`는 각 LDAP 연산의 시각을 `opcode`와 같은 위치에 담습니다. 알 수 없으면 빈
+  목록입니다.
+- `acctSessionTime`, `acctTerminateCause`는 RADIUS 속성 46과 49이며, 없으면
+  `null`입니다. `framedIpv6Addrs`(속성 168)는 주소 목록,
+  `framedIpv6Prefixes`(97)는 `주소/길이` 문자열 목록이고, 없으면 모두 빈
+  목록입니다. `framedInterfaceId`(96)는 소문자 16진수 16자리이며, 없으면
+  `null`입니다.
+- `optionCodes`는 0과 255를 제외한 DHCP 옵션 코드를 받은 순서대로 담으며, 알 수
+  없으면 빈 목록입니다. `maxMsgSize`는 옵션 57이며, 없으면 `null`입니다.
+
+JSON 내보내기에서 정수는 숫자이고, 시각은 `start_time`처럼 나노초 단위
+정수입니다. FTP 명령 시각을 알 수 없으면 `0`입니다. `framed_ipv6_addrs`,
+`framed_ipv6_prefixes`, `framed_interface_id`는 GraphQL과 같은 텍스트입니다. 없는
+선택 값은 `null`, 빈 목록은 `[]`, 빈 문자열은 `""`입니다. 새 키는 기존 키 뒤,
+수집 지점의 세 키 앞에 옵니다.
+
+### SMB
+
+`SmbRawEvent`는 세션 설정, 트리 연결, 열린 파일 하나 또는 한 세션의 암호화된
+트래픽을 나타냅니다.
+
+| 필드 | 타입 | 의미와 알 수 없을 때의 값 |
+| --- | --- | --- |
+| `command` | `Int!` | 명령 번호. 암호화로 가려지면 65535 |
+| `fid` | `String!` | 파일 ID. 파일에 관한 레코드가 아니면 모두 0 |
+| `dialect` | `Int!` | 협상된 dialect. SMB1은 1, 알 수 없으면 0 |
+| `status` | `StringNumberU32!` | NT 상태. 알 수 없으면 4294967295 |
+| `sessionId` | `StringNumberU64!` | 세션 ID. 알 수 없으면 0 |
+| `treeId` | `StringNumberU32!` | 트리 연결 ID. 알 수 없으면 0 |
+| `user`, `domain` | `String!` | 세션의 계정. 알 수 없으면 빈 문자열 |
+| `desiredAccess` | `StringNumberU32!` | 요청한 접근 마스크. 알 수 없으면 0 |
+| `createDisposition` | `StringNumberU32!` | 요청한 생성 방식. 알 수 없으면 0 |
+| `createAction` | `StringNumberU32!` | 열기 결과. 알 수 없으면 4294967295 |
+| `readBytes` | `StringNumberU64!` | 파일에서 읽은 바이트. 알 수 없으면 0 |
+| `writeBytes` | `StringNumberU64!` | 파일에 쓴 바이트. 알 수 없으면 0 |
+| `newFileName` | `String!` | 수락된 이름 변경의 새 이름. 아니면 빈 문자열 |
+| `deleted` | `Boolean!` | 서버가 파일 삭제 요청을 수락했는지 여부 |
+| `encrypted` | `Boolean!` | SMB3 암호화가 내용을 가리는지 여부 |
+| `continued` | `Boolean!` | 새로 시작한 것이 없는 레코드인지 여부 |
+| `previousSessionId` | `StringNumberU64!` | 대체한 끊긴 세션. 없으면 0 |
+| `serverGuid` | `String!` | 서버의 GUID. 알 수 없으면 모두 0 |
+
+- `command`는 SMB1 또는 SMB2 명령 번호이며, 어느 쪽인지는 `dialect`로 구분합니다.
+- `fid`는 패킷 순서의 16바이트를 소문자 16진수 32자리로 나타냅니다. SMB1 파일 ID는
+  앞 2바이트(리틀 엔디언)를 차지하고 나머지는 0입니다. `fid`는 이전에 숫자였으며,
+  이제 GraphQL과 JSON 내보내기에서 문자열입니다.
+- `status`는 레코드를 시작한 명령(세션 설정, 트리 연결 또는 열기)에 대한 최종
+  응답입니다.
+- SMB1에서 `sessionId`는 UID, `treeId`는 TID입니다.
+- `createDisposition`의 0은 실제 값(supersede)이기도 합니다.
+- `createAction`은 0 대체됨, 1 열림, 2 생성됨, 3 덮어씀입니다.
+- `readBytes`, `writeBytes`는 이 레코드 동안의 값이며 named pipe로 주고받은
+  데이터를 포함합니다. `writeBytes`는 서버 안에서 파일로 복사된 데이터도 포함합니다.
+- `deleted`는 열 때 지정한 delete-on-close를 포함합니다.
+- `continued`가 `true`이면 새로 연 파일이나 새 로그온이 아닙니다.
+- `previousSessionId`는 이 세션 설정이 대체하는 끊긴 세션의 ID입니다.
+- `serverGuid`는 16바이트를 순서대로 나타낸 소문자 16진수 32자리입니다.
+
+JSON 내보내기는 `fid`와 `server_guid`를 GraphQL과 같은 텍스트로, 나머지 정수를
+숫자로 기록합니다.
+
+### CSV의 FTP 명령 목록
+
+`commands` 열은 명령들을 `,`로 연결합니다. 각 명령은 괄호로 묶이며 `time`,
+`file_sha256`, `user`로 끝나는 13개 요소를 가집니다.
+
+```text
+(command,reply_code,reply_msg,data_passive,data_orig_addr,data_resp_addr,data_resp_port,file,file_size,file_id,time,file_sha256,user)
+```
+
+`reply_msg`, `file`, `user`에서 `%`는 `%25`, `,`는 `%2C`, `(`는 `%28`, `)`는
+`%29`로 기록합니다. 다른 요소는 이스케이프하지 않으며 빈 문자열은 `-`입니다. 열을
+읽으려면 바깥 괄호를 제거하고 `),(`로 나눈 뒤 각 명령을 `,`로 나누고, 마지막에
+이스케이프를 한 번에 되돌립니다. GraphQL과 JSON은 원래 값을 제공합니다.
+
+## 통계 내보내기
+
+`statistics` 프로토콜의 내보내기는 `stats`의 합계를 수집 채널별로 나눈
+`channels`로 끝납니다. 이 값을 합계에 더해서는 안 됩니다.
+
+JSON에서 `channels`는 `input_port`, `channel_vlan`, `counts`를 가진 객체의
+배열입니다. 각 count는 `kind`, `events`, `packets`, `bytes`를 가집니다.
+
+```json
+[
+  {
+    "input_port": "0000:3b:00.0",
+    "channel_vlan": 100,
+    "counts": [{ "kind": "Conn", "events": 7, "packets": 100, "bytes": 1024 }]
+  }
+]
+```
+
+태그가 없는 채널은 `channel_vlan`이 `null`인 항목입니다. 빈 목록은 합계를 채널별로
+나누지 않았다는 뜻이며 JSON에서는 `[]`입니다. CSV에서 `channels`는 마지막 열이며
+같은 JSON 배열을 담고, 비어 있으면 `-`입니다. GraphQL의 `statistics` 조회는
+`channels`를 제공하지 않으며 결과도 이 값에 따라 달라지지 않습니다.
+
 ## DNS, DHCP, RADIUS 레코드
 
 `dnsRawEvents`, `dhcpRawEvents`, `radiusRawEvents`에 `NetworkFilter`를
@@ -43,8 +202,8 @@ GraphQL의 텍스트 대신 클라이언트의 외부 태그 JSON 형식을 유�
 예를 들면 `{"Address":"192.0.2.1"}` 또는 `{"Raw":[0,255]}`입니다.
 CSV는 탭으로 구분하며 클라이언트의 레코드 텍스트 형식을 사용합니다.
 
-이 레코드 본문은 giganto-client 0.36.0을 요구합니다. 이전 DNS, DHCP,
-RADIUS 인코딩과 호환되지 않으므로 마이그레이션이나 대체 디코딩 없이 재설치합니다.
+이 레코드 본문은 giganto-client 0.39.0을 요구합니다. 수집 지점과 DHCP,
+RADIUS의 추가 필드는 앞의 네트워크 레코드 절에서 설명합니다.
 
 ## ARP 프레임
 
@@ -54,9 +213,11 @@ RADIUS 인코딩과 호환되지 않으므로 마이그레이션이나 대체 �
 클러스터 피어로 전달된 조회에서도 같은 필드를 사용할 수 있습니다.
 
 `ArpRawEvent`는 `time`, `startTime`, `op`, `senderMac`, `senderIp`,
-`targetMac`, `targetIp`, `vlan`, `ethSrcMac`, `ethDstMac`, `gratuitous`를
-제공합니다. MAC 주소는 `aa:bb:cc:dd:ee:ff`처럼 콜론으로 구분한 소문자 문자열입니다.
-VLAN 또는 Ethernet MAC이 없으면 `null`이며, VLAN 0은 `0`으로 유지됩니다.
+`targetMac`, `targetIp`, `ethSrcMac`, `ethDstMac`, `gratuitous`와 수집 지점인
+`inputPort`, `channelVlan`, `vlan`을 제공합니다.
+MAC 주소는 `aa:bb:cc:dd:ee:ff`처럼 콜론으로 구분한 소문자 문자열입니다.
+VLAN 또는 Ethernet MAC이 없으면 `null`입니다. `vlan`은 수집 지점에서 가져온 원래
+네트워크의 VLAN ID이며, 채널 태그인 `channelVlan`과 다릅니다.
 요청(`1`)과 응답(`2`) 이외의 연산 값도 보존됩니다.
 출발지 주소 필터는 `senderIp`에, 목적지 주소 필터는 `targetIp`에 적용됩니다.
 ARP에는 포트가 없으므로 포트 필터를 지정하면 모든 ARP 프레임이 제외됩니다.
@@ -68,7 +229,8 @@ ARP에는 포트가 없으므로 포트 필터를 지정하면 모든 ARP 프레
 
 내보내기는 `protocol: "arp"`와 `exportType: "json"` 또는
 `exportType: "csv"`를 지정합니다. `csv`는 저장 시각, 센서, 클라이언트 레코드의
-열 필드를 탭으로 구분하며, 없는 선택 값은 `-`로 표시합니다.
+열두 열(자체 필드 아홉 개와 수집 지점 세 개)을 탭으로 구분하며, 없는 선택 값은
+`-`로 표시합니다. 두 형식 모두 `vlan`이 마지막입니다.
 JSON의 페이로드 필드명은 snake_case이고, MAC은 콜론으로 구분한 문자열이며,
 없는 값은 명시적인 `null`입니다. 두 형식 모두 시각 메타데이터는 저장 키를 사용하고,
 페이로드는 원래 수신 시각을 유지합니다. JSON의 `start_time`은 나노초 단위 정수이고,
@@ -92,7 +254,8 @@ TSV에서는 클라이언트의 날짜와 시각 형식으로 표시합니다.
 시각은 `DateTime`, 바이트 벡터는 `Int` 배열입니다.
 
 `TcpSynRawEvent`는 TCP 흐름의 첫 패킷이 ACK 없는 SYN일 때 생성합니다.
-센서, 5-tuple, `startTime`으로 연결 레코드와 결합합니다. 나머지 필드는
+센서, 5-tuple, `startTime`으로 연결 레코드와 결합합니다. 두 종류가 모두 가진 수집
+지점 외의 나머지 필드는
 `ethDstMac`, `ipTtl`(IPv4 TTL 또는 IPv6 hop limit), `df`(IPv6에서는 false),
 `tcpFlags`, `window`, nullable `windowScale`·`mss`, `options`입니다.
 `options`는 NOP와 EOL을 포함한 TCP 옵션 종류 번호를 원래 순서로 담습니다.
@@ -142,7 +305,7 @@ IPv6 메시지는 IPv6가 활성화된 센서에서만 나타납니다. 주소·
 `origAddr`, `origPort`와 수신자의 `respAddr`, `respPort`에 적용합니다.
 수신자는 멀티캐스트 그룹 주소일 수 있습니다.
 
-두 객체의 필드는 다음 순서입니다.
+두 객체의 필드는 다음 순서이며, 그 뒤에 수집 지점이 옵니다.
 
 | 필드 | 타입과 의미 |
 | --- | --- |
@@ -249,7 +412,7 @@ lossy UTF-8 이름과 0인 suffix로 보존합니다.
 `headers: [SsdpHeader!]!`를 추가합니다. `SsdpHeader`는 `name: String!`,
 `value: String!`를 갖습니다. 헤더는 원래 순서·반복 이름·이름 대소문자를 유지하며
 별도 필드로 추출하지 않습니다. 모든 목록은 비어 있을 수 있고 바이트 벡터는
-`[Int!]!`입니다.
+`[Int!]!`입니다. 두 객체 모두 마지막에 수집 지점이 옵니다.
 
 내보내기 프로토콜은 주소 필터를 지원하는 `nbns`, `ssdp`입니다. JSON은 `time`,
 `sensor` 다음에 레코드 필드를 원래 순서의 snake_case 이름으로 기록합니다.

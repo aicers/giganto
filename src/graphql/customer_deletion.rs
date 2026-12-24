@@ -3626,6 +3626,44 @@ mod tests {
         assert!(remaining_sensors.contains(other));
     }
 
+    /// Every record that carries an origin and the new per-protocol fields is
+    /// deleted with its sensor, and another sensor keeps its own unchanged.
+    #[test]
+    fn deletes_network_records_with_the_new_fields() {
+        use crate::graphql::network::tests::record_format::{field_cases, origin_cases};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let target = "piglet.node1.example.test";
+        let other = "piglet.other.example.test";
+        for sensor in [other, target] {
+            field_cases(&db, Some(sensor), 10);
+        }
+        let mut stored = Vec::new();
+        for case in origin_cases(&db, Some(other), 1) {
+            stored.push((case.protocol, db.entries_for_test(case.protocol).unwrap()));
+        }
+        origin_cases(&db, Some(target), 1);
+        // The snapshot above already holds the target's own field records.
+        let belongs_to = |sensor: &str, key: &[u8]| key.starts_with(&event_key(sensor, &[]));
+        for (protocol, _) in &stored {
+            let entries = db.entries_for_test(protocol).unwrap();
+            assert!(entries.iter().any(|(key, _)| belongs_to(target, key)));
+        }
+
+        delete_from_db(&db, &[target.to_string()], &[]).unwrap();
+
+        for (protocol, mut expected) in stored {
+            expected.retain(|(key, _)| belongs_to(other, key));
+            assert!(!expected.is_empty(), "{protocol}");
+            assert_eq!(
+                db.entries_for_test(protocol).unwrap(),
+                expected,
+                "{protocol}"
+            );
+        }
+    }
+
     /// A policy's deletion covers its own series, `42` and every `42/<IP>`,
     /// and no series of a policy whose ID it is a prefix of or that is a
     /// prefix of it.

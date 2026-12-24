@@ -124,6 +124,9 @@ query NbnsRawEvents(
             }
           }
         }
+        inputPort
+        channelVlan
+        vlan
       }
     }
   }

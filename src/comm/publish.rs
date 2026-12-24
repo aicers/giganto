@@ -1057,6 +1057,8 @@ where
         RequestStreamRecord::EndpointHostState => {
             handle_endpoint_store!(endpoint_host_state_store, "endpoint host state");
         }
+        // Not stored yet. The caller logs this under the task name.
+        RequestStreamRecord::Ndp => bail!("ndp is not served"),
         RequestStreamRecord::Pcap => {}
     }
     Ok(())

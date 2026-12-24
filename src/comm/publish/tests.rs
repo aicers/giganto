@@ -21,9 +21,9 @@ use giganto_client::{
         log::Log,
         netflow::{Netflow5, Netflow9},
         network::{
-            Arp, Bootp, Conn, DceRpc, DceRpcContext, Dhcp, Dhcpv6, Dns, Ftp, FtpCommand, Http,
-            Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm, Radius, Rdp,
-            Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
+            Arp, Bootp, CaptureOrigin, Conn, DceRpc, DceRpcContext, Dhcp, Dhcpv6, Dns, Ftp,
+            FtpCommand, Http, Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Nfs,
+            Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
         },
         sysmon::{
             DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -548,6 +548,25 @@ mod fixtures {
         assert_eq!(received.proto, expected.proto);
         assert_eq!(received.start_time, expected.start_time);
         assert_eq!(received.end_time, expected.end_time);
+        assert_eq!(received.origin, expected.origin);
+    }
+
+    /// Returns the capture origin the network fixtures carry.
+    pub(super) fn capture_origin() -> CaptureOrigin {
+        CaptureOrigin {
+            input_port: "0000:3b:00.0".to_string(),
+            channel_vlan: Some(100),
+            vlan: Some(20),
+        }
+    }
+
+    /// Returns the filter once without a capture origin, once with an empty
+    /// one and once with a filled one.
+    pub(super) fn filters_with_and_without_origin(filter: &PcapFilter) -> [PcapFilter; 3] {
+        [None, Some(CaptureOrigin::default()), Some(capture_origin())].map(|origin| PcapFilter {
+            origin,
+            ..filter.clone()
+        })
     }
 
     // Use in tests running on current_thread; subscriber is thread-local.
@@ -1067,6 +1086,7 @@ mod fixtures {
             dst_port,
             proto,
             end_time,
+            origin: None,
         }
     }
 
@@ -1481,7 +1501,10 @@ mod fixtures {
     ) -> Vec<u8> {
         let ser_body = insert_kerberos_raw_event(&db.kerberos_store().unwrap(), sensor, timestamp);
         let expected = build_expected_response::<Kerberos>(&ser_body, timestamp, sensor);
-        assert_range_text_ends_with(&expected, "\tservice_name\t13\t0\t-\t18\t-128");
+        assert_range_text_ends_with(
+            &expected,
+            "\tservice_name\t13\t0\t-\t18\t-128\t0000:3b:00.0\t100\t20",
+        );
         expected
     }
 
@@ -1538,7 +1561,15 @@ mod fixtures {
 
     pub(super) fn build_smb_range_expected(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
         let ser_body = insert_smb_raw_event(&db.smb_store().unwrap(), sensor, timestamp);
-        build_expected_response::<Smb>(&ser_body, timestamp, sensor)
+        let expected = build_expected_response::<Smb>(&ser_body, timestamp, sensor);
+        assert_range_text_ends_with(
+            &expected,
+            &format!(
+                "\ttrue\ttrue\ttrue\t0\t{}\t0000:3b:00.0\t100\t20",
+                "ab".repeat(16)
+            ),
+        );
+        expected
     }
 
     pub(super) fn build_nfs_range_expected(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
@@ -1564,7 +1595,7 @@ mod fixtures {
         let expected = build_expected_response::<Dhcp>(&ser_body, timestamp, sensor);
         assert_range_text_ends_with(
             &expected,
-            "\t2147483649\t0,26,43,60,77,94\taa:bb:cc:00:11:22\t2\t1\t3\t32768\tboot.example\tboot.img\t64",
+            "\t2147483649\t0,26,43,60,77,94\taa:bb:cc:00:11:22\t2\t1\t3\t32768\tboot.example\tboot.img\t64\t53,57\t1500\t0000:3b:00.0\t100\t20",
         );
         expected
     }
@@ -1583,7 +1614,7 @@ mod fixtures {
         let expected = build_expected_response::<Arp>(&ser_body, timestamp, sensor);
         assert_range_text_ends_with(
             &expected,
-            "\t1\taa:bb:cc:dd:ee:ff\t192.168.4.76\t00:00:00:00:00:00\t31.3.245.133\t0\t00:1a:2b:3c:4d:5e\tff:ff:ff:ff:ff:ff\tfalse",
+            "\t1\taa:bb:cc:dd:ee:ff\t192.168.4.76\t00:00:00:00:00:00\t31.3.245.133\t00:1a:2b:3c:4d:5e\tff:ff:ff:ff:ff:ff\tfalse\t0000:3b:00.0\t100\t0",
         );
         expected
     }
@@ -3101,6 +3132,10 @@ mod fixtures {
             resp_pkts: 511,
             orig_l2_bytes: 21515,
             resp_l2_bytes: 27889,
+            continued: true,
+            orig_missed_bytes: u64::MAX,
+            resp_missed_bytes: 7,
+            origin: capture_origin(),
         };
 
         bincode::serialize(&conn_body).unwrap()
@@ -3143,6 +3178,7 @@ mod fixtures {
             authorities: vec![],
             additionals: vec![],
             edns: None,
+            origin: capture_origin(),
         };
 
         bincode::serialize(&dns_body).unwrap()
@@ -3173,6 +3209,7 @@ mod fixtures {
             resp_bytes: 64,
             query_body: vec![b"malformed query".to_vec()],
             resp_body: vec![b"malformed response".to_vec()],
+            origin: capture_origin(),
         };
 
         bincode::serialize(&malformed_dns_body).unwrap()
@@ -3192,6 +3229,7 @@ mod fixtures {
             orig_l2_bytes: 100,
             resp_l2_bytes: 200,
             cookie: "rdp_test".to_string(),
+            origin: capture_origin(),
         };
 
         bincode::serialize(&rdp_body).unwrap()
@@ -3241,6 +3279,8 @@ mod fixtures {
             accept_encoding: "gzip, deflate".to_string(),
             accept_language: "en-US,en;q=0.9".to_string(),
             pragma: "no-cache".to_string(),
+            file_sha256: vec![String::new(), "ab".repeat(32)],
+            origin: capture_origin(),
         };
 
         bincode::serialize(&http_body).unwrap()
@@ -3266,6 +3306,8 @@ mod fixtures {
             subject: "hello giganto".to_string(),
             agent: "giganto".to_string(),
             state: String::new(),
+            message_sha256: "ab".repeat(32),
+            origin: capture_origin(),
         };
 
         bincode::serialize(&smtp_body).unwrap()
@@ -3289,6 +3331,7 @@ mod fixtures {
             domainname: "domain".to_string(),
             success: "tf".to_string(),
             protocol: "protocol".to_string(),
+            origin: capture_origin(),
         };
 
         bincode::serialize(&ntlm_body).unwrap()
@@ -3321,6 +3364,7 @@ mod fixtures {
             req_etypes: vec![],
             enc_part_etype: Some(18),
             ticket_etype: Some(-128),
+            origin: capture_origin(),
         };
 
         bincode::serialize(&kerberos_body).unwrap()
@@ -3352,6 +3396,7 @@ mod fixtures {
             hassh_server: "hassh_server".to_string(),
             client_shka: "client_shka".to_string(),
             server_shka: "server_shka".to_string(),
+            origin: capture_origin(),
         };
 
         bincode::serialize(&ssh_body).unwrap()
@@ -3372,6 +3417,7 @@ mod fixtures {
             resp_l2_bytes: 200,
             context: vec![DceRpcContext::default()],
             request: vec!["request_op".to_string()],
+            origin: capture_origin(),
         };
 
         bincode::serialize(&dce_rpc_body).unwrap()
@@ -3487,7 +3533,11 @@ mod fixtures {
                 file: "ftp_file".to_string(),
                 file_size: 100,
                 file_id: "1".to_string(),
+                time: i64::MAX,
+                file_sha256: "ab".repeat(32),
+                user: "user (1), 100%".to_string(),
             }],
+            origin: capture_origin(),
         };
 
         bincode::serialize(&ftp_body).unwrap()
@@ -3512,6 +3562,7 @@ mod fixtures {
             connack_reason: 1,
             subscribe: vec!["subscribe".to_string()],
             suback_reason: vec![1],
+            origin: capture_origin(),
         };
 
         bincode::serialize(&mqtt_body).unwrap()
@@ -3537,6 +3588,8 @@ mod fixtures {
             diagnostic_message: Vec::new(),
             object: Vec::new(),
             argument: Vec::new(),
+            times: vec![i64::MAX, 1],
+            origin: capture_origin(),
         };
 
         bincode::serialize(&ldap_body).unwrap()
@@ -3576,6 +3629,8 @@ mod fixtures {
             issuer_org_unit_name: "issuer_org_unit".to_string(),
             issuer_common_name: "issuer_comm".to_string(),
             last_alert: 13,
+            ja4: "t13d1516h2_8daaf6152771_b186095e22b6".to_string(),
+            origin: capture_origin(),
         };
 
         bincode::serialize(&tls_body).unwrap()
@@ -3600,11 +3655,29 @@ mod fixtures {
             file_name: "fine_name".to_string(),
             file_size: 10,
             resource_type: 20,
-            fid: 30,
+            fid: [0x1e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             create_time: 10_000_000,
             access_time: 20_000_000,
             write_time: 10_000_000,
             change_time: 20_000_000,
+            dialect: 0x0311,
+            status: u32::MAX,
+            session_id: u64::MAX,
+            tree_id: u32::MAX,
+            user: "user (1), 100%".to_string(),
+            domain: "DOMAIN".to_string(),
+            desired_access: 0x0012_019f,
+            create_disposition: 1,
+            create_action: u32::MAX,
+            read_bytes: u64::MAX,
+            write_bytes: 1,
+            new_file_name: "renamed".to_string(),
+            deleted: true,
+            encrypted: true,
+            continued: true,
+            previous_session_id: 0,
+            server_guid: [0xab; 16],
+            origin: capture_origin(),
         };
 
         bincode::serialize(&smb_body).unwrap()
@@ -3625,6 +3698,7 @@ mod fixtures {
             resp_l2_bytes: 200,
             read_files: vec![],
             write_files: vec![],
+            origin: capture_origin(),
         };
 
         bincode::serialize(&nfs_body).unwrap()
@@ -3654,6 +3728,7 @@ mod fixtures {
             chaddr: vec![0, 1, 2],
             sname: "sname".to_string(),
             file: "file".to_string(),
+            origin: capture_origin(),
         };
 
         bincode::serialize(&bootp_body).unwrap()
@@ -3804,6 +3879,9 @@ mod fixtures {
             sname: "boot.example".to_string(),
             file: "boot.img".to_string(),
             ip_ttl: Some(64),
+            option_codes: vec![53, 57],
+            max_msg_size: Some(1500),
+            origin: capture_origin(),
         };
 
         bincode::serialize(&dhcp_body).unwrap()
@@ -3826,6 +3904,7 @@ mod fixtures {
             seq_num: 1,
             data_len: 56,
             payload: vec![0x61, 0x62, 0x63, 0x64],
+            origin: capture_origin(),
         };
 
         bincode::serialize(&icmp_body).unwrap()
@@ -3864,6 +3943,12 @@ mod fixtures {
             called_station_id: vec![0, 30, 254],
             nas_port_id: vec![87, 128],
             acct_session_id: vec![44, 129],
+            acct_session_time: Some(u32::MAX),
+            acct_terminate_cause: Some(1),
+            framed_ipv6_addrs: vec!["2001:db8::1".parse().unwrap()],
+            framed_ipv6_prefixes: vec![("2001:db8::".parse().unwrap(), 64)],
+            framed_interface_id: Some([0, 1, 2, 3, 4, 5, 6, 0xff]),
+            origin: capture_origin(),
         };
 
         bincode::serialize(&radius_body).unwrap()
@@ -5151,11 +5236,13 @@ async fn request_range_data_with_http_carries_request_header_columns() {
             let columns: Vec<&str> = payload.split('\t').collect();
             let trailing = columns
                 .len()
-                .checked_sub(7)
+                .checked_sub(11)
                 .and_then(|start| columns.get(start..))
-                .expect("payload has `state` and the six request header columns");
-            // The six columns follow `state`, which is empty here and so
-            // printed as `-`.
+                .expect("payload has `state` and the ten columns after it");
+            // The request header columns follow `state`, which is empty here
+            // and so printed as `-`. The file hashes, of which the first is
+            // missing, and the origin end the line.
+            let hashes = format!(",{}", "ab".repeat(32));
             assert_eq!(
                 trailing,
                 [
@@ -5166,6 +5253,10 @@ async fn request_range_data_with_http_carries_request_header_columns() {
                     "gzip, deflate",
                     "en-US,en;q=0.9",
                     "no-cache",
+                    &hashes,
+                    "0000:3b:00.0",
+                    "100",
+                    "20",
                 ]
             );
         })
@@ -5940,6 +6031,93 @@ async fn request_stream_semi_supervised_missing_sensor_logs_error() {
                     registered_target_sensors(&harness.stream_direct_channels).await,
                     Vec::<String>::new(),
                     "a subscription that never built a channel key registers nothing"
+                );
+            })
+        })
+        .await;
+    })
+    .await;
+}
+
+/// An `Ndp` subscription is refused with an error that names the kind, sends
+/// nothing, and leaves the other subscriptions of its connection working.
+#[tokio::test(flavor = "current_thread")]
+async fn request_stream_ndp_is_refused_beside_a_working_subscription() {
+    with_log_capture(|log_capture| async move {
+        with_test_harness(|harness| {
+            Box::pin(async move {
+                let request = build_network_semi_supervised_request();
+                let subscribe = |record_type| StreamRequestPayload::SemiSupervised {
+                    record_type,
+                    request: request.clone(),
+                };
+                let publish = &mut harness.publish;
+                send_stream_request(&mut publish.send, subscribe(RequestStreamRecord::Conn))
+                    .await
+                    .unwrap();
+                let mut conn_stream = publish.conn.accept_uni().await.unwrap();
+                assert_eq!(
+                    receive_semi_supervised_stream_start_message(&mut conn_stream)
+                        .await
+                        .unwrap(),
+                    RequestStreamRecord::Conn
+                );
+                let subscribed = registered_target_sensors(&harness.stream_direct_channels).await;
+
+                send_stream_request(&mut publish.send, subscribe(RequestStreamRecord::Ndp))
+                    .await
+                    .unwrap();
+                assert_log_contains(&log_capture, "-Ndp failed: ndp is not served").await;
+                send_stream_request(
+                    &mut publish.send,
+                    StreamRequestPayload::TimeSeriesGenerator {
+                        record_type: RequestStreamRecord::Ndp,
+                        request: build_network_time_series_generator_request(),
+                    },
+                )
+                .await
+                .unwrap();
+                assert_log_contains(
+                    &log_capture,
+                    &format!("-Ndp-{POLICY_ID} failed: ndp is not served"),
+                )
+                .await;
+                assert_eq!(
+                    registered_target_sensors(&harness.stream_direct_channels).await,
+                    subscribed,
+                    "a refused subscription registers nothing"
+                );
+
+                // The subscription made before the refusals still delivers.
+                let timestamp = next_timestamp();
+                let payload = gen_conn_raw_event();
+                notify_direct_stream(
+                    &NetworkKey::new(SENSOR_SEMI_SUPERVISED_ONE, RequestStreamRecord::Conn),
+                    &payload,
+                    timestamp,
+                    SENSOR_SEMI_SUPERVISED_ONE,
+                    &*harness.stream_direct_channels.read().await,
+                )
+                .unwrap();
+                let frame = receive_semi_supervised_data(&mut conn_stream)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    decode_semi_supervised_frame(&frame),
+                    (timestamp, SENSOR_SEMI_SUPERVISED_ONE.to_string(), payload)
+                );
+
+                // The next stream the server opens is the one of the next
+                // subscription, so the refused ones opened none.
+                send_stream_request(&mut publish.send, subscribe(RequestStreamRecord::Dns))
+                    .await
+                    .unwrap();
+                let mut dns_stream = publish.conn.accept_uni().await.unwrap();
+                assert_eq!(
+                    receive_semi_supervised_stream_start_message(&mut dns_stream)
+                        .await
+                        .unwrap(),
+                    RequestStreamRecord::Dns
                 );
             })
         })
@@ -7779,7 +7957,10 @@ async fn request_pcap_extract() {
     } = setup_pcap_fixture(SENSOR).await;
     let publish = &harness.publish;
 
-    let filter = build_filter_for_sensor(SENSOR, 12345, 13345);
+    let filter = PcapFilter {
+        origin: Some(capture_origin()),
+        ..build_filter_for_sensor(SENSOR, 12345, 13345)
+    };
 
     let (mut send_pub_req, mut recv_pub_resp) =
         publish.conn.open_bi().await.expect("failed to open stream");
@@ -7809,7 +7990,10 @@ async fn request_pcap_extract_via_stream_request() {
     } = setup_pcap_fixture(SENSOR).await;
     let publish = &mut harness.publish;
 
-    let filter = build_filter_for_sensor(SENSOR, 321, 654);
+    let filter = PcapFilter {
+        origin: Some(capture_origin()),
+        ..build_filter_for_sensor(SENSOR, 321, 654)
+    };
 
     send_stream_request(
         &mut publish.send,
@@ -8153,17 +8337,19 @@ async fn process_pcap_extract_filters_sends_to_local_sensor() {
     let peers = Arc::new(RwLock::new(HashMap::new()));
     let peer_idents = Arc::new(RwLock::new(HashSet::new()));
 
-    let received_filter = run_pcap_filters_and_recv_single(
-        vec![filter.clone()],
-        pcap_sensors,
-        peers,
-        peer_idents,
-        &mut filter_rx,
-        "pcap sensor",
-        StdDuration::from_secs(5),
-    )
-    .await;
-    assert_filter_matches(&received_filter, &filter);
+    for filter in filters_with_and_without_origin(&filter) {
+        let received_filter = run_pcap_filters_and_recv_single(
+            vec![filter.clone()],
+            pcap_sensors.clone(),
+            peers.clone(),
+            peer_idents.clone(),
+            &mut filter_rx,
+            "pcap sensor",
+            StdDuration::from_secs(5),
+        )
+        .await;
+        assert_filter_matches(&received_filter, &filter);
+    }
 }
 
 #[tokio::test]
@@ -8489,28 +8675,29 @@ async fn process_pcap_extract_filters_sends_to_peer_when_no_local_sensor() {
     const SENSOR: &str = "pcap_peer";
     let filter = build_filter_for_sensor(SENSOR, 10, 20);
 
-    let peer_certs = NODE2.build_certs();
-    let PeerPcapServer {
-        addr: peer_addr,
-        mut filter_rx,
-        ..
-    } = setup_peer_pcap_server(peer_certs).await;
+    for filter in filters_with_and_without_origin(&filter) {
+        let peer_certs = NODE2.build_certs();
+        let PeerPcapServer {
+            addr: peer_addr,
+            mut filter_rx,
+            ..
+        } = setup_peer_pcap_server(peer_certs).await;
 
-    let peers = build_peers_for_sensor(SENSOR, peer_addr);
-    let peer_idents = build_peer_idents(peer_addr, NODE2.server_name());
+        let peers = build_peers_for_sensor(SENSOR, peer_addr);
+        let peer_idents = build_peer_idents(peer_addr, NODE2.server_name());
 
-    let pcap_sensors = new_pcap_sensors();
-    let received_filter = run_pcap_filters_and_recv_single(
-        vec![filter.clone()],
-        pcap_sensors,
-        peers,
-        peer_idents,
-        &mut filter_rx,
-        "peer pcap request",
-        StdDuration::from_secs(5),
-    )
-    .await;
-    assert_filter_matches(&received_filter, &filter);
+        let received_filter = run_pcap_filters_and_recv_single(
+            vec![filter.clone()],
+            new_pcap_sensors(),
+            peers,
+            peer_idents,
+            &mut filter_rx,
+            "peer pcap request",
+            StdDuration::from_secs(5),
+        )
+        .await;
+        assert_filter_matches(&received_filter, &filter);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
