@@ -51,6 +51,11 @@
   주소와 일치하는지 확인하고, 오래된 항목은 `peers`에서 제거합니다. 릴레이는
   서비스 포트와 관계없이 대상 IP로 이름을 찾으며, ASCII 영문자의 대소문자만 다른
   이름은 같은 이름으로 취급합니다. `not a DNS name` 검사는 GraphQL에만 적용됩니다.
+- PCAP 추출 요청에서는 ERROR 수준의 `Requested pcap sensor <sensor> is not
+  connected to this node, and the request came from a peer, so it is not
+  relayed`를 확인합니다. 피어가 이 노드를 해당 센서의 담당으로 알고 요청을
+  릴레이했다는 뜻으로, 센서가 노드 사이를 옮겨 가는 동안 잠시 발생할 수 있습니다.
+  이 요청은 버려지므로 센서가 연결된 뒤 다시 요청합니다.
 
 ## 동작 중이던 프로세스가 종료될 때
 

@@ -67,7 +67,7 @@ use crate::comm::{
     stream_channel_key::StreamChannelKey,
 };
 use crate::datetime::DateTime;
-use crate::graphql::TIMESTAMP_SIZE;
+use crate::graphql::{TIMESTAMP_SIZE, caller::GIGANTO_SERVICE};
 use crate::server::{
     Certs, config_client, config_server, connected_client_display_from_cert,
     extract_cert_from_conn, service_fqdn_from_cert,
@@ -85,6 +85,10 @@ use crate::version_req::version_req;
 pub(crate) const PUBLISH_VERSION_REQ: &str = version_req!();
 /// Names the publish subsystem tracker in the drain progress log.
 const PUBLISH_DRAIN_LABEL: &str = "publish";
+
+/// The body of a `MessageCode::Pcap` request, both as this node reads it and
+/// as it relays it to a peer.
+type PcapRequest = Vec<PcapFilter>;
 
 pub struct Server {
     server_config: ServerConfig,
@@ -413,6 +417,7 @@ async fn handle_connection(
     let cert_chain = extract_cert_from_conn(&connection)?;
     log_connected_client(&cert_chain)?;
     let (service_name, sensor) = service_fqdn_from_cert(&cert_chain)?;
+    let from_peer = service_name == GIGANTO_SERVICE;
 
     let req_stream_name = format!("publish-req-stream-{sensor}-{remote}");
     let spawned = tracker.spawn(req_stream_name.clone(), {
@@ -433,6 +438,7 @@ async fn handle_connection(
                 send,
                 recv,
                 sensor,
+                from_peer,
                 pcap_sensors,
                 stream_direct_channels,
                 peers,
@@ -519,6 +525,7 @@ async fn handle_connection(
                             tls_watch,
                             request_tracker,
                             request_label,
+                            from_peer,
                             request_token,
                         ) => {
                             if let Err(e) = result {
@@ -561,6 +568,7 @@ async fn request_stream(
     mut send: SendStream,
     mut recv: RecvStream,
     conn_sensor: String,
+    from_peer: bool,
     pcap_sensors: PcapSensors,
     stream_direct_channels: StreamDirectChannels,
     peers: Peers,
@@ -598,6 +606,7 @@ async fn request_stream(
                             tls_watch.clone(),
                             &mut send,
                             &conn_sensor,
+                            from_peer,
                             &tracker,
                             &token,
                         )
@@ -727,6 +736,10 @@ fn stream_task_name<T: RequestStreamMessage>(
 /// processing, not that the relay completed, so the relay is best-effort: it
 /// stays tracked, observes cancellation, and reports what it could not deliver
 /// through the log rather than gaining a durable-retry guarantee.
+///
+/// A request that came from a peer (`from_peer`) is served only from this
+/// node's own sensors. While a sensor moves, two nodes can each hold the other
+/// to be in charge, and relaying again would pass the request back and forth.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn process_pcap_extract_filters(
     filters: Vec<PcapFilter>,
@@ -736,6 +749,7 @@ async fn process_pcap_extract_filters(
     tls_watch: TlsWatch,
     resp_send: &mut SendStream,
     owner: &str,
+    from_peer: bool,
     tracker: &TaskTracker,
     token: &CancellationToken,
 ) -> Result<()> {
@@ -782,6 +796,11 @@ async fn process_pcap_extract_filters(
                 if let Err(e) = relayed {
                     debug!("{error_label}: Failed to relay pcap request: {e}");
                 }
+            } else if from_peer {
+                error!(
+                    "{error_label}: Requested pcap sensor {} is not connected to this node, and the request came from a peer, so it is not relayed",
+                    filter.sensor
+                );
             } else if let Some(peer_addr) =
                 peer_in_charge_publish_addr(peers.clone(), &filter.sensor).await
             {
@@ -795,12 +814,13 @@ async fn process_pcap_extract_filters(
                         continue;
                     }
                 };
+                let request: PcapRequest = vec![filter];
                 match request_range_data_to_peer(
                     peer_addr,
                     peer_name.as_str(),
                     &tls_watch,
                     MessageCode::Pcap,
-                    filter,
+                    request,
                     &token,
                 )
                 .await
@@ -1472,6 +1492,7 @@ async fn handle_request(
     tls_watch: TlsWatch,
     tracker: TaskTracker,
     label: String,
+    from_peer: bool,
     token: CancellationToken,
 ) -> Result<()> {
     let (msg_type, msg_buf) = receive_range_data_request(&mut recv).await?;
@@ -2169,7 +2190,7 @@ async fn handle_request(
             }
         }
         MessageCode::Pcap => {
-            let filters = match bincode::deserialize::<Vec<PcapFilter>>(&msg_buf) {
+            let filters = match bincode::deserialize::<PcapRequest>(&msg_buf) {
                 Ok(filters) => filters,
                 Err(e) => {
                     let mut buf = Vec::new();
@@ -2188,6 +2209,7 @@ async fn handle_request(
                 tls_watch.clone(),
                 &mut send,
                 &label,
+                from_peer,
                 &tracker,
                 &token,
             )
