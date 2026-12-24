@@ -327,6 +327,103 @@ fn statistics_export_skips_malformed_records_without_losing_readable_records() {
     }
 }
 
+#[test]
+fn statistics_export_contains_every_stored_core() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+    let store = db.statistics_store().unwrap();
+    let cores = [0, 15, 16, 47, 256, 65_536, u32::MAX];
+    // Each core of a timestamp is written before the lower ones.
+    for timestamp in [2, 1] {
+        for core in cores.into_iter().rev() {
+            insert_statistics_raw_event(&store, timestamp, "src1", core, 7, 10, 20);
+        }
+    }
+    // Outside the time range, between cores that are inside it.
+    insert_statistics_raw_event(&store, 3, "src1", 20, 7, 10, 20);
+    for sensor in ["src", "src10"] {
+        insert_statistics_raw_event(&store, 1, sensor, 30, 7, 10, 20);
+    }
+
+    let mut filter = export_filter_base("statistics");
+    filter.sensor_id = "src1".to_string();
+    filter.time = Some(TimeRange {
+        start: Some(DateTime::from_timestamp_nanos(1)),
+        end: Some(DateTime::from_timestamp_nanos(3)),
+    });
+    let export = |export_type: &str| {
+        let progress_path = dir.path().join("progress.dump");
+        let done_path = dir.path().join("done").with_extension(export_type);
+        super::process_statistics_export(
+            &store,
+            &filter,
+            export_type,
+            ExportClaim {
+                file: fs::File::create(&progress_path).unwrap(),
+                progress_path,
+                done_path: done_path.clone(),
+                remove_on_drop: true,
+            },
+        )
+        .unwrap();
+        fs::read_to_string(done_path).unwrap()
+    };
+    let expected: Vec<_> = [1, 2]
+        .into_iter()
+        .flat_map(|timestamp| cores.map(|core| (format!("0.{timestamp:09}"), core)))
+        .collect();
+
+    let json: Vec<_> = export("json")
+        .lines()
+        .map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(row["sensor"], "src1");
+            (
+                row["time"].as_str().unwrap().to_owned(),
+                u32::try_from(row["core"].as_u64().unwrap()).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(json, expected);
+
+    let csv: Vec<_> = export("csv")
+        .lines()
+        .map(|line| {
+            let mut fields = line.split('\t');
+            let time = fields.next().unwrap().to_owned();
+            assert_eq!(fields.next(), Some("src1"));
+            (time, fields.next().unwrap().parse::<u32>().unwrap())
+        })
+        .collect();
+    assert_eq!(csv, expected);
+}
+
+#[tokio::test]
+async fn statistics_export_publishes_nothing_when_the_core_lookup_fails() {
+    let (logs, _guard) = crate::test_bootroot::capture_logs();
+    let schema = TestSchema::new();
+    let store = schema.db.statistics_store().unwrap();
+    insert_statistics_raw_event(&store, 1, "src1", 0, 1, 100, 1000);
+    schema.db.corrupt_cf_for_test("statistics").unwrap();
+
+    let done = download_file(&start_fixed(&schema, "statistics", "src1").unwrap());
+    let progress = done.with_extension("csv.dump");
+    assert!(progress.exists());
+    schema
+        .top_level_tracker
+        .cancel_and_drain(std::time::Duration::from_secs(30))
+        .await
+        .unwrap();
+    assert!(!done.exists());
+    assert!(!progress.exists());
+    let contents = logs.contents();
+    assert!(contents.contains("Failed to export file"), "{contents}");
+    assert!(
+        contents.contains("failed to look up the statistics cores of sensor src1: Corruption"),
+        "{contents}"
+    );
+}
+
 #[tokio::test]
 async fn export_rejects_log_with_addr_filter() {
     let query = r#"

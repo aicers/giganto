@@ -38,7 +38,6 @@ use crate::{
     storage::{Database, KeyValue, RawEventStore, StorageKey},
 };
 
-pub const MAX_CORE_SIZE: u32 = 16; // Number of queues on the collect device's NIC
 const BYTE_TO_BIT: u128 = 8;
 const STATS_ALLOWED_KINDS: [RawEventKind; 29] = [
     RawEventKind::Conn,
@@ -227,10 +226,14 @@ async fn handle_statistics(
     };
 
     // Configure statistics results by sensor.
+    let store = db.statistics_store()?;
     for sensor in sensors {
+        let cores = store
+            .statistics_cores(sensor)
+            .map_err(|error| statistics_read_error(&error.into(), sensor))?;
         let mut stats_iters = Vec::new();
-        for core in 0..MAX_CORE_SIZE {
-            let stats_iter = get_statistics_iter(&db.statistics_store()?, core, sensor, time);
+        for core in cores {
+            let stats_iter = get_statistics_iter(&store, core, sensor, time);
             let mut peek_stats_iter = stats_iter.peekable();
             if peek_stats_iter.peek().is_some() {
                 stats_iters.push(peek_stats_iter);
@@ -1089,6 +1092,125 @@ mod tests {
                 })
             );
         }
+    }
+
+    /// Inserts one record per `(sensor, core, second, count)`, `second`
+    /// counting from `FIXED_STATISTICS_TIMESTAMP_NANOS`.
+    fn insert_core_counts(schema: &TestSchema, records: &[(&str, u32, i64, u64)]) {
+        let store = schema.db.statistics_store().unwrap();
+        for &(sensor, core, second, count) in records {
+            insert_statistics_raw_event_kind(
+                &store,
+                FIXED_STATISTICS_TIMESTAMP_NANOS + second * 1_000_000_000,
+                sensor,
+                core,
+                60,
+                RawEventKind::Statistics,
+                count,
+                0,
+            );
+        }
+    }
+
+    /// Checks the `(second, count)` pairs `statistics` returns for `sensor`,
+    /// with `time` covering the first two seconds or omitted.
+    async fn assert_core_counts(
+        schema: &TestSchema,
+        sensor: &str,
+        with_time: bool,
+        expected: &[(i64, u64)],
+    ) {
+        let time = if with_time {
+            ", time: { start: \"2024-03-04T05:06:07Z\", end: \"2024-03-04T05:06:09Z\" }"
+        } else {
+            ""
+        };
+        let query = format!(
+            "{{ statistics(sensors: [\"{sensor}\"]{time}) {{
+                sensor stats {{ timestamp detail {{ count }} }}
+            }} }}"
+        );
+        let response = schema.execute(&query).await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        let stats: Vec<_> = expected
+            .iter()
+            .map(|(second, count)| {
+                serde_json::json!({
+                    "timestamp":
+                        (FIXED_STATISTICS_TIMESTAMP_NANOS + second * 1_000_000_000).to_string(),
+                    "detail": [{"count": count.to_string()}]
+                })
+            })
+            .collect();
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            serde_json::json!({"statistics": [{"sensor": sensor, "stats": stats}]}),
+            "sensor: {sensor}, with time: {with_time}"
+        );
+    }
+
+    #[tokio::test]
+    async fn statistics_sums_every_stored_core() {
+        let schema = TestSchema::new_with_ingest_sensors(&["src1", "zero", "src10", "src"]);
+        insert_core_counts(
+            &schema,
+            &[
+                ("src1", 0, 0, 1),
+                ("src1", 15, 0, 20),
+                ("src1", 16, 0, 300),
+                ("src1", 47, 0, 4_000),
+                ("src1", u32::MAX, 0, 50_000),
+                // Core numbers that contain zero bytes.
+                ("zero", 0, 0, 1),
+                ("zero", 256, 0, 20),
+                ("zero", 257, 0, 300),
+                ("zero", 65_536, 0, 4_000),
+                // No core below 16, under a name that extends another one.
+                ("src10", 16, 0, 7),
+                ("src", 48, 0, 8),
+            ],
+        );
+        for (sensor, count) in [("src1", 54_321), ("zero", 4_321), ("src10", 7), ("src", 8)] {
+            for with_time in [true, false] {
+                assert_core_counts(&schema, sensor, with_time, &[(0, count)]).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn statistics_passes_over_cores_outside_the_time_range() {
+        let schema = TestSchema::new();
+        insert_core_counts(
+            &schema,
+            &[
+                ("src1", 0, 2, 1),
+                ("src1", 16, 0, 20),
+                ("src1", 17, -1, 300),
+                ("src1", 47, 0, 4_000),
+                ("src1", 47, 1, 50_000),
+            ],
+        );
+        assert_core_counts(&schema, "src1", true, &[(1, 50_000), (0, 4_020)]).await;
+        assert_core_counts(&schema, "src1", false, &[(2, 1)]).await;
+    }
+
+    #[tokio::test]
+    async fn statistics_reports_a_failed_core_lookup() {
+        let (logs, _guard) = crate::test_bootroot::capture_logs();
+        let schema = TestSchema::new();
+        insert_core_counts(&schema, &[("src1", 0, 0, 1)]);
+        schema.db.corrupt_cf_for_test("statistics").unwrap();
+
+        let response = schema
+            .execute("{ statistics(sensors: [\"src1\"]) { sensor } }")
+            .await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
+        assert_eq!(response.errors[0].message, "failed to read statistics");
+        let contents = logs.contents();
+        assert!(
+            contents.contains("Failed to read statistics error=Corruption"),
+            "{contents}"
+        );
     }
 
     #[test]

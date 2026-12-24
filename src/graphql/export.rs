@@ -60,7 +60,6 @@ use super::{
     endpoint_header::to_hex,
     netflow::{millis_to_secs, tcp_flags},
     network::format_mac,
-    statistics::MAX_CORE_SIZE,
 };
 use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
@@ -3481,10 +3480,14 @@ fn process_statistics_export(
     export_type: &str,
     claim: ExportClaim,
 ) -> Result<String> {
+    let sensor = filter.get_start_key();
+    let cores = store
+        .statistics_cores(sensor)
+        .map_err(|e| anyhow!("failed to look up the statistics cores of sensor {sensor}: {e}"))?;
     let mut iter_vec = Vec::new();
-    for core in 0..MAX_CORE_SIZE {
+    for core in cores {
         let prefix = StorageKey::builder()
-            .start_key(filter.get_start_key())
+            .start_key(sensor)
             .mid_key(Some(core.to_be_bytes().to_vec()))
             .build()
             .key();
