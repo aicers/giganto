@@ -4,11 +4,11 @@
 
 use std::fmt::Display;
 
-use giganto_client::ingest::network::{Dhcpv6, Llmnr, Mdns, Nbns, Ssdp, TcpSyn};
+use giganto_client::ingest::network::{Dhcpv6, Llmnr, Mdns, Nbns, Ndp, Ssdp, TcpSyn};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::*;
+use super::{ndp::ndp_body, *};
 use crate::storage::Database;
 
 const HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -17,8 +17,8 @@ const JA4: &str = "t13d1516h2_8daaf6152771_b186095e22b6";
 /// 2023-11-14T22:13:20.123456789Z.
 const OPERATION_TIME: i64 = 1_700_000_000_123_456_789;
 
-/// The export protocols of the 27 network records.
-const PROTOCOLS: [&str; 27] = [
+/// The export protocols of the 28 network records.
+const PROTOCOLS: [&str; 28] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -46,6 +46,7 @@ const PROTOCOLS: [&str; 27] = [
     "llmnr",
     "nbns",
     "ssdp",
+    "ndp",
 ];
 
 /// Creates a schema that serves a sensor named after each protocol, so that
@@ -130,7 +131,7 @@ macro_rules! store_cases {
     };
 }
 
-/// Stores each of the 27 network records twice: with `capture_origin`, and with
+/// Stores each of the 28 network records twice: with `capture_origin`, and with
 /// an empty origin one nanosecond later.
 pub(crate) fn origin_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -> Vec<RecordCase> {
     macro_rules! origins {
@@ -176,6 +177,7 @@ pub(crate) fn origin_cases(db: &Database, sensor: Option<&str>, timestamp: i64) 
         Llmnr "llmnrRawEvents" "llmnr" "llmnr": origins!(Llmnr, llmnr_body(start));
         Nbns "nbnsRawEvents" "nbns" "nbns": origins!(Nbns, nbns_body(start));
         Ssdp "ssdpRawEvents" "ssdp" "ssdp": origins!(Ssdp, ssdp_body(start));
+        Ndp "ndpRawEvents" "ndp" "ndp": origins!(Ndp, ndp_body(start));
     );
     assert!(cases.iter().map(|case| case.protocol).eq(PROTOCOLS));
     cases

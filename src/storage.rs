@@ -27,7 +27,8 @@ use giganto_client::ingest::{
     netflow::{Netflow5, Netflow9},
     network::{
         Arp, Bootp, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Icmp, Kerberos, Ldap, Llmnr,
-        MalformedDns as ClientMalformedDns, Mdns, Mqtt, Nbns, Nfs, Radius, Rdp, Smb, Ssdp, TcpSyn,
+        MalformedDns as ClientMalformedDns, Mdns, Mqtt, Nbns, Ndp, Nfs, Radius, Rdp, Smb, Ssdp,
+        TcpSyn,
     },
     statistics::Statistics,
     sysmon::{
@@ -61,7 +62,7 @@ use crate::{
     graphql::{RawEventFilter, TIMESTAMP_SIZE},
 };
 
-pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 64] = [
+pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 65] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -122,6 +123,7 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 64] = [
     "llmnr",
     "nbns",
     "ssdp",
+    "ndp",
     "endpoint host state",
     "endpoint amsi",
     "endpoint verdict",
@@ -893,6 +895,20 @@ impl Database {
     /// Returns an error if the ssdp column family cannot be opened.
     pub(crate) fn ssdp_store(&self) -> Result<RawEventStore<'_, Ssdp>> {
         let cf = self.get_cf_handle("ssdp")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for `IPv6` neighbor discovery packets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ndp column family cannot be opened.
+    pub(crate) fn ndp_store(&self) -> Result<RawEventStore<'_, Ndp>> {
+        let cf = self.get_cf_handle("ndp")?;
         Ok(RawEventStore::new(
             &self.db,
             cf,
@@ -6925,6 +6941,35 @@ mod tests {
         let store = db.ssdp_store().unwrap();
         // Receipt time deliberately differs from every key: retention uses keys.
         let bytes = bincode::serialize(&ssdp_body(1)).unwrap();
+        for timestamp in [99, 100, 101] {
+            store
+                .append(&conn_key("sensor", timestamp), &bytes)
+                .unwrap();
+        }
+        super::retain_cleanup_iteration(
+            &db,
+            super::RetentionCutoffs {
+                data: 100,
+                oplog: 100,
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0.as_ref(), conn_key("sensor", 100));
+        assert_eq!(records[1].0.as_ref(), conn_key("sensor", 101));
+        assert!(records.iter().all(|(_, value)| value.as_ref() == bytes));
+    }
+
+    #[test]
+    fn ndp_retention_expires_only_keys_before_the_cutoff() {
+        use crate::graphql::network::tests::ndp::ndp_body;
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "sensor");
+        let store = db.ndp_store().unwrap();
+        // Receipt time deliberately differs from every key: retention uses keys.
+        let bytes = bincode::serialize(&ndp_body(1)).unwrap();
         for timestamp in [99, 100, 101] {
             store
                 .append(&conn_key("sensor", timestamp), &bytes)

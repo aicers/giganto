@@ -1002,6 +1002,20 @@ async fn handle_request(
             )
             .await?;
         }
+        RawEventKind::Ndp => {
+            handle_data(
+                send,
+                recv,
+                RawEventKind::Ndp,
+                Some(NetworkKey::new(&sensor, RequestStreamRecord::Ndp)),
+                sensor,
+                db.ndp_store()?,
+                stream_direct_channels,
+                &token,
+                ack_trans_cnt,
+            )
+            .await?;
+        }
         RawEventKind::Llmnr => {
             handle_data(
                 send,

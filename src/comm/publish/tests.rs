@@ -22,8 +22,8 @@ use giganto_client::{
         netflow::{Netflow5, Netflow9},
         network::{
             Arp, Bootp, CaptureOrigin, Conn, DceRpc, DceRpcContext, Dhcp, Dhcpv6, Dns, Ftp,
-            FtpCommand, Http, Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Nfs,
-            Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
+            FtpCommand, Http, Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Ndp,
+            Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
         },
         sysmon::{
             DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -1931,6 +1931,10 @@ mod fixtures {
             build_expected: build_ssdp_range_expected,
         },
         RangeCaseSpec {
+            kind: "ndp",
+            build_expected: build_ndp_range_expected,
+        },
+        RangeCaseSpec {
             kind: "llmnr",
             build_expected: build_llmnr_range_expected,
         },
@@ -2164,6 +2168,12 @@ mod fixtures {
             validate_payload: Some(validate_csv_payload_with_sensor::<Ssdp>),
         },
         RawEventCase {
+            kind: "ndp",
+            insert: insert_ndp_stream,
+            build_expected: build_expected_response::<Ndp>,
+            validate_payload: Some(validate_csv_payload_with_sensor::<Ndp>),
+        },
+        RawEventCase {
             kind: "llmnr",
             insert: insert_llmnr_stream,
             build_expected: build_expected_response::<Llmnr>,
@@ -2375,15 +2385,23 @@ mod fixtures {
     }
 
     pub(super) fn cluster_raw_event_cases() -> Vec<RawEventCase> {
-        vec![conn_raw_event_case(), log_raw_event_case()]
+        vec![
+            conn_raw_event_case(),
+            network_raw_event_case("ndp"),
+            log_raw_event_case(),
+        ]
     }
 
     pub(super) fn conn_raw_event_case() -> RawEventCase {
+        network_raw_event_case("conn")
+    }
+
+    fn network_raw_event_case(kind: &str) -> RawEventCase {
         NETWORK_RAW_EVENT_CASES
             .iter()
             .copied()
-            .find(|case| case.kind == "conn")
-            .expect("conn raw event case")
+            .find(|case| case.kind == kind)
+            .expect("a network raw event case")
     }
 
     pub(super) async fn assert_raw_event_cases(
@@ -2782,6 +2800,16 @@ mod fixtures {
             timestamp,
             |db| db.ssdp_store().unwrap(),
             insert_ssdp_raw_event,
+        )
+    }
+
+    pub(super) fn insert_ndp_stream(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
+        insert_stream_from_store(
+            db,
+            sensor,
+            timestamp,
+            |db| db.ndp_store().unwrap(),
+            insert_ndp_raw_event,
         )
     }
     pub(super) fn insert_llmnr_stream(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
@@ -3757,6 +3785,14 @@ mod fixtures {
         body.resp_addr = "31.3.245.133".parse().unwrap();
         bincode::serialize(&body).unwrap()
     }
+
+    pub(super) fn gen_ndp_raw_event() -> Vec<u8> {
+        let mut body =
+            crate::graphql::network::tests::ndp::ndp_body(FIXED_RAW_EVENT_START_TIME_NANOS);
+        body.orig_addr = "192.168.4.76".parse().unwrap();
+        body.resp_addr = "31.3.245.133".parse().unwrap();
+        bincode::serialize(&body).unwrap()
+    }
     pub(super) fn gen_llmnr_raw_event() -> Vec<u8> {
         let mut body = crate::graphql::network::tests::llmnr_body(FIXED_RAW_EVENT_START_TIME_NANOS);
         body.resp_addr = "31.3.245.133".parse().unwrap();
@@ -3796,6 +3832,11 @@ mod fixtures {
     ) -> Vec<u8> {
         let body = insert_ssdp_raw_event(&db.ssdp_store().unwrap(), sensor, timestamp);
         build_expected_response::<Ssdp>(&body, timestamp, sensor)
+    }
+
+    pub(super) fn build_ndp_range_expected(db: &Database, sensor: &str, timestamp: i64) -> Vec<u8> {
+        let body = insert_ndp_raw_event(&db.ndp_store().unwrap(), sensor, timestamp);
+        build_expected_response::<Ndp>(&body, timestamp, sensor)
     }
     pub(super) fn build_llmnr_range_expected(
         db: &Database,
@@ -4147,6 +4188,14 @@ mod fixtures {
         timestamp: i64,
     ) -> Vec<u8> {
         insert_network_raw_event(store, sensor, timestamp, gen_ssdp_raw_event)
+    }
+
+    pub(super) fn insert_ndp_raw_event(
+        store: &RawEventStore<Ndp>,
+        sensor: &str,
+        timestamp: i64,
+    ) -> Vec<u8> {
+        insert_network_raw_event(store, sensor, timestamp, gen_ndp_raw_event)
     }
     pub(super) fn insert_llmnr_raw_event(
         store: &RawEventStore<Llmnr>,
@@ -4844,6 +4893,12 @@ mod fixtures {
                 semi_payload: gen_ssdp_raw_event,
                 direct_payload: gen_ssdp_raw_event,
                 insert_db: insert_ssdp_stream,
+            },
+            NetworkStreamCase {
+                record_type: RequestStreamRecord::Ndp,
+                semi_payload: gen_ndp_raw_event,
+                direct_payload: gen_ndp_raw_event,
+                insert_db: insert_ndp_stream,
             },
             NetworkStreamCase {
                 record_type: RequestStreamRecord::Llmnr,
@@ -6031,93 +6086,6 @@ async fn request_stream_semi_supervised_missing_sensor_logs_error() {
                     registered_target_sensors(&harness.stream_direct_channels).await,
                     Vec::<String>::new(),
                     "a subscription that never built a channel key registers nothing"
-                );
-            })
-        })
-        .await;
-    })
-    .await;
-}
-
-/// An `Ndp` subscription is refused with an error that names the kind, sends
-/// nothing, and leaves the other subscriptions of its connection working.
-#[tokio::test(flavor = "current_thread")]
-async fn request_stream_ndp_is_refused_beside_a_working_subscription() {
-    with_log_capture(|log_capture| async move {
-        with_test_harness(|harness| {
-            Box::pin(async move {
-                let request = build_network_semi_supervised_request();
-                let subscribe = |record_type| StreamRequestPayload::SemiSupervised {
-                    record_type,
-                    request: request.clone(),
-                };
-                let publish = &mut harness.publish;
-                send_stream_request(&mut publish.send, subscribe(RequestStreamRecord::Conn))
-                    .await
-                    .unwrap();
-                let mut conn_stream = publish.conn.accept_uni().await.unwrap();
-                assert_eq!(
-                    receive_semi_supervised_stream_start_message(&mut conn_stream)
-                        .await
-                        .unwrap(),
-                    RequestStreamRecord::Conn
-                );
-                let subscribed = registered_target_sensors(&harness.stream_direct_channels).await;
-
-                send_stream_request(&mut publish.send, subscribe(RequestStreamRecord::Ndp))
-                    .await
-                    .unwrap();
-                assert_log_contains(&log_capture, "-Ndp failed: ndp is not served").await;
-                send_stream_request(
-                    &mut publish.send,
-                    StreamRequestPayload::TimeSeriesGenerator {
-                        record_type: RequestStreamRecord::Ndp,
-                        request: build_network_time_series_generator_request(),
-                    },
-                )
-                .await
-                .unwrap();
-                assert_log_contains(
-                    &log_capture,
-                    &format!("-Ndp-{POLICY_ID} failed: ndp is not served"),
-                )
-                .await;
-                assert_eq!(
-                    registered_target_sensors(&harness.stream_direct_channels).await,
-                    subscribed,
-                    "a refused subscription registers nothing"
-                );
-
-                // The subscription made before the refusals still delivers.
-                let timestamp = next_timestamp();
-                let payload = gen_conn_raw_event();
-                notify_direct_stream(
-                    &NetworkKey::new(SENSOR_SEMI_SUPERVISED_ONE, RequestStreamRecord::Conn),
-                    &payload,
-                    timestamp,
-                    SENSOR_SEMI_SUPERVISED_ONE,
-                    &*harness.stream_direct_channels.read().await,
-                )
-                .unwrap();
-                let frame = receive_semi_supervised_data(&mut conn_stream)
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    decode_semi_supervised_frame(&frame),
-                    (timestamp, SENSOR_SEMI_SUPERVISED_ONE.to_string(), payload)
-                );
-
-                // The next stream the server opens is the one of the next
-                // subscription, so the refused ones opened none.
-                send_stream_request(&mut publish.send, subscribe(RequestStreamRecord::Dns))
-                    .await
-                    .unwrap();
-                let mut dns_stream = publish.conn.accept_uni().await.unwrap();
-                assert_eq!(
-                    receive_semi_supervised_stream_start_message(&mut dns_stream)
-                        .await
-                        .unwrap(),
-                    RequestStreamRecord::Dns
                 );
             })
         })
@@ -12018,6 +11986,10 @@ async fn tcp_syn_and_dhcpv6_all_sensor_streams_deliver_both_sensors() {
                 (
                     RequestStreamRecord::Ssdp,
                     gen_ssdp_raw_event as fn() -> Vec<u8>,
+                ),
+                (
+                    RequestStreamRecord::Ndp,
+                    gen_ndp_raw_event as fn() -> Vec<u8>,
                 ),
                 (
                     RequestStreamRecord::Llmnr,

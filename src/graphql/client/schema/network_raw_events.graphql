@@ -1008,6 +1008,33 @@ query NetworkRawEvents(
           channelVlan
           vlan
         }
+        ... on NdpRawEvent {
+          time
+          origAddr
+          respAddr
+          startTime
+          ethSrcMac
+          ethDstMac
+          icmpType
+          icmpCode
+          hopLimit
+          targetAddr
+          linkAddr
+          flags
+          routerLifetime
+          prefixes {
+            prefix
+            length
+            flags
+            validLifetime
+            preferredLifetime
+          }
+          dnsServers
+          mtu
+          inputPort
+          channelVlan
+          vlan
+        }
       }
     }
   }

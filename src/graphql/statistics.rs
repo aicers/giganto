@@ -39,7 +39,7 @@ use crate::{
 };
 
 const BYTE_TO_BIT: u128 = 8;
-const STATS_ALLOWED_KINDS: [RawEventKind; 29] = [
+const STATS_ALLOWED_KINDS: [RawEventKind; 30] = [
     RawEventKind::Conn,
     RawEventKind::Dns,
     RawEventKind::MalformedDns,
@@ -68,6 +68,7 @@ const STATS_ALLOWED_KINDS: [RawEventKind; 29] = [
     RawEventKind::Llmnr,
     RawEventKind::Nbns,
     RawEventKind::Ssdp,
+    RawEventKind::Ndp,
     RawEventKind::HostState,
 ];
 
@@ -164,6 +165,8 @@ pub enum Protocol {
     Nbns,
     /// Simple Service Discovery Protocol messages.
     Ssdp,
+    /// `IPv6` neighbor discovery packets.
+    Ndp,
 }
 
 #[cfg(feature = "storage_diagnostics")]
@@ -198,6 +201,7 @@ impl Protocol {
             Self::Llmnr => "llmnr",
             Self::Nbns => "nbns",
             Self::Ssdp => "ssdp",
+            Self::Ndp => "ndp",
         }
     }
 }
@@ -252,7 +256,7 @@ impl StatisticsQuery {
     /// When provided, `protocols` must contain only the following `RawEventKind`
     /// strings supported by the statistics API: `conn`, `dns`, `malformed_dns`,
     /// `radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
-    /// `ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `mdns`, `llmnr`, `nbns`, `ssdp`, `endpoint_host_state`, or `statistics`.
+    /// `ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `mdns`, `llmnr`, `nbns`, `ssdp`, `ndp`, `endpoint_host_state`, or `statistics`.
     /// Invalid values are rejected at runtime.
     async fn statistics(
         &self,
@@ -1851,6 +1855,7 @@ mod tests {
             Protocol::Llmnr,
             Protocol::Nbns,
             Protocol::Ssdp,
+            Protocol::Ndp,
         ];
 
         for protocol in protocols {
@@ -2193,6 +2198,58 @@ mod tests {
         assert_eq!(detail["eps"], 2.0);
         assert_eq!(detail["count"].as_str().unwrap(), "120");
         assert_eq!(detail["size"].as_str().unwrap(), "0");
+    }
+
+    #[tokio::test]
+    async fn statistics_with_ndp_counts() {
+        let schema = TestSchema::new();
+        insert_statistics_raw_event_kind(
+            &schema.db.statistics_store().unwrap(),
+            FIXED_STATISTICS_TIMESTAMP_NANOS,
+            "src1",
+            0,
+            60,
+            RawEventKind::Ndp,
+            120,
+            0,
+        );
+        for protocols in [r#"protocols: ["ndp"]"#, ""] {
+            let query = format!(
+                r#"{{ statistics(
+                    sensors: ["src1"]
+                    time: {{ start: "2024-03-04T05:06:00Z", end: "2024-03-04T05:06:10Z" }}
+                    {protocols}
+                ) {{ stats {{ detail {{ protocol bps pps eps count size }} }} }} }}"#
+            );
+            let res = schema.execute(&query).await;
+            assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
+            assert_eq!(
+                res.data.into_json().unwrap(),
+                serde_json::json!({"statistics": [{"stats": [{"detail": [{
+                    "protocol": "Ndp", "bps": null, "pps": null, "eps": 2.0,
+                    "count": "120", "size": "0"
+                }]}]}]}),
+                "{protocols}"
+            );
+        }
+    }
+
+    #[cfg(feature = "storage_diagnostics")]
+    #[tokio::test]
+    async fn count_by_protocol_counts_ndp() {
+        let schema = TestSchema::new();
+        let store = schema.db.ndp_store().unwrap();
+        for time in 1..=3_i64 {
+            let mut key = b"src1\0".to_vec();
+            key.extend_from_slice(&time.to_be_bytes());
+            store.append(&key, b"record").unwrap();
+        }
+        let res = schema.execute("{ countByProtocol(protocol: NDP) }").await;
+        assert!(res.errors.is_empty(), "GraphQL errors: {:?}", res.errors);
+        assert_eq!(
+            res.data.into_json().unwrap(),
+            serde_json::json!({"countByProtocol": "3"})
+        );
     }
     #[tokio::test]
     async fn statistics_with_llmnr_counts() {

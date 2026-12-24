@@ -16,6 +16,7 @@ use crate::graphql::{
 };
 use crate::storage::RawEventStore;
 
+pub(crate) mod ndp;
 pub(crate) mod record_format;
 
 const FIXED_TIME1: &str = "2026-01-01T00:00:00Z";
@@ -9292,6 +9293,16 @@ async fn merged_query_read_errors_for_every_kind() {
             let mut key = b"src 1\0".to_vec();
             key.extend_from_slice(&time.to_be_bytes());
             s.append(&key, &bincode::serialize(&dhcpv6_body(time)).unwrap())
+                .unwrap();
+        }
+    );
+    check_kind!(
+        giganto_client::ingest::network::Ndp,
+        ndp_store,
+        |s: &RawEventStore<giganto_client::ingest::network::Ndp>| {
+            let mut key = b"src 1\0".to_vec();
+            key.extend_from_slice(&time.to_be_bytes());
+            s.append(&key, &bincode::serialize(&ndp::ndp_body(time)).unwrap())
                 .unwrap();
         }
     );

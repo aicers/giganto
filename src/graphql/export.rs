@@ -33,7 +33,7 @@ use giganto_client::{
         netflow::{Netflow5, Netflow9},
         network::{
             Arp, Bootp, CaptureOrigin, Conn, DceRpc, Dhcp, Dhcpv6, Dns, DnsEdns, DnsResourceRecord,
-            Ftp, Http, Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm,
+            Ftp, Http, Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Ndp, Nfs, Ntlm,
             Qclass, Qtype, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
         },
         statistics::{ChannelStatistics, Statistics},
@@ -76,7 +76,7 @@ use crate::{
     },
 };
 
-const ADDRESS_PROTOCOL: [&str; 28] = [
+const ADDRESS_PROTOCOL: [&str; 29] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -102,6 +102,7 @@ const ADDRESS_PROTOCOL: [&str; 28] = [
     "llmnr",
     "nbns",
     "ssdp",
+    "ndp",
     "radius",
     "icmp",
     "network connect",
@@ -872,6 +873,29 @@ struct SsdpJsonOutput {
     eth_src_mac: Option<String>,
     start_line: String,
     headers: Vec<giganto_client::ingest::network::SsdpHeader>,
+    #[serde(flatten)]
+    origin: CaptureOrigin,
+}
+
+#[derive(Serialize, Debug)]
+struct NdpJsonOutput {
+    time: String,
+    sensor: String,
+    orig_addr: String,
+    resp_addr: String,
+    start_time: i64,
+    eth_src_mac: Option<String>,
+    eth_dst_mac: Option<String>,
+    icmp_type: u8,
+    icmp_code: u8,
+    hop_limit: u8,
+    target_addr: Option<String>,
+    link_addr: Option<String>,
+    flags: u8,
+    router_lifetime: Option<u16>,
+    prefixes: Vec<giganto_client::ingest::network::NdpPrefix>,
+    dns_servers: Vec<String>,
+    mtu: Option<u32>,
     #[serde(flatten)]
     origin: CaptureOrigin,
 }
@@ -2346,6 +2370,31 @@ impl JsonOutput<SsdpJsonOutput> for Ssdp {
     }
 }
 
+impl JsonOutput<NdpJsonOutput> for Ndp {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<NdpJsonOutput> {
+        Ok(NdpJsonOutput {
+            time,
+            sensor,
+            orig_addr: self.orig_addr.to_string(),
+            resp_addr: self.resp_addr.to_string(),
+            start_time: self.start_time,
+            eth_src_mac: self.eth_src_mac.map(format_mac),
+            eth_dst_mac: self.eth_dst_mac.map(format_mac),
+            icmp_type: self.icmp_type,
+            icmp_code: self.icmp_code,
+            hop_limit: self.hop_limit,
+            target_addr: self.target_addr.map(|addr| addr.to_string()),
+            link_addr: self.link_addr.map(format_mac),
+            flags: self.flags,
+            router_lifetime: self.router_lifetime,
+            prefixes: self.prefixes.clone(),
+            dns_servers: self.dns_servers.iter().map(ToString::to_string).collect(),
+            mtu: self.mtu,
+            origin: self.origin.clone(),
+        })
+    }
+}
+
 impl JsonOutput<LlmnrJsonOutput> for Llmnr {
     fn convert_json_output(&self, time: String, sensor: String) -> Result<LlmnrJsonOutput> {
         Ok(LlmnrJsonOutput {
@@ -3541,6 +3590,7 @@ fn export_by_protocol(
         "mdns" => spawn_export!(mdns_store, process_export),
         "nbns" => spawn_export!(nbns_store, process_export),
         "ssdp" => spawn_export!(ssdp_store, process_export),
+        "ndp" => spawn_export!(ndp_store, process_export),
         "dhcpv6" => spawn_export!(dhcpv6_store, process_export),
         "radius" => spawn_export!(radius_store, process_export),
         "icmp" => spawn_export!(icmp_store, process_export),

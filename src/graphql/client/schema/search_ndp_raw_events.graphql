@@ -1,0 +1,3 @@
+query SearchNdpRawEvents($filter: SearchFilter!) {
+  searchNdpRawEvents(filter: $filter)
+}

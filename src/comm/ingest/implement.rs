@@ -7,7 +7,8 @@ use giganto_client::ingest::{
     netflow::{Netflow5, Netflow9},
     network::{
         Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, Llmnr,
-        MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
+        MalformedDns, Mdns, Mqtt, Nbns, Ndp, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn,
+        Tls,
     },
     statistics::Statistics,
     sysmon::{
@@ -781,6 +782,30 @@ impl EventFilter for Arp {
     }
     fn resp_addr(&self) -> Option<IpAddr> {
         Some(self.target_ip)
+    }
+    fn orig_port(&self) -> Option<u16> {
+        None
+    }
+    fn resp_port(&self) -> Option<u16> {
+        None
+    }
+    fn log_level(&self) -> Option<String> {
+        None
+    }
+    fn log_contents(&self) -> Option<String> {
+        None
+    }
+}
+
+impl EventFilter for Ndp {
+    fn data_type(&self) -> String {
+        "ndp".to_string()
+    }
+    fn orig_addr(&self) -> Option<IpAddr> {
+        Some(self.orig_addr)
+    }
+    fn resp_addr(&self) -> Option<IpAddr> {
+        Some(self.resp_addr)
     }
     fn orig_port(&self) -> Option<u16> {
         None
