@@ -98,8 +98,11 @@ fn current_applied_generation(slot: &SharedClientConfig) -> u64 {
 
 // The `PEER_VERSION_REQ` defines the compatibility range for Giganto instances in a cluster.
 // Its lower bound follows the crate's minor release, so a release refuses peers of earlier minor
-// releases, and the Gigantos of one cluster therefore run the same minor release. A later release
-// that must keep accepting an earlier one replaces the derived lower bound with a literal.
+// releases, and the Gigantos of one cluster therefore run the same minor release. They must: a node
+// forwards GraphQL queries to its peers with every field it knows, and a peer that does not know
+// one refuses the whole query. A change to the GraphQL schema of forwarded queries therefore needs
+// a new minor release. Only the accepting side checks the version, so it takes both nodes' ranges
+// to keep them apart.
 // The upper bound is derived too, so a release pull request needs no hand edit.
 pub(crate) const PEER_VERSION_REQ: &str = version_req!();
 const PEER_RETRY_INTERVAL: u64 = 5;
@@ -2965,10 +2968,13 @@ pub mod tests {
             "{PROTOCOL_VERSION} must be admitted"
         );
         let previous_minor = crate::version_req::previous_minor_version();
-        assert!(
-            !req.matches(&previous_minor),
-            "{previous_minor} must be refused"
-        );
+        let its_last_patch = semver::Version {
+            patch: u64::MAX,
+            ..previous_minor.clone()
+        };
+        for refused in [previous_minor, its_last_patch] {
+            assert!(!req.matches(&refused), "{refused} must be refused");
+        }
     }
 
     #[test]

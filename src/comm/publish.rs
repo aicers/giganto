@@ -77,12 +77,12 @@ use crate::tls_reload::{self, TlsWatch};
 use crate::version_req::version_req;
 
 // The `PUBLISH_VERSION_REQ` defines the versions a publish client (a sensor, an analysis service
-// or a peer Giganto) may announce. Its lower bound follows the crate's minor release, so a release
-// refuses clients of earlier minor releases, and a client must announce a version within the
-// range. A later release that must keep accepting an earlier one replaces the derived lower bound
-// with a literal.
-// The upper bound is derived too, so a release pull request needs no hand edit.
-pub(crate) const PUBLISH_VERSION_REQ: &str = version_req!();
+// or a peer Giganto) may announce, and a client must announce a version within the range. Its lower
+// bound is a literal, because what these clients exchange with Giganto has not changed since
+// 0.42.0: those made for 0.42 need no new build for this release. A change to it makes the lower
+// bound follow the crate's minor release again. `PEER_VERSION_REQ` keeps out earlier peers.
+// The upper bound is derived, so a release pull request needs no hand edit.
+pub(crate) const PUBLISH_VERSION_REQ: &str = version_req!("0.42.0");
 /// Names the publish subsystem tracker in the drain progress log.
 const PUBLISH_DRAIN_LABEL: &str = "publish";
 
