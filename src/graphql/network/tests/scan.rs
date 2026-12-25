@@ -1,7 +1,7 @@
 //! `scanLimit` of the network record queries: what it counts, where a query
 //! stops, and how the next one goes on.
 
-use giganto_client::ingest::network::Ndp;
+use giganto_client::ingest::network::{CommunityId, Ndp};
 use serde_json::Value;
 
 #[cfg(feature = "cluster")]
@@ -145,6 +145,39 @@ const FILTERS: [&str; 2] = [
     // record as a further page. One with a limit does not.
     r#"origAddr: { start: "10.0.0.1", end: "10.0.0.2" }"#,
 ];
+
+/// Returns the Community IDs of the records of `store_records` that have the
+/// given originator, by ascending kind number.
+fn community_ids(orig_addr: &str) -> [String; 3] {
+    let orig_addr: IpAddr = orig_addr.parse().unwrap();
+    macro_rules! id {
+        ($record:ident, $body:expr) => {
+            $record { orig_addr, ..$body }.community_id(0).unwrap()
+        };
+    }
+    [
+        id!(Conn, create_conn_body(None, None, None, None)),
+        id!(Dns, dns_body()),
+        id!(Ndp, ndp_body(FIXED_TIME1_NANOS)),
+    ]
+}
+
+/// Returns conditions on the session of a record, each of which the matching
+/// records meet alone.
+fn session_filters() -> [String; 3] {
+    let detections = |orig_addr| {
+        let entries = community_ids(orig_addr).map(|id| {
+            format!(r#"{{ communityId: "{id}", inputPort: "", times: ["{FIXED_TIME1}"] }}"#)
+        });
+        format!("detections: [{}]", entries.join(", "))
+    };
+    [
+        detections("10.0.0.1"),
+        format!("{}, detectionsMode: EXCLUDE", detections("10.0.0.2")),
+        r#"direction: OUTBOUND, internalNetworks: [{ start: "10.0.0.1", end: "10.0.0.1" }]"#
+            .to_string(),
+    ]
+}
 
 /// Records of three kinds as (time, kind number, state), in ascending order.
 /// They share timestamps, and records that do not match or cannot be decoded
@@ -300,6 +333,10 @@ async fn assert_limited_scan(
 async fn limited_scans_join_to_the_unlimited_result() {
     let schema = TestSchema::new();
     store_records(&schema.db, &RECORDS);
+    let session_filters = session_filters();
+    let filters = FILTERS
+        .into_iter()
+        .chain(session_filters.iter().map(String::as_str));
     // The whole range starts and ends with records that do not match, the
     // other one with matching ones.
     let part = format!(
@@ -324,7 +361,7 @@ async fn limited_scans_join_to_the_unlimited_result() {
                 })
                 .collect();
             for forward in [true, false] {
-                for filter in FILTERS {
+                for filter in filters.clone() {
                     let filter = format!("{filter}, {range}");
                     for limit in 1..=records.len() + 1 {
                         for size in PAGE_SIZES {
@@ -346,7 +383,15 @@ async fn a_scan_stops_only_at_the_limit() {
     let states = [Miss, Miss, Match, Miss, Match, Undecodable, Miss, Match];
     let records: Vec<_> = (0..).zip(states).map(|(i, state)| (i, 0, state)).collect();
     store_records(&schema.db, &records);
-    let filter = "vlans: [10]";
+    let [conn_id, ..] = community_ids("10.0.0.1");
+    for filter in ["vlans: [10]", &format!(r#"communityId: "{conn_id}""#)] {
+        assert_stops(&schema, filter).await;
+    }
+}
+
+/// Asserts where a query with `filter` stops over the records of
+/// `a_scan_stops_only_at_the_limit`.
+async fn assert_stops(schema: &TestSchema, filter: &str) {
     for (size, limit, matches, more, stop) in [
         // Before the first match, also when nothing is found.
         (1, 2, &[][..], true, Some(1)),
@@ -374,18 +419,18 @@ async fn a_scan_stops_only_at_the_limit() {
                 flags: (more, false),
                 stop: stop.map(|index| (cursor(index), time(index))),
             };
-            let page = page(&schema, root, SENSOR, filter, &arguments, true).await;
+            let page = page(schema, root, SENSOR, filter, &arguments, true).await;
             assert_eq!(page, expected, "{root} {arguments}");
         }
     }
     // The page's own cursor goes on with the match that did not fit.
     let after = arguments(true, 1, Some(&cursor(SENSOR, 2)));
-    let next = page(&schema, "connRawEvents", SENSOR, filter, &after, true).await;
+    let next = page(schema, "connRawEvents", SENSOR, filter, &after, true).await;
     assert_eq!(next.cursors, [cursor(SENSOR, 4)]);
     // No match is left after the last record of the range.
     let ended = "first: 1, scanLimit: 1, after: ";
     let ended = format!(r#"{ended}"{}""#, cursor(SENSOR, 6));
-    let page = page(&schema, "connRawEvents", SENSOR, filter, &ended, true).await;
+    let page = page(schema, "connRawEvents", SENSOR, filter, &ended, true).await;
     assert_eq!((page.flags, page.stop), ((false, false), None));
 }
 
@@ -395,7 +440,7 @@ async fn limits_join_with_every_condition_and_kind() {
     let schema = TestSchema::new();
     store_variants(&schema.db, SENSOR);
     let all = ALL.len() * KIND_NUMBERS.len();
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         same("", ALL),
         same("vlans: [10]", &[0, 5]),
         same(
@@ -407,6 +452,10 @@ async fn limits_join_with_every_condition_and_kind() {
         same(
             r#"vlans: [100, 10], origAddr: { start: "10.0.0.2", end: "10.0.0.3" }"#,
             &[1, 5],
+        ),
+        same(
+            r#"direction: OUTBOUND, internalNetworks: [{ start: "10.0.0.1", end: "10.0.0.1" }], detections: [], detectionsMode: EXCLUDE"#,
+            &[0, 2, 4, 6],
         ),
     ];
     for case in &cases {
