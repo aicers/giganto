@@ -4008,6 +4008,169 @@ async fn stale_disconnect_after_customer_cleanup_does_not_recreate_sensor() {
     harness.shutdown(b"done").await;
 }
 
+/// A connecting sensor writes its `sensors` row under the lock of the
+/// connected sensors, as customer data deletion checks and deletes it, so a
+/// deletion never removes the row of a sensor it does not see connected yet.
+#[tokio::test]
+async fn a_connecting_sensor_writes_its_row_under_the_runtime_lock() {
+    let harness = TestHarness::new().await;
+    let sensor = "connecting_pcap";
+    let store = harness.db.sensors_store().unwrap();
+    let pcap = new_pcap_sensors();
+    let ingest = new_ingest_sensors(&harness.db);
+    let runtime = new_runtime_ingest_sensors();
+    let mut live = std::collections::HashMap::new();
+
+    let deletion = runtime.write().await;
+    let mut connect = Box::pin(super::apply_sensor_update(
+        (
+            sensor.to_string(),
+            DateTime::now(),
+            super::ConnState::Connected,
+            true,
+            harness.client.conn.clone(),
+        ),
+        &mut live,
+        &store,
+        &pcap,
+        &ingest,
+        &runtime,
+        None,
+    ));
+    assert!(futures_util::poll!(&mut connect).is_pending());
+    assert!(!store.sensor_list().contains(sensor));
+    assert!(!ingest.read().await.contains(sensor));
+
+    drop(deletion);
+    connect.await;
+    assert!(store.sensor_list().contains(sensor));
+    assert!(runtime.read().await.contains_key(sensor));
+    assert!(ingest.read().await.contains(sensor));
+    harness.shutdown(b"done").await;
+}
+
+/// A deletion by a period with an end leaves a connected sensor connected:
+/// its next records are stored and streamed over the same connection.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_deletion_by_an_ended_period_leaves_the_connection_and_its_streams() {
+    use crate::{
+        cancellation::TaskTracker,
+        graphql::{
+            customer_deletion::{
+                DeletionOutcome, WorkerOutcome, start_customer_deletion_worker_from_stored_job,
+            },
+            network::tests::arp_body,
+        },
+        storage::{
+            CustomerDataDeletion, CustomerDataDeletionStatus,
+            deletion_coordination::CustomerDeletionCoordinator,
+            sensor_periods::{DeletionPeriod, SensorDeletionPeriods},
+        },
+    };
+
+    const CUSTOMER_ID: u32 = 1;
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let sensor = test_sensor_name();
+    let (subscriber, mut subscription) =
+        crate::comm::stream_channel::stream_channel("test".to_string());
+    let channels = harness.server.stream_direct_channels.clone();
+    channels.write().await.insert(
+        StreamChannelKey::SemiSupervised {
+            publisher_sensor: "arp-subscriber".to_string(),
+            target_sensor: sensor.clone(),
+            record_type: RequestStreamRecord::Arp,
+        },
+        subscriber,
+    );
+    let runtime = new_runtime_ingest_sensors();
+    runtime
+        .write()
+        .await
+        .insert(sensor.clone(), DateTime::now());
+    let pcap = new_pcap_sensors();
+    pcap.write().await.insert(sensor.clone(), Vec::new());
+    let ingest = new_ingest_sensors(&harness.db);
+    ingest.write().await.insert(sensor.clone());
+
+    let timestamp = next_timestamp();
+    let body = bincode::serialize(&arp_body(timestamp)).unwrap();
+    let (mut send, mut recv) = harness.open_bi().await;
+    send_record_header(&mut send, RawEventKind::Arp)
+        .await
+        .unwrap();
+    send_batch_and_receive_ack(&mut send, &mut recv, &[(timestamp, body.clone())]).await;
+    subscription.try_recv().expect("streamed before");
+
+    let job = CustomerDataDeletion {
+        service_fqdn_list: Vec::new(),
+        requested_at: timestamp,
+        status: CustomerDataDeletionStatus::InProgress,
+        completed_at: None,
+        error: None,
+        periodic_time_series_ids: Vec::new(),
+    };
+    harness
+        .db
+        .customer_deletion_job_store()
+        .unwrap()
+        .create(CUSTOMER_ID, &job)
+        .unwrap();
+    let period = DeletionPeriod {
+        start: i64::MIN,
+        end: Some(timestamp + 1),
+    };
+    let outcome = start_customer_deletion_worker_from_stored_job(
+        &TaskTracker::new(),
+        Arc::new(CustomerDeletionCoordinator::new())
+            .begin_deletion(CUSTOMER_ID)
+            .unwrap(),
+        harness.db.clone(),
+        CUSTOMER_ID,
+        job,
+        Vec::new(),
+        vec![SensorDeletionPeriods::new(sensor.clone(), vec![period])],
+        Arc::new(crate::comm::endpoint::EndpointFlows::new(
+            harness.db.clone(),
+        )),
+        ingest.clone(),
+        runtime.clone(),
+        pcap.clone(),
+        channels.clone(),
+        None,
+    )
+    .unwrap()
+    .await
+    .unwrap();
+    assert!(matches!(
+        outcome,
+        DeletionOutcome::StatusPersisted(WorkerOutcome::Succeeded)
+    ));
+    assert_eq!(
+        stored_timestamps_and_values(&harness.db.arp_store().unwrap()),
+        []
+    );
+    assert!(runtime.read().await.contains_key(&sensor));
+    assert!(pcap.read().await.contains_key(&sensor));
+    assert!(ingest.read().await.contains(&sensor));
+
+    let next = timestamp + 1;
+    assert_eq!(
+        send_batch_and_receive_ack(&mut send, &mut recv, &[(next, body.clone())]).await,
+        next
+    );
+    assert_eq!(
+        stored_timestamps_and_values(&harness.db.arp_store().unwrap()),
+        [(next, body.clone())]
+    );
+    assert_eq!(
+        decode_semi_supervised_frame(&subscription.try_recv().expect("streamed after")),
+        (next, sensor, body)
+    );
+    send.finish().unwrap();
+    harness.shutdown(b"done").await;
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn overlapping_real_pcap_connections_keep_live_publish_connection() {

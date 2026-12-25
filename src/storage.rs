@@ -3,6 +3,7 @@
 pub mod deletion_coordination;
 pub(crate) mod endpoint;
 mod migration;
+pub(crate) mod sensor_periods;
 
 use std::{
     collections::HashSet,
@@ -329,6 +330,7 @@ impl Database {
         cfs_name.push(endpoint::ENDPOINT_LAST_RECEIVED_CF);
         cfs_name.push(endpoint::ENDPOINT_BLOCKED_CF);
         cfs_name.push(endpoint::ENDPOINT_DELETION_JOBS_CF);
+        cfs_name.push(sensor_periods::SENSOR_DELETION_PERIODS_CF);
 
         let cfs = cfs_name
             .into_iter()
@@ -2381,10 +2383,19 @@ fn retain_cleanup_iteration(
 /// Returns the byte ranges containing timestamps strictly below `cutoff`,
 /// compared as signed integers, including any suffix after the timestamp.
 ///
+/// `prefix` is empty for 16-byte operation log keys, or ends in a separator.
+fn expired_timestamp_ranges(prefix: &[u8], cutoff: i64) -> Vec<(Vec<u8>, Vec<u8>)> {
+    timestamp_ranges(prefix, i64::MIN, Some(cutoff))
+}
+
+/// Returns the byte ranges containing the timestamps from `start` up to but
+/// not including `end`, or all from `start` on without an `end`, compared as
+/// signed integers, including any suffix after the timestamp.
+///
 /// Two's-complement timestamps sort with all non-negative values first and
 /// negative values second. Each half therefore needs its own range.
 /// `prefix` is empty for 16-byte operation log keys, or ends in a separator.
-fn expired_timestamp_ranges(prefix: &[u8], cutoff: i64) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn timestamp_ranges(prefix: &[u8], start: i64, end: Option<i64>) -> Vec<(Vec<u8>, Vec<u8>)> {
     const OPLOG_RANGE_END: [u8; 17] = [0xFF; 17];
 
     let timestamp_key = |timestamp: i64| {
@@ -2393,21 +2404,30 @@ fn expired_timestamp_ranges(prefix: &[u8], cutoff: i64) -> Vec<(Vec<u8>, Vec<u8>
         key
     };
     let mut ranges = Vec::with_capacity(2);
-    if cutoff > 0 {
-        ranges.push((timestamp_key(0), timestamp_key(cutoff)));
+    let first = start.max(0);
+    if end.is_none_or(|end| end > first) {
+        // The key of `i64::MIN` follows every key of `i64::MAX`.
+        ranges.push((timestamp_key(first), timestamp_key(end.unwrap_or(i64::MIN))));
     }
-    if cutoff >= 0 {
-        let mut end = prefix.to_vec();
-        if let Some(last) = end.last_mut() {
-            debug_assert_eq!(*last, 0x00);
-            *last += 1;
-        } else {
-            // Longer than every operation log key, even one of all 0xFF.
-            end.extend_from_slice(&OPLOG_RANGE_END);
+    if start < 0 {
+        match end {
+            Some(end) if end < 0 => {
+                if start < end {
+                    ranges.push((timestamp_key(start), timestamp_key(end)));
+                }
+            }
+            _ => {
+                let mut after_last = prefix.to_vec();
+                if let Some(last) = after_last.last_mut() {
+                    debug_assert_eq!(*last, 0x00);
+                    *last += 1;
+                } else {
+                    // Longer than every operation log key, even one of all 0xFF.
+                    after_last.extend_from_slice(&OPLOG_RANGE_END);
+                }
+                ranges.push((timestamp_key(start), after_last));
+            }
         }
-        ranges.push((timestamp_key(i64::MIN), end));
-    } else if cutoff > i64::MIN {
-        ranges.push((timestamp_key(i64::MIN), timestamp_key(cutoff)));
     }
     ranges
 }
@@ -3258,11 +3278,11 @@ mod tests {
             assert_eq!(checked_db, 3);
             assert_eq!(
                 checked_cf,
-                // The customer deletion jobs and the seven endpoint families
-                // are in neither list.
+                // The customer deletion jobs, the sensor periods stored beside
+                // them and the seven endpoint families are in neither list.
                 3 * (RAW_DATA_COLUMN_FAMILY_NAMES.len()
                     + super::META_DATA_COLUMN_FAMILY_NAMES.len()
-                    + 8)
+                    + 9)
             );
             drop(db);
         }

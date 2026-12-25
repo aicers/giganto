@@ -685,9 +685,21 @@ async fn recover_inprogress_deletions(
                 break;
             }
         };
+        let sensor_periods = match database.sensor_deletion_periods(customer_id) {
+            Ok(sensor_periods) => sensor_periods,
+            Err(error) => {
+                error!(
+                    customer_id,
+                    "Could not read the sensor periods of the recovered customer data deletion: \
+                     {error:#}"
+                );
+                break;
+            }
+        };
         info!(
             customer_id,
             target_count = job.service_fqdn_list.len(),
+            sensor_period_target_count = sensor_periods.len(),
             periodic_time_series_count = job.periodic_time_series_ids.len(),
             endpoint_count = endpoint_ids.len(),
             requested_at = job.requested_at,
@@ -700,6 +712,7 @@ async fn recover_inprogress_deletions(
             customer_id,
             job,
             endpoint_ids,
+            sensor_periods,
             Arc::clone(endpoint_flows),
             ingest_sensors.clone(),
             runtime_ingest_sensors.clone(),
@@ -2981,6 +2994,135 @@ mod tests {
         assert!(database.is_endpoint_blocked(deleted).expect("read"));
     }
 
+    /// A job interrupted by a restart resumes with the names and periods
+    /// stored with it, except that a period without an end then ends when the
+    /// deletion was requested: what a later owner of the name stored since
+    /// stays. Running it once more changes nothing.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn recovery_deletes_by_the_periods_stored_with_the_job() {
+        use crate::{
+            datetime::DateTime,
+            storage::sensor_periods::{DeletionPeriod, SensorDeletionPeriods},
+        };
+
+        const CUSTOMER_ID: u32 = 45;
+        const REQUESTED_AT: i64 = 1_000;
+        let whole = "piglet.whole.example.test";
+        let ended = "piglet.ended.example.test";
+        let going_on = "piglet.goingon.example.test";
+        let after = "piglet.after.example.test";
+        let times = [-5, 10, 20, REQUESTED_AT - 1, REQUESTED_AT, REQUESTED_AT + 1];
+        let record_key =
+            |sensor: &str, time: i64| [sensor.as_bytes(), &[0], &time.to_be_bytes()].concat();
+        let period = |start, end| DeletionPeriod { start, end };
+        let periods = [
+            SensorDeletionPeriods::new(
+                ended.to_string(),
+                vec![period(i64::MIN, Some(0)), period(20, Some(21))],
+            ),
+            SensorDeletionPeriods::new(
+                going_on.to_string(),
+                vec![period(-5, Some(-4)), period(20, None)],
+            ),
+            // Starts after the request, so nothing of it is left to delete.
+            SensorDeletionPeriods::new(after.to_string(), vec![period(REQUESTED_AT + 1, None)]),
+        ];
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let database = storage::Database::open(dir.path(), &storage::DbOptions::default())
+                .expect("open database");
+            for sensor in [whole, ended, going_on, after] {
+                database
+                    .sensors_store()
+                    .expect("open sensor store")
+                    .insert(sensor, DateTime::now())
+                    .expect("register the sensor");
+                for time in times {
+                    database
+                        .put_cf_for_test("conn", &record_key(sensor, time), b"record")
+                        .expect("seed a record");
+                }
+            }
+            database
+                .set_sensor_deletion_periods(CUSTOMER_ID, &periods)
+                .expect("seed the job's periods");
+            database
+                .customer_deletion_job_store()
+                .expect("open job store")
+                .create(CUSTOMER_ID, &in_progress_job(whole, REQUESTED_AT))
+                .expect("seed interrupted job");
+            database.shutdown().expect("shut down");
+        }
+
+        let database = storage::Database::open(dir.path(), &storage::DbOptions::default())
+            .expect("reopen database");
+        for _ in 0..2 {
+            let state = recovery_state(&database);
+            // The name's next owner is connected already.
+            state
+                .1
+                .write()
+                .await
+                .insert(going_on.to_string(), DateTime::now());
+            let store = database.customer_deletion_job_store().expect("job store");
+            let mut job = store.get(CUSTOMER_ID).expect("read").expect("the job");
+            job.status = storage::CustomerDataDeletionStatus::InProgress;
+            store.update(CUSTOMER_ID, &job).expect("interrupt it");
+
+            recover_with_state(
+                &database,
+                &TaskTracker::new(),
+                &Arc::new(CustomerDeletionCoordinator::new()),
+                &state,
+                None,
+            )
+            .await
+            .expect("recover interrupted deletion");
+
+            let recovered = store.get(CUSTOMER_ID).expect("read").expect("the job");
+            assert_eq!(
+                recovered.status,
+                storage::CustomerDataDeletionStatus::Succeeded
+            );
+            assert_eq!(recovered.requested_at, REQUESTED_AT);
+            assert_eq!(
+                database
+                    .sensor_deletion_periods(CUSTOMER_ID)
+                    .expect("read the periods"),
+                periods,
+                "the stored periods stay as requested"
+            );
+            let mut left = Vec::new();
+            for (sensor, kept) in [
+                (after, &times[..]),
+                (
+                    ended,
+                    &[10, REQUESTED_AT - 1, REQUESTED_AT, REQUESTED_AT + 1],
+                ),
+                (going_on, &[10, REQUESTED_AT, REQUESTED_AT + 1]),
+            ] {
+                left.extend(kept.iter().map(|&time| record_key(sensor, time)));
+            }
+            left.sort_unstable();
+            let stored: Vec<_> = database
+                .entries_for_test("conn")
+                .expect("read the records")
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect();
+            assert_eq!(stored, left);
+            assert_eq!(
+                database
+                    .sensors_store()
+                    .expect("open sensor store")
+                    .sensor_list(),
+                [after, ended, going_on].map(String::from).into()
+            );
+            assert!(state.1.read().await.contains_key(going_on));
+        }
+    }
+
     #[tokio::test]
     async fn recovery_preserves_requested_at_and_uses_stored_targets() {
         const CUSTOMER_ID: u32 = 42;
@@ -3352,11 +3494,22 @@ mod tests {
         }
     }
 
-    /// A job whose endpoint IDs cannot be read is not resumed without them:
-    /// recovery stops there, leaves the job `InProgress` and releases the
-    /// store.
+    /// A job whose endpoint IDs or sensor periods cannot be read is not
+    /// resumed without them: recovery stops there, leaves the job
+    /// `InProgress` and releases the store.
     #[tokio::test]
-    async fn a_job_whose_endpoint_ids_cannot_be_read_is_left_in_progress() {
+    async fn a_job_whose_endpoint_ids_or_periods_cannot_be_read_is_left_in_progress() {
+        for unreadable in [
+            storage::endpoint::ENDPOINT_DELETION_JOBS_CF,
+            storage::sensor_periods::SENSOR_DELETION_PERIODS_CF,
+        ] {
+            assert_left_in_progress_when_unreadable(unreadable).await;
+        }
+    }
+
+    /// Recovers a job with an invalid value in the column family `unreadable`
+    /// and asserts that nothing was started.
+    async fn assert_left_in_progress_when_unreadable(unreadable: &str) {
         const CUSTOMER_ID: u32 = 44;
         let dir = tempfile::tempdir().expect("tempdir");
         let database = storage::Database::open(dir.path(), &storage::DbOptions::default())
@@ -3368,12 +3521,8 @@ mod tests {
             .create(CUSTOMER_ID, &in_progress_job(target, 1))
             .expect("seed the job");
         database
-            .put_cf_for_test(
-                storage::endpoint::ENDPOINT_DELETION_JOBS_CF,
-                &CUSTOMER_ID.to_be_bytes(),
-                &[0; 17],
-            )
-            .expect("seed unreadable endpoint IDs");
+            .put_cf_for_test(unreadable, &CUSTOMER_ID.to_be_bytes(), &[1; 17])
+            .expect("seed an unreadable value");
         let tracker = TaskTracker::new();
         let coordination = Arc::new(CustomerDeletionCoordinator::new());
         recover_with_state(

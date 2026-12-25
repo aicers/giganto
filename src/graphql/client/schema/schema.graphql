@@ -4736,7 +4736,7 @@ type Mutation {
 	"""
 	Starts asynchronous deletion of customer-owned data across the Giganto cluster.
 	"""
-	deleteCustomerData(serviceFqdnList: [String!]!, customerId: StringNumberU32!, requestFromPeer: Boolean, periodicTimeSeriesIds: [String!], endpointIds: [String!]): CustomerDataDeletionRequestStatus!
+	deleteCustomerData(serviceFqdnList: [String!]!, customerId: StringNumberU32!, requestFromPeer: Boolean, periodicTimeSeriesIds: [String!], endpointIds: [String!], sensorPeriods: [SensorPeriodsInput!]): CustomerDataDeletionRequestStatus!
 	"""
 	Applies an endpoint active list update, the standard base64 (with
 	padding) of the update's CBOR, with `entryId` as the node's entry ID.
@@ -7080,6 +7080,20 @@ type SecuLogRawEventEdge {
 }
 
 """
+A sensor and the time periods whose records are deleted.
+"""
+input SensorPeriodsInput {
+	"""
+	A service name that begins with `piglet.`.
+	"""
+	sensor: String!
+	"""
+	One or more periods, in any order.
+	"""
+	periods: [TimePeriodInput!]!
+}
+
+"""
 Represents an event extracted from the SMB protocol.
 """
 type SmbRawEvent {
@@ -8180,6 +8194,20 @@ type TcpSynRawEventEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+A time period in nanoseconds since 1970 (UTC).
+"""
+input TimePeriodInput {
+	"""
+	The first time in the period. Without it the period reaches back to the earliest time.
+	"""
+	start: StringNumberI64
+	"""
+	The first time after the period. Without it the period goes on.
+	"""
+	end: StringNumberI64
 }
 
 """
