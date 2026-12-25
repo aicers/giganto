@@ -1018,3 +1018,53 @@ in the `time` range until the page is full and one more match is found, or the
 range ends, so callers should always give a bounded `time`.
 `endpointJournaldEvents` and `endpointAuditdEvents` reject the three fields. The
 query is relayed to the cluster peer that holds the endpoint, filter included.
+
+## Deleting a sensor's records by time periods
+
+`deleteCustomerData` deletes every record of the service names in
+`serviceFqdnList`, whatever its time. A sensor can belong to several customers
+one after the other under the same name. For such a sensor, name the periods in
+which it was the customer's in `sensorPeriods` instead:
+
+```graphql
+mutation {
+  deleteCustomerData(
+    serviceFqdnList: []
+    customerId: "7"
+    sensorPeriods: [
+      {
+        sensor: "piglet.node1.example.com"
+        periods: [{ start: "1767225600000000000", end: "1769904000000000000" }]
+      }
+    ]
+  )
+}
+```
+
+- `sensor` is a service name that begins with `piglet.`. `start` and `end` are
+  nanoseconds since 1970 (UTC). `start` is included and `end` excluded. Without
+  `start` the period reaches back to the earliest time, and without `end` it
+  goes on. Periods may be given in any order, and those that touch or overlap
+  are joined.
+- A record is deleted by the time in its storage key, the one retention uses.
+  For packets it is the time of the request.
+- The sensor's volume statistics are deleted by the same periods. For a
+  `piglet.` name in `serviceFqdnList`, all of them are deleted.
+- A sensor stays known to the node while it has records left. If its last
+  period has an end, it also stays while it is connected, and its connection
+  and streams go on undisturbed. If the last period has no end, its connection
+  state is cleaned up.
+- A deletion interrupted by a restart is resumed with the same periods, but a
+  period without an end then ends at the time of the request.
+- A retry of a failed deletion must name every sensor of the failed one with
+  the same periods. If a restart interrupted that deletion, a period without an
+  end still ends at the time of the interrupted request.
+
+The request is refused as a whole, and nothing is deleted, if a sensor is in
+both lists or twice in `sensorPeriods`, if its name is invalid or does not begin
+with `piglet.`, if it has no periods, or if the end of a period is not after its
+start. `customerDataDeletionResult` lists the names of both lists in
+`serviceFqdnList`.
+
+The periods are stored in a column family of their own, so earlier releases
+cannot open a database this release has opened.

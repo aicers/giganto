@@ -1772,14 +1772,18 @@ async fn apply_sensor_update(
                 .entry(sensor_key.clone())
                 .or_default()
                 .insert(connection_id);
-            if sensor_store.insert(&sensor_key, time_val).is_err() {
-                error!("Failed to append sensor store");
+            {
+                // The row and both sets change under this one lock, under
+                // which customer data deletion decides whether an unconnected
+                // sensor without records loses its row and its place in the
+                // set of sensors.
+                let mut runtime_sensors = runtime_ingest_sensors.write().await;
+                if sensor_store.insert(&sensor_key, time_val).is_err() {
+                    error!("Failed to append sensor store");
+                }
+                runtime_sensors.insert(sensor_key.clone(), time_val);
+                ingest_sensors.write().await.insert(sensor_key);
             }
-            runtime_ingest_sensors
-                .write()
-                .await
-                .insert(sensor_key.clone(), time_val);
-            ingest_sensors.write().await.insert(sensor_key);
             if let Some(notify) = notify_sensor {
                 notify.notify_one();
             }

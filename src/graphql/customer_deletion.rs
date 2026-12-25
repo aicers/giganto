@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::{Context as AnyhowContext, Result as AnyhowResult, anyhow};
 use async_graphql::{
-    Context, ContextSelectionSet, Object, OutputType, Positioned, Result, ServerResult,
-    SimpleObject, Value,
+    Context, ContextSelectionSet, InputObject, Object, OutputType, Positioned, Result,
+    ServerResult, SimpleObject, Value,
     indexmap::IndexMap,
     parser::types::Field,
     registry::{Deprecation, MetaEnumValue, MetaType, MetaTypeId, Registry},
@@ -25,7 +25,7 @@ use uuid::Uuid;
 #[cfg(feature = "cluster")]
 use super::NodeName;
 use super::{
-    StringNumberU32,
+    StringNumberI64, StringNumberU32,
     caller::{GIGANTO_SERVICE, REVIEW_SERVICE, caller_service},
 };
 use crate::{
@@ -39,6 +39,7 @@ use crate::{
     storage::{
         CustomerDataDeletion, CustomerDataDeletionStatus, CustomerDeletionJobStore, Database,
         deletion_coordination::{CustomerDeletionCoordinator, DeletionBlocked, DeletionGuard},
+        sensor_periods::{DeletionPeriod, JobSensorPeriods, STATISTICS_CF, SensorDeletionPeriods},
     },
 };
 #[cfg(feature = "cluster")]
@@ -84,6 +85,30 @@ const PEER_DELETE_CUSTOMER_DATA_WITH_ENDPOINTS_MUTATION: &str = r"
     }
 ";
 
+/// The relayed mutation of a request naming sensor periods, with or without
+/// endpoints. A request naming none is relayed as before `sensorPeriods`
+/// existed.
+#[cfg(feature = "cluster")]
+const PEER_DELETE_CUSTOMER_DATA_WITH_PERIODS_MUTATION: &str = r"
+    mutation DeleteCustomerDataForPeer(
+        $serviceFqdnList: [String!]!
+        $customerId: StringNumberU32!
+        $requestFromPeer: Boolean
+        $periodicTimeSeriesIds: [String!]
+        $endpointIds: [String!]
+        $sensorPeriods: [SensorPeriodsInput!]
+    ) {
+        deleteCustomerData(
+            serviceFqdnList: $serviceFqdnList
+            customerId: $customerId
+            requestFromPeer: $requestFromPeer
+            periodicTimeSeriesIds: $periodicTimeSeriesIds
+            endpointIds: $endpointIds
+            sensorPeriods: $sensorPeriods
+        )
+    }
+";
+
 #[cfg(feature = "cluster")]
 const PEER_CUSTOMER_DATA_DELETION_RESULT_QUERY: &str = r"
     query CustomerDataDeletionResultForPeer(
@@ -104,6 +129,12 @@ const PEER_CUSTOMER_DATA_DELETION_RESULT_QUERY: &str = r"
     }
 ";
 
+/// The prefix of the service names whose records may be deleted by periods.
+const PIGLET_PREFIX: &str = "piglet.";
+
+/// The column families deleted for a `piglet.` name by the time that follows
+/// the name in the key. Its `statistics`, keyed by core before the time, are
+/// deleted too; see [`piglet_column_families_and_statistics`].
 const PIGLET_COLUMN_FAMILIES: [&str; 29] = [
     "conn",
     "dns",
@@ -156,6 +187,54 @@ const REPRODUCE_COLUMN_FAMILIES: [&str; 18] = [
     "netflow5",
     "netflow9",
 ];
+
+/// Returns every column family that holds records deleted for a `piglet.`
+/// name.
+fn piglet_column_families_and_statistics() -> Vec<&'static str> {
+    PIGLET_COLUMN_FAMILIES
+        .into_iter()
+        .chain([STATISTICS_CF])
+        .collect()
+}
+
+/// A time period in nanoseconds since 1970 (UTC).
+#[derive(InputObject)]
+#[cfg_attr(feature = "cluster", derive(serde::Serialize))]
+struct TimePeriodInput {
+    /// The first time in the period. Without it the period reaches back to the earliest time.
+    #[cfg_attr(feature = "cluster", serde(skip_serializing_if = "Option::is_none"))]
+    start: Option<StringNumberI64>,
+    /// The first time after the period. Without it the period goes on.
+    #[cfg_attr(feature = "cluster", serde(skip_serializing_if = "Option::is_none"))]
+    end: Option<StringNumberI64>,
+}
+
+/// A sensor and the time periods whose records are deleted.
+#[derive(InputObject)]
+#[cfg_attr(feature = "cluster", derive(serde::Serialize))]
+struct SensorPeriodsInput {
+    /// A service name that begins with `piglet.`.
+    sensor: String,
+    /// One or more periods, in any order.
+    periods: Vec<TimePeriodInput>,
+}
+
+#[cfg(feature = "cluster")]
+impl From<&SensorDeletionPeriods> for SensorPeriodsInput {
+    fn from(target: &SensorDeletionPeriods) -> Self {
+        Self {
+            sensor: target.sensor().to_string(),
+            periods: target
+                .periods()
+                .iter()
+                .map(|period| TimePeriodInput {
+                    start: (period.start != i64::MIN).then_some(StringNumberI64(period.start)),
+                    end: period.end.map(StringNumberI64),
+                })
+                .collect(),
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "cluster", derive(serde::Deserialize, serde::Serialize))]
@@ -440,10 +519,18 @@ fn local_customer_data_deletion_result(
         CustomerDataDeletionStatus::Failed => CustomerDataDeletionStatusOutput::Failed,
     };
 
+    let mut service_fqdn_list = job.service_fqdn_list;
+    service_fqdn_list.extend(
+        db.sensor_deletion_periods(customer_id)?
+            .requested()
+            .iter()
+            .map(|target| target.sensor().to_string()),
+    );
+
     Ok(Some(CustomerDataDeletionResult {
         customer_id: StringNumberU32(customer_id),
         requested_at: DateTime::from_timestamp_nanos(job.requested_at),
-        service_fqdn_list: job.service_fqdn_list,
+        service_fqdn_list,
         status,
         completed_at: job.completed_at.map(DateTime::from_timestamp_nanos),
         error: job.error,
@@ -460,6 +547,8 @@ struct PeerDeletionMutationVariables {
     periodic_time_series_ids: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     endpoint_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sensor_periods: Vec<SensorPeriodsInput>,
 }
 
 #[cfg(feature = "cluster")]
@@ -521,9 +610,12 @@ async fn request_delete_customer_data_from_peer(
     service_fqdn_list: Vec<String>,
     periodic_time_series_ids: Vec<String>,
     endpoint_ids: Vec<String>,
+    sensor_periods: &[SensorDeletionPeriods],
     customer_id: u32,
 ) -> Result<CustomerDataDeletionRequestStatus> {
-    let query = if endpoint_ids.is_empty() {
+    let query = if !sensor_periods.is_empty() {
+        PEER_DELETE_CUSTOMER_DATA_WITH_PERIODS_MUTATION
+    } else if endpoint_ids.is_empty() {
         PEER_DELETE_CUSTOMER_DATA_MUTATION
     } else {
         PEER_DELETE_CUSTOMER_DATA_WITH_ENDPOINTS_MUTATION
@@ -535,6 +627,7 @@ async fn request_delete_customer_data_from_peer(
             request_from_peer: true,
             periodic_time_series_ids,
             endpoint_ids,
+            sensor_periods: sensor_periods.iter().map(Into::into).collect(),
         },
         query,
         operation_name: "DeleteCustomerDataForPeer",
@@ -727,6 +820,14 @@ impl CustomerDeletionMutation {
     // whatever the answer: REview removes the endpoints from its own tables
     // once the nodes have answered, and an endpoint that moved here later
     // must never write again.
+    //
+    // Sensors in `sensorPeriods` lose only their records in the given periods,
+    // because one name can belong to several customers one after the other,
+    // and only the Central Manager knows when it belonged to which. A sensor
+    // whose last period has an end may be in use by its next customer, so its
+    // connection and streams are left alone.
+    // Each parameter is an argument of the GraphQL field.
+    #[allow(clippy::too_many_arguments)]
     async fn delete_customer_data(
         &self,
         ctx: &Context<'_>,
@@ -735,9 +836,15 @@ impl CustomerDeletionMutation {
         request_from_peer: Option<bool>,
         periodic_time_series_ids: Option<Vec<String>>,
         endpoint_ids: Option<Vec<String>>,
+        sensor_periods: Option<Vec<SensorPeriodsInput>>,
     ) -> Result<CustomerDataDeletionRequestStatus> {
-        let (provided_targets, provided_series_ids, provided_endpoint_ids) =
-            validate_deletion_targets(service_fqdn_list, periodic_time_series_ids, endpoint_ids)?;
+        let (provided_targets, provided_series_ids, provided_endpoint_ids, provided_periods) =
+            validate_deletion_targets(
+                service_fqdn_list,
+                periodic_time_series_ids,
+                endpoint_ids,
+                sensor_periods,
+            )?;
         if !provided_endpoint_ids.is_empty() {
             check_endpoint_caller(ctx, request_from_peer)?;
         }
@@ -757,6 +864,7 @@ impl CustomerDeletionMutation {
                     provided_targets.clone(),
                     provided_series_ids.clone(),
                     relayed_endpoint_ids.clone(),
+                    &provided_periods,
                     customer_id.0,
                 )
             });
@@ -766,6 +874,7 @@ impl CustomerDeletionMutation {
                     local_targets,
                     local_series_ids,
                     provided_endpoint_ids,
+                    &provided_periods,
                     customer_id.0,
                 ),
                 join_all(peer_requests),
@@ -786,6 +895,7 @@ impl CustomerDeletionMutation {
             provided_targets,
             provided_series_ids,
             provided_endpoint_ids,
+            &provided_periods,
             customer_id.0,
         )
         .await
@@ -838,6 +948,7 @@ async fn delete_customer_data_locally(
     provided_targets: Vec<String>,
     provided_series_ids: Vec<String>,
     provided_endpoint_ids: Vec<Uuid>,
+    provided_periods: &[SensorDeletionPeriods],
     customer_id: u32,
 ) -> Result<CustomerDataDeletionRequestStatus> {
     let db = ctx.data::<Database>()?;
@@ -857,6 +968,9 @@ async fn delete_customer_data_locally(
     // turn another customer away.
     if store.get(customer_id)?.is_none()
         && local_targets(&provided_targets, &ingest_sensors)
+            .await
+            .is_empty()
+        && local_sensor_periods(provided_periods, &ingest_sensors)
             .await
             .is_empty()
         && !holds_any_periodic_time_series(db, &provided_series_ids)?
@@ -904,41 +1018,51 @@ async fn delete_customer_data_locally(
     let previous_job = store.get(customer_id)?;
     // Read with the job, and put back with it if the registration is refused.
     let previous_endpoint_ids = db.endpoint_deletion_job(customer_id)?;
-    let (local_targets, periodic_time_series_ids, endpoint_ids) = if let Some(job) = &previous_job {
-        match job.status {
-            // This is the persisted job's answer rather than the
-            // coordinator's: an `InProgress` job can outlive the
-            // generation-local claim that originally started it. Startup
-            // recovery resumes such a job, and normal requests report it
-            // as running until it reaches a terminal state.
-            CustomerDataDeletionStatus::InProgress => {
-                return Ok(CustomerDataDeletionRequestStatus::DeletionInProgress);
+    let previous_periods = db.sensor_deletion_periods(customer_id)?;
+    let (local_targets, periodic_time_series_ids, endpoint_ids, sensor_periods) =
+        if let Some(job) = &previous_job {
+            match job.status {
+                // This is the persisted job's answer rather than the
+                // coordinator's: an `InProgress` job can outlive the
+                // generation-local claim that originally started it. Startup
+                // recovery resumes such a job, and normal requests report it
+                // as running until it reaches a terminal state.
+                CustomerDataDeletionStatus::InProgress => {
+                    return Ok(CustomerDataDeletionRequestStatus::DeletionInProgress);
+                }
+                CustomerDataDeletionStatus::Succeeded => {
+                    return Ok(CustomerDataDeletionRequestStatus::AlreadyCompleted);
+                }
+                CustomerDataDeletionStatus::Failed => {
+                    let (targets, series_ids) =
+                        retry_targets(job, &provided_targets, &provided_series_ids)?;
+                    let endpoint_ids = retry_endpoint_ids(
+                        previous_endpoint_ids.as_deref().unwrap_or_default(),
+                        &provided_endpoint_ids,
+                    )?;
+                    let sensor_periods = retry_sensor_periods(&previous_periods, provided_periods)?;
+                    (targets, series_ids, endpoint_ids, sensor_periods)
+                }
             }
-            CustomerDataDeletionStatus::Succeeded => {
-                return Ok(CustomerDataDeletionRequestStatus::AlreadyCompleted);
+        } else {
+            let targets = local_targets(&provided_targets, &ingest_sensors).await;
+            let sensor_periods = local_sensor_periods(provided_periods, &ingest_sensors).await;
+            if targets.is_empty()
+                && sensor_periods.is_empty()
+                && !holds_any_periodic_time_series(db, &provided_series_ids)?
+                && !holds_any_endpoint_data(db, &ingest_sensors, &provided_endpoint_ids).await?
+            {
+                return Ok(CustomerDataDeletionRequestStatus::NoLocalTargetOnThisNode);
             }
-            CustomerDataDeletionStatus::Failed => {
-                let (targets, series_ids) =
-                    retry_targets(job, &provided_targets, &provided_series_ids)?;
-                let endpoint_ids = retry_endpoint_ids(
-                    previous_endpoint_ids.as_deref().unwrap_or_default(),
-                    &provided_endpoint_ids,
-                )?;
-                (targets, series_ids, endpoint_ids)
-            }
-        }
-    } else {
-        let targets = local_targets(&provided_targets, &ingest_sensors).await;
-        if targets.is_empty()
-            && !holds_any_periodic_time_series(db, &provided_series_ids)?
-            && !holds_any_endpoint_data(db, &ingest_sensors, &provided_endpoint_ids).await?
-        {
-            return Ok(CustomerDataDeletionRequestStatus::NoLocalTargetOnThisNode);
-        }
-        // Every given ID is stored, not only those with a window or data
-        // here: deleting the data of an ID with none is a no-op.
-        (targets, provided_series_ids, provided_endpoint_ids)
-    };
+            // Every given ID is stored, not only those with a window or data
+            // here: deleting the data of an ID with none is a no-op.
+            (
+                targets,
+                provided_series_ids,
+                provided_endpoint_ids,
+                sensor_periods.into(),
+            )
+        };
 
     let in_progress = CustomerDataDeletion {
         service_fqdn_list: local_targets,
@@ -948,31 +1072,26 @@ async fn delete_customer_data_locally(
         error: None,
         periodic_time_series_ids,
     };
-    // Written before the job, so that a job recovered after a restart always
-    // finds its endpoint ids.
-    let endpoint_ids_changed =
-        previous_endpoint_ids.as_deref().unwrap_or_default() != endpoint_ids.as_slice();
-    if endpoint_ids_changed {
-        if endpoint_ids.is_empty() {
-            db.delete_endpoint_deletion_job(customer_id)?;
-        } else {
-            db.put_endpoint_deletion_job(customer_id, &endpoint_ids)?;
-        }
-    }
-    let written = if previous_job.is_some() {
-        store.update(customer_id, &in_progress)
-    } else {
-        store.create(customer_id, &in_progress)
+    // Puts back what is stored beside the job.
+    let restore_previous_targets = || {
+        restore_previous_endpoint_ids(db, customer_id, previous_endpoint_ids.as_deref())?;
+        db.set_sensor_deletion_periods(customer_id, &previous_periods)
     };
+    let written = store_job(
+        db,
+        &store,
+        customer_id,
+        previous_job.is_some(),
+        &in_progress,
+        &endpoint_ids,
+        &sensor_periods,
+    );
     if let Err(e) = written {
-        if endpoint_ids_changed
-            && let Err(undo) =
-                restore_previous_endpoint_ids(db, customer_id, previous_endpoint_ids.as_deref())
-        {
+        if let Err(undo) = restore_previous_targets() {
             error!(
                 customer_id,
-                "The endpoint IDs written for a customer data deletion job that could not be \
-                 written were not undone: {undo:#}"
+                "The endpoint IDs and sensor periods written for a customer data deletion job \
+                 that could not be written were not undone: {undo:#}"
             );
         }
         return Err(e.into());
@@ -986,6 +1105,7 @@ async fn delete_customer_data_locally(
         in_progress.service_fqdn_list,
         in_progress.periodic_time_series_ids,
         endpoint_ids,
+        sensor_periods.to_delete(),
         endpoint_flows,
         ingest_sensors,
         runtime_ingest_sensors,
@@ -995,13 +1115,77 @@ async fn delete_customer_data_locally(
     ) {
         return refuse_registration(&e, customer_id, || {
             restore_previous_job(&store, customer_id, previous_job.as_ref())?;
-            if endpoint_ids_changed {
-                restore_previous_endpoint_ids(db, customer_id, previous_endpoint_ids.as_deref())?;
-            }
-            Ok(())
+            restore_previous_targets()
         });
     }
     Ok(CustomerDataDeletionRequestStatus::Accepted)
+}
+
+/// Stores a job, and before it the endpoint IDs and sensor periods that are
+/// kept beside it, so that a job recovered after a restart always finds them.
+/// Those a request does not name are cleared.
+///
+/// # Errors
+///
+/// Returns an error if any of them cannot be written, in which case some of
+/// them may have been.
+fn store_job(
+    db: &Database,
+    store: &CustomerDeletionJobStore<'_>,
+    customer_id: u32,
+    replaces_job: bool,
+    job: &CustomerDataDeletion,
+    endpoint_ids: &[Uuid],
+    sensor_periods: &JobSensorPeriods,
+) -> AnyhowResult<()> {
+    if endpoint_ids.is_empty() {
+        db.delete_endpoint_deletion_job(customer_id)?;
+    } else {
+        db.put_endpoint_deletion_job(customer_id, endpoint_ids)?;
+    }
+    db.set_sensor_deletion_periods(customer_id, sensor_periods)?;
+    if replaces_job {
+        store.update(customer_id, job)
+    } else {
+        store.create(customer_id, job)
+    }
+}
+
+/// The sensors and periods a `Failed` retry deletes: those stored with the
+/// failed job.
+///
+/// The retry must name every one of those sensors with the periods first
+/// requested, however they are split. Whatever other sensors it names are
+/// ignored. If a restart interrupted the job before it failed, the periods
+/// without an end go on stopping where that restart made them stop.
+///
+/// # Errors
+///
+/// Returns an error if the request leaves out a sensor of the failed job or
+/// gives it other periods.
+fn retry_sensor_periods(
+    stored: &JobSensorPeriods,
+    provided: &[SensorDeletionPeriods],
+) -> Result<JobSensorPeriods> {
+    for target in stored.requested() {
+        let sensor = target.sensor();
+        match provided.iter().find(|other| other.sensor() == sensor) {
+            None => {
+                return Err(format!(
+                    "Retry request must include sensor {sensor} of the failed job in sensorPeriods"
+                )
+                .into());
+            }
+            Some(other) if other != target => {
+                return Err(format!(
+                    "Retry request must give sensor {sensor} the same periods as the failed job"
+                )
+                .into());
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(stored.clone())
 }
 
 /// The endpoint IDs a `Failed` retry deletes: those stored with the failed
@@ -1097,6 +1281,20 @@ async fn local_targets(provided: &[String], ingest_sensors: &IngestSensors) -> V
     provided
         .iter()
         .filter(|target| local_sensors.contains(*target))
+        .cloned()
+        .collect()
+}
+
+/// The sensors of `provided` this node ingests, with their periods, whether
+/// or not it holds records in them; resolved as [`local_targets`] does.
+async fn local_sensor_periods(
+    provided: &[SensorDeletionPeriods],
+    ingest_sensors: &IngestSensors,
+) -> Vec<SensorDeletionPeriods> {
+    let local_sensors = ingest_sensors.read().await;
+    provided
+        .iter()
+        .filter(|target| local_sensors.contains(target.sensor()))
         .cloned()
         .collect()
 }
@@ -1218,35 +1416,100 @@ fn restore_previous_endpoint_ids(
 }
 
 /// The validated targets of a deletion request: service FQDNs, periodic time
-/// series IDs and endpoint IDs.
-type DeletionTargets = (Vec<String>, Vec<String>, Vec<Uuid>);
+/// series IDs, endpoint IDs and sensors with their periods.
+type DeletionTargets = (
+    Vec<String>,
+    Vec<String>,
+    Vec<Uuid>,
+    Vec<SensorDeletionPeriods>,
+);
 
-/// Validates the three target lists of a deletion request, deduplicating
-/// each.
+/// Validates the four target lists of a deletion request, deduplicating
+/// all but the sensor periods, which may name no sensor twice.
 ///
-/// `serviceFqdnList` may be empty only when `periodicTimeSeriesIds` or
-/// `endpointIds` is not: a customer with time-series generation policies or
-/// endpoints but no Sensor has no event service name.
+/// `serviceFqdnList` may be empty only when another list is not: a customer
+/// with time-series generation policies or endpoints but no Sensor has no
+/// event service name, and one whose Sensors are named with periods needs
+/// none.
 fn validate_deletion_targets(
     service_fqdn_list: Vec<String>,
     periodic_time_series_ids: Option<Vec<String>>,
     endpoint_ids: Option<Vec<String>>,
+    sensor_periods: Option<Vec<SensorPeriodsInput>>,
 ) -> Result<DeletionTargets> {
     let periodic_time_series_ids =
         validate_periodic_time_series_ids(periodic_time_series_ids.unwrap_or_default())?;
     let endpoint_ids = validate_endpoint_ids(endpoint_ids.unwrap_or_default())?;
+    let sensor_periods = sensor_periods.unwrap_or_default();
     if service_fqdn_list.is_empty()
         && periodic_time_series_ids.is_empty()
         && endpoint_ids.is_empty()
+        && sensor_periods.is_empty()
     {
         return Err(
-            "serviceFqdnList must not be empty unless periodicTimeSeriesIds or endpointIds is \
-             given"
+            "serviceFqdnList must not be empty unless periodicTimeSeriesIds, endpointIds or \
+             sensorPeriods is given"
                 .into(),
         );
     }
     let service_fqdn_list = validate_service_fqdn_list(service_fqdn_list)?;
-    Ok((service_fqdn_list, periodic_time_series_ids, endpoint_ids))
+    let sensor_periods = validate_sensor_periods(sensor_periods, &service_fqdn_list)?;
+    Ok((
+        service_fqdn_list,
+        periodic_time_series_ids,
+        endpoint_ids,
+        sensor_periods,
+    ))
+}
+
+/// Validates the sensors and periods of a request, joining the periods of a
+/// sensor that touch or overlap.
+///
+/// # Errors
+///
+/// Returns an error naming the sensor if its name is not a valid service
+/// FQDN that begins with `piglet.`, is named twice or is in
+/// `service_fqdn_list` too, or if it has no periods or one whose end is not
+/// after its start.
+fn validate_sensor_periods(
+    sensor_periods: Vec<SensorPeriodsInput>,
+    service_fqdn_list: &[String],
+) -> Result<Vec<SensorDeletionPeriods>> {
+    let mut validated: Vec<SensorDeletionPeriods> = Vec::with_capacity(sensor_periods.len());
+    for SensorPeriodsInput { sensor, periods } in sensor_periods {
+        let refuse =
+            |reason: &str| Err(format!("Invalid sensorPeriods entry {sensor:?}: {reason}").into());
+        if let Err(reason) = validate_service_fqdn("sensorPeriods", &sensor) {
+            return refuse(&reason);
+        }
+        if !sensor.starts_with(PIGLET_PREFIX) {
+            return refuse("the sensor must begin with \"piglet.\"");
+        }
+        if service_fqdn_list.contains(&sensor) {
+            return refuse("the sensor is in serviceFqdnList too");
+        }
+        if validated.iter().any(|target| target.sensor() == sensor) {
+            return refuse("the sensor is named twice");
+        }
+        if periods.is_empty() {
+            return refuse("the sensor has no periods");
+        }
+        let mut validated_periods = Vec::with_capacity(periods.len());
+        for period in periods {
+            let start = period.start.map_or(i64::MIN, |start| start.0);
+            let end = period.end.map(|end| end.0);
+            if let Some(end) = end
+                && end <= start
+            {
+                return refuse(&format!(
+                    "the end {end} of a period must be after its start {start}"
+                ));
+            }
+            validated_periods.push(DeletionPeriod { start, end });
+        }
+        validated.push(SensorDeletionPeriods::new(sensor, validated_periods));
+    }
+    Ok(validated)
 }
 
 /// Validates the endpoint IDs of a request, keeping the first of each
@@ -1295,24 +1558,120 @@ fn validate_service_fqdn_list(service_fqdn_list: Vec<String>) -> Result<Vec<Stri
     let mut seen = HashSet::new();
     let mut validated = Vec::with_capacity(service_fqdn_list.len());
     for service_fqdn in service_fqdn_list {
-        if service_fqdn.is_empty() {
-            return Err("serviceFqdnList entries must not be empty".into());
-        }
-        if service_fqdn.chars().any(char::is_whitespace) {
-            return Err("serviceFqdnList entries must not contain whitespace".into());
-        }
-        let labels = service_fqdn.split('.').collect::<Vec<_>>();
-        if labels.len() < 3 || labels.iter().any(|label| label.is_empty()) {
-            return Err(format!("Invalid service FQDN: {service_fqdn}").into());
-        }
-        if !matches!(labels[0], "piglet" | "reproduce") {
-            return Err(format!("Unsupported service FQDN: {service_fqdn}").into());
-        }
+        validate_service_fqdn("serviceFqdnList", &service_fqdn)?;
         if seen.insert(service_fqdn.clone()) {
             validated.push(service_fqdn);
         }
     }
     Ok(validated)
+}
+
+/// Checks the form of one service FQDN of the argument `list`.
+///
+/// # Errors
+///
+/// Returns why the name is refused.
+fn validate_service_fqdn(list: &str, service_fqdn: &str) -> std::result::Result<(), String> {
+    if service_fqdn.is_empty() {
+        return Err(format!("{list} entries must not be empty"));
+    }
+    if service_fqdn.chars().any(char::is_whitespace) {
+        return Err(format!("{list} entries must not contain whitespace"));
+    }
+    let labels = service_fqdn.split('.').collect::<Vec<_>>();
+    if labels.len() < 3 || labels.iter().any(|label| label.is_empty()) {
+        return Err(format!("Invalid service FQDN: {service_fqdn}"));
+    }
+    if !matches!(labels[0], "piglet" | "reproduce") {
+        return Err(format!("Unsupported service FQDN: {service_fqdn}"));
+    }
+    Ok(())
+}
+
+/// Deletes the records of every sensor of `sensor_periods` in its periods,
+/// among them its `statistics`. Their `sensors` rows are left to
+/// [`settle_period_sensors`].
+///
+/// # Errors
+///
+/// Returns an error naming the sensor whose records could not be deleted.
+fn delete_sensor_periods_from_db(
+    db: &Database,
+    sensor_periods: &[SensorDeletionPeriods],
+) -> AnyhowResult<()> {
+    for target in sensor_periods {
+        db.delete_sensor_periods(target, &PIGLET_COLUMN_FAMILIES)
+            .with_context(|| {
+                format!(
+                    "cannot delete the records of {} by periods",
+                    target.sensor()
+                )
+            })?;
+    }
+    Ok(())
+}
+
+/// Settles what this node keeps of every sensor of `sensor_periods` once its
+/// records are deleted.
+///
+/// A sensor's `sensors` row, through which retention finds its records, and
+/// its place in `ingest_sensors` go only if no record of it is left and, when
+/// its last period has an end, it is not connected. Both the check and the
+/// deletion happen under the `runtime_ingest_sensors` lock, under which a
+/// connecting sensor writes them, so a sensor that connects meanwhile keeps
+/// both.
+///
+/// The connection state is dropped only for a sensor whose last period has no
+/// end; otherwise the sensor may be connected for its next customer.
+///
+/// It blocks on the locks, so it runs on a blocking thread.
+///
+/// # Errors
+///
+/// Returns an error if the records left cannot be looked up or a row cannot
+/// be deleted.
+fn settle_period_sensors(
+    db: &Database,
+    sensor_periods: &[SensorDeletionPeriods],
+    ingest_sensors: &IngestSensors,
+    runtime_ingest_sensors: &RunTimeIngestSensors,
+    pcap_sensors: &PcapSensors,
+    stream_direct_channels: &StreamDirectChannels,
+) -> AnyhowResult<()> {
+    let column_families = piglet_column_families_and_statistics();
+    for target in sensor_periods {
+        let sensor = target.sensor();
+        let goes_on = target.goes_on();
+        {
+            let mut runtime = runtime_ingest_sensors.blocking_write();
+            if (goes_on || !runtime.contains_key(sensor))
+                && !db.holds_sensor_records(sensor, &column_families)?
+            {
+                db.sensors_store()?
+                    .delete(sensor)
+                    .with_context(|| format!("cannot delete exact sensors key for {sensor}"))?;
+                ingest_sensors.blocking_write().remove(sensor);
+            }
+            if goes_on {
+                runtime.remove(sensor);
+            }
+        }
+        if goes_on {
+            pcap_sensors.blocking_write().remove(sensor);
+            stream_direct_channels
+                .blocking_write()
+                .retain(|key, _| channel_target(key) != sensor);
+        }
+    }
+    Ok(())
+}
+
+/// Returns the sensor whose records the channel of `key` streams.
+fn channel_target(key: &StreamChannelKey) -> &str {
+    match key {
+        StreamChannelKey::SemiSupervised { target_sensor, .. }
+        | StreamChannelKey::TimeSeriesGenerator { target_sensor, .. } => target_sensor,
+    }
 }
 
 /// Deletes a job's data from the database. It blocks, taking the
@@ -1373,9 +1732,10 @@ fn delete_customer_data_with(
     delete_endpoint_streams: impl FnOnce(&[Uuid]) -> AnyhowResult<()>,
     mut delete_sensor: impl FnMut(&str) -> AnyhowResult<()>,
 ) -> AnyhowResult<()> {
+    let piglet_column_families = piglet_column_families_and_statistics();
     for service_fqdn in service_fqdn_list {
-        let column_families = if service_fqdn.starts_with("piglet.") {
-            PIGLET_COLUMN_FAMILIES.as_slice()
+        let column_families = if service_fqdn.starts_with(PIGLET_PREFIX) {
+            piglet_column_families.as_slice()
         } else {
             REPRODUCE_COLUMN_FAMILIES.as_slice()
         };
@@ -1439,6 +1799,7 @@ fn start_customer_deletion_worker(
     service_fqdn_list: Vec<String>,
     periodic_time_series_ids: Vec<String>,
     endpoint_ids: Vec<Uuid>,
+    sensor_periods: Vec<SensorDeletionPeriods>,
     endpoint_flows: Arc<EndpointFlows>,
     ingest_sensors: IngestSensors,
     runtime_ingest_sensors: RunTimeIngestSensors,
@@ -1454,6 +1815,7 @@ fn start_customer_deletion_worker(
         service_fqdn_list,
         periodic_time_series_ids,
         endpoint_ids,
+        sensor_periods,
         endpoint_flows,
         ingest_sensors,
         runtime_ingest_sensors,
@@ -1469,11 +1831,12 @@ fn start_customer_deletion_worker(
 /// Recovery uses the stored targets, the endpoint IDs stored with the job
 /// among them, and does not relay the deletion request to peers. Those
 /// endpoints were blocked before the job was written, and the blocks are
-/// stored, so none of them can write again. After successful local cleanup,
-/// the optional notifier propagates the updated local sensor list. The
-/// returned tracked handle lets the recovery loop await this customer's
-/// terminal outcome before starting the next recovered customer under the
-/// batch's exclusive claim.
+/// stored, so none of them can write again. `sensor_periods` are those that
+/// [`Database::resume_sensor_deletion_periods`] returns, in which no period
+/// is left without an end. After successful local cleanup, the optional
+/// notifier propagates the updated local sensor list. The returned tracked
+/// handle lets the recovery loop await this customer's terminal outcome before
+/// starting the next recovered customer under the batch's exclusive claim.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start_customer_deletion_worker_from_stored_job(
     tracker: &TaskTracker,
@@ -1482,6 +1845,7 @@ pub(crate) fn start_customer_deletion_worker_from_stored_job(
     customer_id: u32,
     job: CustomerDataDeletion,
     endpoint_ids: Vec<Uuid>,
+    sensor_periods: Vec<SensorDeletionPeriods>,
     endpoint_flows: Arc<EndpointFlows>,
     ingest_sensors: IngestSensors,
     runtime_ingest_sensors: RunTimeIngestSensors,
@@ -1497,6 +1861,7 @@ pub(crate) fn start_customer_deletion_worker_from_stored_job(
         job.service_fqdn_list,
         job.periodic_time_series_ids,
         endpoint_ids,
+        sensor_periods,
         endpoint_flows,
         ingest_sensors,
         runtime_ingest_sensors,
@@ -1515,6 +1880,7 @@ fn register_customer_deletion_worker(
     service_fqdn_list: Vec<String>,
     periodic_time_series_ids: Vec<String>,
     endpoint_ids: Vec<Uuid>,
+    sensor_periods: Vec<SensorDeletionPeriods>,
     endpoint_flows: Arc<EndpointFlows>,
     ingest_sensors: IngestSensors,
     runtime_ingest_sensors: RunTimeIngestSensors,
@@ -1543,13 +1909,26 @@ fn register_customer_deletion_worker(
         let worker = tokio::task::spawn_blocking({
             let db = db.clone();
             let targets = service_fqdn_list.clone();
+            let ingest_sensors = ingest_sensors.clone();
+            let runtime_ingest_sensors = runtime_ingest_sensors.clone();
+            let pcap_sensors = pcap_sensors.clone();
+            let stream_direct_channels = stream_direct_channels.clone();
             move || {
+                delete_sensor_periods_from_db(&db, &sensor_periods)?;
                 delete_customer_data_from_db(
                     &db,
                     &endpoint_flows,
                     &targets,
                     &periodic_time_series_ids,
                     &endpoint_ids,
+                )?;
+                settle_period_sensors(
+                    &db,
+                    &sensor_periods,
+                    &ingest_sensors,
+                    &runtime_ingest_sensors,
+                    &pcap_sensors,
+                    &stream_direct_channels,
                 )
             }
         });
@@ -1606,13 +1985,10 @@ async fn cleanup_runtime_for_targets(
     }
 
     let targets = targets.iter().map(String::as_str).collect::<HashSet<_>>();
-    stream_direct_channels.write().await.retain(|key, _| {
-        let target_sensor = match key {
-            StreamChannelKey::SemiSupervised { target_sensor, .. }
-            | StreamChannelKey::TimeSeriesGenerator { target_sensor, .. } => target_sensor,
-        };
-        !targets.contains(target_sensor.as_str())
-    });
+    stream_direct_channels
+        .write()
+        .await
+        .retain(|key, _| !targets.contains(channel_target(key)));
 
     if let Some(notify) = peer_notify {
         notify.notify_one();
@@ -1763,10 +2139,12 @@ mod tests {
 
     use super::{
         CustomerDataDeletionRequestStatus, DeletionOutcome, ENDPOINT_RECORD_COLUMN_FAMILIES,
-        PIGLET_COLUMN_FAMILIES, REPRODUCE_COLUMN_FAMILIES, WorkerOutcome,
+        JobSensorPeriods, PIGLET_COLUMN_FAMILIES, REPRODUCE_COLUMN_FAMILIES, SensorDeletionPeriods,
+        SensorPeriodsInput, StringNumberI64, TimePeriodInput, WorkerOutcome,
         cleanup_runtime_for_targets, delete_customer_data_from_db, delete_customer_data_with,
-        refuse_registration, restore_previous_job, start_customer_deletion_worker,
-        supervise_worker, validate_deletion_targets, validate_service_fqdn_list,
+        piglet_column_families_and_statistics, refuse_registration, restore_previous_job,
+        start_customer_deletion_worker, supervise_worker, validate_deletion_targets,
+        validate_service_fqdn_list,
     };
     #[cfg(feature = "cluster")]
     use super::{
@@ -2034,23 +2412,28 @@ mod tests {
     #[test]
     fn validates_and_deduplicates_periodic_time_series_ids() {
         let ids = |ids: &[&str]| Some(ids.iter().map(ToString::to_string).collect::<Vec<_>>());
-        let (fqdns, series_ids, _) = validate_deletion_targets(
+        let (fqdns, series_ids, _, _) = validate_deletion_targets(
             vec!["piglet.node1.example.test".to_string()],
             ids(&["3", "10", "3", "03", "0"]),
+            None,
             None,
         )
         .unwrap();
         assert_eq!(fqdns, ["piglet.node1.example.test"]);
         assert_eq!(series_ids, ["3", "10", "03", "0"]);
 
-        let (fqdns, series_ids, _) =
-            validate_deletion_targets(Vec::new(), ids(&["7"]), None).unwrap();
+        let (fqdns, series_ids, _, _) =
+            validate_deletion_targets(Vec::new(), ids(&["7"]), None, None).unwrap();
         assert_eq!(fqdns, Vec::<String>::new());
         assert_eq!(series_ids, ["7"]);
 
-        let (_, series_ids, _) =
-            validate_deletion_targets(vec!["piglet.node1.example.test".to_string()], None, None)
-                .unwrap();
+        let (_, series_ids, _, _) = validate_deletion_targets(
+            vec!["piglet.node1.example.test".to_string()],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(series_ids, Vec::<String>::new());
     }
 
@@ -2061,6 +2444,7 @@ mod tests {
                 vec!["piglet.node1.example.test".to_string()],
                 Some(vec!["1".to_string(), invalid.to_string()]),
                 None,
+                None,
             )
             .unwrap_err()
             .message;
@@ -2070,12 +2454,21 @@ mod tests {
             );
         }
 
-        assert!(validate_deletion_targets(Vec::new(), None, None).is_err());
-        assert!(validate_deletion_targets(Vec::new(), Some(Vec::new()), Some(Vec::new())).is_err());
+        assert!(validate_deletion_targets(Vec::new(), None, None, None).is_err());
+        assert!(
+            validate_deletion_targets(
+                Vec::new(),
+                Some(Vec::new()),
+                Some(Vec::new()),
+                Some(Vec::new())
+            )
+            .is_err()
+        );
         assert!(
             validate_deletion_targets(
                 vec!["piglet.node1".to_string()],
                 Some(vec!["7".to_string()]),
+                None,
                 None,
             )
             .is_err()
@@ -3558,7 +3951,7 @@ mod tests {
         let similar_key = event_key(similar, &[1]);
         let other_key = event_key(other, &[1]);
 
-        for cf in PIGLET_COLUMN_FAMILIES {
+        for cf in piglet_column_families_and_statistics() {
             db.put_cf_for_test(cf, &piglet_key, b"target").unwrap();
             db.put_cf_for_test(cf, &similar_key, b"similar").unwrap();
             db.put_cf_for_test(cf, &other_key, b"other").unwrap();
@@ -3567,8 +3960,11 @@ mod tests {
             db.put_cf_for_test(cf, &reproduce_key, b"target").unwrap();
             db.put_cf_for_test(cf, &other_key, b"other").unwrap();
         }
-        for cf in [PERIODIC_TIME_SERIES_CF, "statistics", "oplog"] {
+        for cf in [PERIODIC_TIME_SERIES_CF, "oplog"] {
             db.put_cf_for_test(cf, &piglet_key, b"excluded").unwrap();
+        }
+        // Statistics are deleted for a `piglet.` name only.
+        for cf in [PERIODIC_TIME_SERIES_CF, "statistics", "oplog"] {
             db.put_cf_for_test(cf, &reproduce_key, b"excluded").unwrap();
         }
         let timestamp = 1_i64.to_be_bytes();
@@ -3593,7 +3989,7 @@ mod tests {
         )
         .unwrap();
 
-        for cf in PIGLET_COLUMN_FAMILIES {
+        for cf in piglet_column_families_and_statistics() {
             assert!(db.get_cf_for_test(cf, &piglet_key).unwrap().is_none());
             assert!(db.get_cf_for_test(cf, &similar_key).unwrap().is_some());
             assert!(db.get_cf_for_test(cf, &other_key).unwrap().is_some());
@@ -3602,8 +3998,10 @@ mod tests {
             assert!(db.get_cf_for_test(cf, &reproduce_key).unwrap().is_none());
             assert!(db.get_cf_for_test(cf, &other_key).unwrap().is_some());
         }
-        for cf in [PERIODIC_TIME_SERIES_CF, "statistics", "oplog"] {
+        for cf in [PERIODIC_TIME_SERIES_CF, "oplog"] {
             assert!(db.get_cf_for_test(cf, &piglet_key).unwrap().is_some());
+        }
+        for cf in [PERIODIC_TIME_SERIES_CF, "statistics", "oplog"] {
             assert!(db.get_cf_for_test(cf, &reproduce_key).unwrap().is_some());
         }
         for key in &owned_series {
@@ -3744,7 +4142,7 @@ mod tests {
             &[],
             |service_fqdn, cf_names| {
                 assert_eq!(service_fqdn, "piglet.node1.example.test");
-                assert_eq!(cf_names, PIGLET_COLUMN_FAMILIES);
+                assert_eq!(cf_names, piglet_column_families_and_statistics());
                 anyhow::bail!("injected event deletion failure");
             },
             delete_series,
@@ -4210,6 +4608,7 @@ mod tests {
             vec!["piglet.node1.example.test".to_string()],
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             Arc::clone(&schema.endpoint_flows),
             schema.ingest_sensors.clone(),
             schema.runtime_ingest_sensors.clone(),
@@ -4338,6 +4737,7 @@ mod tests {
             vec![target.to_string()],
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             Arc::new(crate::comm::endpoint::EndpointFlows::new(db.clone())),
             runtime_state.0.clone(),
             runtime_state.1.clone(),
@@ -4394,6 +4794,7 @@ mod tests {
             db.clone(),
             FAILING,
             vec![target.to_string()],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Arc::new(crate::comm::endpoint::EndpointFlows::new(db.clone())),
@@ -4497,10 +4898,12 @@ mod tests {
     /// and a poisoned lock is reported as an error rather than as the shutdown
     /// it is not.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn a_registration_the_tracker_refuses_undoes_the_job_it_wrote() {
         const REQUESTING: u32 = 700;
         const RETRYING: u32 = 701;
         const NAMING_ENDPOINTS: u32 = 703;
+        const NAMING_PERIODS: u32 = 704;
         let target = "piglet.node1.example.test";
         let schema = TestSchema::new_with_ingest_sensors(&[target]);
         let failed = CustomerDataDeletion {
@@ -4556,6 +4959,25 @@ mod tests {
                 "a poisoned lock is not the shutdown the caller could retry past"
             );
         }
+
+        let refused = schema
+            .execute(&delete_periods_mutation(
+                &[],
+                &[(target, &[(None, Some(20))])],
+                NAMING_PERIODS,
+            ))
+            .await;
+        assert_eq!(refused.errors.len(), 1);
+        assert_eq!(job_status(&schema.db, NAMING_PERIODS), None);
+        assert_eq!(
+            schema
+                .db
+                .sensor_deletion_periods(NAMING_PERIODS)
+                .unwrap()
+                .requested(),
+            [],
+            "the periods the refused request wrote must be undone"
+        );
 
         let refused = as_review(
             &schema,
@@ -4804,8 +5226,8 @@ mod tests {
             assert!(message.contains(&format!("{invalid:?}")), "{message}");
         }
 
-        let (fqdns, series, endpoint_ids) =
-            validate_deletion_targets(Vec::new(), None, Some(vec![EP1.to_string()])).unwrap();
+        let (fqdns, series, endpoint_ids, _) =
+            validate_deletion_targets(Vec::new(), None, Some(vec![EP1.to_string()]), None).unwrap();
         assert!(fqdns.is_empty() && series.is_empty());
         assert_eq!(endpoint_ids, [EP1]);
     }
@@ -5263,6 +5685,658 @@ mod tests {
         );
         assert!(blocked(&peer.db, EP1), "the peer blocked it");
         assert!(blocked(&initiating_node.db, EP1));
+
+        server.abort();
+        let _ = server.await;
+    }
+
+    /// One `sensorPeriods` entry: a sensor and its periods.
+    type Periods<'a> = (&'a str, &'a [(Option<i64>, Option<i64>)]);
+
+    fn delete_periods_mutation(targets: &[&str], sensors: &[Periods], customer_id: u32) -> String {
+        let bound = |name: &str, time: Option<i64>| {
+            time.map_or_default(|time| format!("{name}: \"{time}\" "))
+        };
+        let sensors = sensors
+            .iter()
+            .map(|(sensor, periods)| {
+                let periods = periods
+                    .iter()
+                    .map(|&(start, end)| {
+                        format!("{{ {}{}}}", bound("start", start), bound("end", end))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sensor = serde_json::to_string(sensor).unwrap();
+                format!("{{ sensor: {sensor} periods: [{periods}] }}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            r#"mutation {{
+                deleteCustomerData(
+                    serviceFqdnList: {}
+                    customerId: "{customer_id}"
+                    sensorPeriods: [{sensors}]
+                )
+            }}"#,
+            serde_json::to_string(targets).unwrap(),
+        )
+    }
+
+    /// The validated form of `sensors`.
+    fn sensor_periods(sensors: &[Periods]) -> Vec<SensorDeletionPeriods> {
+        validate_periods(&[], sensors).unwrap()
+    }
+
+    fn validate_periods(
+        targets: &[&str],
+        sensors: &[Periods],
+    ) -> async_graphql::Result<Vec<SensorDeletionPeriods>> {
+        let sensors = sensors
+            .iter()
+            .map(|(sensor, periods)| SensorPeriodsInput {
+                sensor: (*sensor).to_string(),
+                periods: periods
+                    .iter()
+                    .map(|&(start, end)| TimePeriodInput {
+                        start: start.map(StringNumberI64),
+                        end: end.map(StringNumberI64),
+                    })
+                    .collect(),
+            })
+            .collect();
+        validate_deletion_targets(
+            targets.iter().map(ToString::to_string).collect(),
+            None,
+            None,
+            Some(sensors),
+        )
+        .map(|(_, _, _, periods)| periods)
+    }
+
+    /// The keys of a record of `sensor` at `time` in `cf`: one for each of two
+    /// cores in the statistics, and one whose packet time is not the request
+    /// time in the packets.
+    fn record_keys(cf: &str, sensor: &str, time: i64) -> Vec<Vec<u8>> {
+        let time = time.to_be_bytes();
+        match cf {
+            "statistics" => [0_u32, 256]
+                .iter()
+                .map(|core| event_key(sensor, &[&core.to_be_bytes()[..], &[0], &time].concat()))
+                .collect(),
+            "packet" => vec![event_key(
+                sensor,
+                &[&time[..], &[0], &25_i64.to_be_bytes()].concat(),
+            )],
+            _ => vec![event_key(sensor, &time)],
+        }
+    }
+
+    /// Stores a record of `sensor` at each of `times` in every column family
+    /// deleted for a sensor.
+    fn put_sensor_records(db: &Database, sensor: &str, times: &[i64]) {
+        for cf in piglet_column_families_and_statistics() {
+            for &time in times {
+                for key in record_keys(cf, sensor, time) {
+                    db.put_cf_for_test(cf, &key, format!("{sensor} {time}").as_bytes())
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    /// Asserts that `db` holds exactly the records [`put_sensor_records`]
+    /// stores for `expected`, byte for byte.
+    fn assert_sensor_records(db: &Database, expected: &[(&str, &[i64])]) {
+        for cf in piglet_column_families_and_statistics() {
+            let mut records = Vec::new();
+            for (sensor, times) in expected {
+                for &time in *times {
+                    for key in record_keys(cf, sensor, time) {
+                        records.push((key, format!("{sensor} {time}").into_bytes()));
+                    }
+                }
+            }
+            records.sort_unstable();
+            assert_eq!(db.entries_for_test(cf).unwrap(), records, "{cf}");
+        }
+    }
+
+    #[test]
+    fn periods_delete_exactly_the_records_in_them_from_every_column_family() {
+        const TIMES: [i64; 11] = [
+            i64::MIN,
+            -30,
+            -20,
+            -1,
+            0,
+            10,
+            20,
+            30,
+            40,
+            i64::MAX - 1,
+            i64::MAX,
+        ];
+        let cases: [&[(Option<i64>, Option<i64>)]; 11] = [
+            &[(Some(20), Some(30))],
+            &[(None, Some(20))],
+            &[(None, Some(-20))],
+            &[(Some(30), None)],
+            &[(Some(-20), None)],
+            &[(None, None)],
+            &[(Some(-20), Some(20))],
+            &[(Some(-30), Some(-1))],
+            &[(Some(30), Some(31)), (None, Some(-1)), (Some(10), Some(11))],
+            // Touching and overlapping ones.
+            &[
+                (Some(20), Some(30)),
+                (Some(-1), Some(20)),
+                (Some(25), Some(35)),
+            ],
+            &[(Some(i64::MAX), None), (Some(i64::MIN), Some(i64::MIN + 1))],
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let sensors: Vec<String> = (0..cases.len())
+            .map(|case| format!("piglet.case{case}.example.test"))
+            .collect();
+        let neighbors: Vec<String> = sensors
+            .iter()
+            .flat_map(|sensor| [format!("{sensor}2"), format!("{sensor}.kr")])
+            .chain(["piglet.case".to_string(), "piglet.case1".to_string()])
+            .collect();
+        for sensor in sensors.iter().chain(&neighbors) {
+            put_sensor_records(&db, sensor, &TIMES);
+        }
+
+        let targets: Vec<Periods> = sensors
+            .iter()
+            .zip(cases)
+            .map(|(sensor, periods)| (sensor.as_str(), periods))
+            .collect();
+        let kept: Vec<Vec<i64>> = cases
+            .iter()
+            .map(|periods| {
+                let in_period = |time: i64| {
+                    periods.iter().any(|(start, end)| {
+                        start.is_none_or(|start| start <= time) && end.is_none_or(|end| time < end)
+                    })
+                };
+                TIMES.into_iter().filter(|&time| !in_period(time)).collect()
+            })
+            .collect();
+        assert_eq!(
+            kept[0],
+            [
+                i64::MIN,
+                -30,
+                -20,
+                -1,
+                0,
+                10,
+                30,
+                40,
+                i64::MAX - 1,
+                i64::MAX
+            ]
+        );
+        let expected: Vec<(&str, &[i64])> = sensors
+            .iter()
+            .zip(&kept)
+            .map(|(sensor, times)| (sensor.as_str(), times.as_slice()))
+            .chain(neighbors.iter().map(|name| (name.as_str(), &TIMES[..])))
+            .collect();
+        // Repeating a deletion changes nothing.
+        for _ in 0..2 {
+            super::delete_sensor_periods_from_db(&db, &sensor_periods(&targets)).unwrap();
+            assert_sensor_records(&db, &expected);
+        }
+    }
+
+    /// The inputs `sensorPeriods` refuses, each with the sensor its error
+    /// names.
+    const REFUSED_PERIODS: [(&[&str], &[Periods], &str); 14] = [
+        (
+            &["piglet.a.test"],
+            &[("piglet.a.test", &[(None, None)])],
+            "piglet.a.test",
+        ),
+        (
+            &[],
+            &[
+                ("piglet.a.test", &[(None, Some(1))]),
+                ("piglet.a.test", &[(Some(1), None)]),
+            ],
+            "piglet.a.test",
+        ),
+        (
+            &[],
+            &[("reproduce.a.test", &[(None, None)])],
+            "reproduce.a.test",
+        ),
+        (
+            &[],
+            &[("manager.a.test", &[(None, None)])],
+            "manager.a.test",
+        ),
+        (
+            &[],
+            &[("pigletx.a.test", &[(None, None)])],
+            "pigletx.a.test",
+        ),
+        (&[], &[("", &[(None, None)])], "\"\""),
+        (&[], &[("piglet.a", &[(None, None)])], "piglet.a"),
+        (&[], &[("piglet..test", &[(None, None)])], "piglet..test"),
+        (
+            &[],
+            &[("piglet.a b.test", &[(None, None)])],
+            "piglet.a b.test",
+        ),
+        (&[], &[("piglet.a.test", &[])], "piglet.a.test"),
+        (
+            &[],
+            &[("piglet.a.test", &[(Some(5), Some(5))])],
+            "piglet.a.test",
+        ),
+        (
+            &[],
+            &[("piglet.a.test", &[(Some(5), Some(-5))])],
+            "piglet.a.test",
+        ),
+        (
+            &[],
+            &[("piglet.a.test", &[(None, Some(i64::MIN))])],
+            "piglet.a.test",
+        ),
+        (
+            &[],
+            &[
+                ("piglet.good.test", &[(None, None)]),
+                ("piglet.a.test", &[(Some(1), Some(2)), (Some(4), Some(3))]),
+            ],
+            "piglet.a.test",
+        ),
+    ];
+
+    #[test]
+    fn refused_sensor_periods_name_the_sensor() {
+        for (targets, sensors, named) in REFUSED_PERIODS {
+            let message = validate_periods(targets, sensors).unwrap_err().message;
+            assert!(message.contains(named), "{named:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn sensor_periods_need_no_service_fqdn_and_no_order() {
+        let sensor = "piglet.a.test";
+        assert_eq!(
+            sensor_periods(&[(sensor, &[(Some(3), None), (Some(1), Some(3))])]),
+            sensor_periods(&[(sensor, &[(Some(1), None)])])
+        );
+        assert_eq!(
+            sensor_periods(&[(sensor, &[(Some(i64::MIN), Some(1))])]),
+            sensor_periods(&[(sensor, &[(None, Some(1))])])
+        );
+    }
+
+    #[cfg(feature = "cluster")]
+    #[tokio::test]
+    async fn refused_sensor_periods_are_neither_stored_nor_relayed() {
+        let mut server = Server::new_async().await;
+        let no_relay = server
+            .mock("POST", "/graphql")
+            .match_body(Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let schema = TestSchema::new_with_graphql_peer(server.socket_address().port());
+        for name in ["piglet.a.test", "piglet.good.test"] {
+            schema.ingest_sensors.write().await.insert(name.to_string());
+        }
+        for (targets, sensors, named) in REFUSED_PERIODS {
+            let response = schema
+                .execute(&delete_periods_mutation(targets, sensors, 1))
+                .await;
+            assert_eq!(response.errors.len(), 1, "{named:?}");
+            assert_eq!(job_status(&schema.db, 1), None);
+            assert_eq!(
+                schema.db.sensor_deletion_periods(1).unwrap().requested(),
+                []
+            );
+        }
+        no_relay.assert_async().await;
+    }
+
+    /// The `sensors` row and the place in the sensor set go only with the
+    /// last record of an unconnected sensor, and the connection state only
+    /// when the last period has no end.
+    #[tokio::test]
+    async fn a_sensor_is_kept_while_it_has_records_or_is_connected() {
+        let left = "piglet.left.example.test";
+        let statistics_left = "piglet.statistics.example.test";
+        let gone = "piglet.gone.example.test";
+        let connected = "piglet.connected.example.test";
+        let ended = "piglet.ended.example.test";
+        let ended_left = "piglet.endedleft.example.test";
+        let all = [left, statistics_left, gone, connected, ended, ended_left];
+        let schema = TestSchema::new_with_ingest_sensors(&all);
+        let db = &schema.db;
+        for sensor in all {
+            db.sensors_store()
+                .unwrap()
+                .insert(sensor, DateTime::now())
+                .unwrap();
+            put_sensor_records(db, sensor, &[10]);
+        }
+        put_sensor_records(db, left, &[30]);
+        for key in record_keys("statistics", statistics_left, 30) {
+            db.put_cf_for_test("statistics", &key, b"left").unwrap();
+        }
+        put_sensor_records(db, ended_left, &[5]);
+        let runtime: RuntimeState = (
+            schema.ingest_sensors.clone(),
+            schema.runtime_ingest_sensors.clone(),
+            schema.pcap_sensors.clone(),
+            schema.stream_direct_channels.clone(),
+        );
+        let connected_channel = seed_runtime_target(&runtime, connected).await;
+        let ended_channels = [
+            seed_runtime_target(&runtime, ended).await,
+            seed_runtime_target(&runtime, ended_left).await,
+        ];
+
+        let ends = &[(Some(10), Some(20))][..];
+        let goes_on = &[(Some(10), None)][..];
+        let response = schema
+            .execute(&delete_periods_mutation(
+                &[],
+                &[
+                    (left, ends),
+                    (statistics_left, ends),
+                    (gone, ends),
+                    (connected, ends),
+                    (ended, goes_on),
+                    (ended_left, goes_on),
+                ],
+                50,
+            ))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(response.data.to_string(), "{deleteCustomerData: ACCEPTED}");
+        let completed = wait_for_terminal_job(db, 50).await;
+        assert_eq!(completed.status, CustomerDataDeletionStatus::Succeeded);
+
+        let kept = HashSet::from([left, statistics_left, connected, ended_left].map(String::from));
+        assert_eq!(db.sensors_store().unwrap().sensor_list(), kept);
+        assert_eq!(*schema.ingest_sensors.read().await, kept);
+        assert_runtime_target_present(&runtime, connected, &connected_channel).await;
+        for (sensor, channel) in [ended, ended_left].iter().zip(&ended_channels) {
+            assert!(!runtime.1.read().await.contains_key(*sensor));
+            assert!(!runtime.2.read().await.contains_key(*sensor));
+            assert!(!runtime.3.read().await.contains_key(channel));
+        }
+        for cf in PIGLET_COLUMN_FAMILIES {
+            assert_eq!(db.entries_for_test(cf).unwrap().len(), 2, "{cf}");
+        }
+
+        // Retention finds what is left through the rows.
+        db.retain_older_than_for_test(40).unwrap();
+        for cf in piglet_column_families_and_statistics() {
+            assert_eq!(db.entries_for_test(cf).unwrap(), [], "{cf}");
+        }
+    }
+
+    /// A sensor counts as a target if the node knows its name, and only the
+    /// local ones are stored; the result lists both lists.
+    #[tokio::test]
+    async fn sensors_of_both_lists_are_stored_where_they_are_known() {
+        let whole = "piglet.whole.example.test";
+        let by_period = "piglet.period.example.test";
+        let unknown = "piglet.unknown.example.test";
+        let ends = &[(None, Some(20))][..];
+        let schema = TestSchema::new_with_ingest_sensors(&[whole, by_period]);
+
+        let response = schema
+            .execute(&delete_periods_mutation(&[], &[(unknown, ends)], 60))
+            .await;
+        assert_eq!(
+            response.data.to_string(),
+            "{deleteCustomerData: NO_LOCAL_TARGET_ON_THIS_NODE}"
+        );
+        assert_eq!(job_status(&schema.db, 60), None);
+        assert_eq!(
+            schema.db.sensor_deletion_periods(60).unwrap().requested(),
+            []
+        );
+
+        put_sensor_records(&schema.db, whole, &[10, 30]);
+        put_sensor_records(&schema.db, by_period, &[30]);
+        let response = schema
+            .execute(&delete_periods_mutation(
+                &[whole],
+                &[(by_period, ends), (unknown, ends)],
+                60,
+            ))
+            .await;
+        assert_eq!(response.data.to_string(), "{deleteCustomerData: ACCEPTED}");
+        let completed = wait_for_terminal_job(&schema.db, 60).await;
+        assert_eq!(completed.status, CustomerDataDeletionStatus::Succeeded);
+        assert_eq!(completed.service_fqdn_list, [whole]);
+        assert_eq!(
+            schema.db.sensor_deletion_periods(60).unwrap().requested(),
+            sensor_periods(&[(by_period, ends)])
+        );
+        assert_sensor_records(&schema.db, &[(by_period, &[30])]);
+        let result = customer_data_deletion_result(&schema, 60).await;
+        assert_eq!(
+            result["serviceFqdnList"],
+            serde_json::json!([whole, by_period])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_retry_must_name_every_stored_sensor_with_its_periods() {
+        const CUSTOMER: u32 = 61;
+        let stored = "piglet.stored.example.test";
+        let other = "piglet.other.example.test";
+        let schema = TestSchema::new_with_ingest_sensors(&[other]);
+        let failed = CustomerDataDeletion {
+            service_fqdn_list: Vec::new(),
+            requested_at: 1,
+            status: CustomerDataDeletionStatus::Failed,
+            completed_at: Some(2),
+            error: Some("old failure".to_string()),
+            periodic_time_series_ids: Vec::new(),
+        };
+        let store = schema.db.customer_deletion_job_store().unwrap();
+        store.create(CUSTOMER, &failed).unwrap();
+        let periods = JobSensorPeriods::from(sensor_periods(&[(stored, &[(Some(10), Some(30))])]));
+        schema
+            .db
+            .set_sensor_deletion_periods(CUSTOMER, &periods)
+            .unwrap();
+        put_sensor_records(&schema.db, stored, &[10, 20, 30]);
+        put_sensor_records(&schema.db, other, &[10]);
+
+        let refused: [(&[&str], &[Periods]); 5] = [
+            (&[], &[(stored, &[(Some(10), Some(31))])]),
+            (&[], &[(stored, &[(Some(10), None)])]),
+            (
+                &[],
+                &[(stored, &[(Some(10), Some(20)), (Some(21), Some(30))])],
+            ),
+            (&[], &[(other, &[(Some(10), Some(30))])]),
+            (&[stored], &[]),
+        ];
+        for (targets, sensors) in refused {
+            let response = schema
+                .execute(&delete_periods_mutation(targets, sensors, CUSTOMER))
+                .await;
+            assert_eq!(response.errors.len(), 1, "{sensors:?}");
+            assert!(response.errors[0].message.contains(stored));
+            assert_eq!(store.get(CUSTOMER).unwrap(), Some(failed.clone()));
+            assert_eq!(
+                schema.db.sensor_deletion_periods(CUSTOMER).unwrap(),
+                periods
+            );
+        }
+
+        // The same periods, split otherwise, with one more sensor.
+        let response = schema
+            .execute(&delete_periods_mutation(
+                &[],
+                &[
+                    (other, &[(None, None)]),
+                    (stored, &[(Some(20), Some(30)), (Some(10), Some(20))]),
+                ],
+                CUSTOMER,
+            ))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(response.data.to_string(), "{deleteCustomerData: ACCEPTED}");
+        let completed = wait_for_terminal_job(&schema.db, CUSTOMER).await;
+        assert_eq!(completed.status, CustomerDataDeletionStatus::Succeeded);
+        assert_eq!(
+            schema.db.sensor_deletion_periods(CUSTOMER).unwrap(),
+            periods
+        );
+        assert_sensor_records(&schema.db, &[(stored, &[30]), (other, &[10])]);
+    }
+
+    /// Periods left without a job, as an undo that failed leaves them, are
+    /// not taken up by the next request naming none.
+    #[tokio::test]
+    async fn a_request_naming_no_periods_clears_those_left_without_a_job() {
+        let target = "piglet.node1.example.test";
+        let other = "piglet.node2.example.test";
+        let schema = TestSchema::new_with_ingest_sensors(&[target, other]);
+        put_sensor_records(&schema.db, other, &[10]);
+        let left = sensor_periods(&[(other, &[(None, None)])]).into();
+        schema.db.set_sensor_deletion_periods(62, &left).unwrap();
+
+        let response = schema
+            .execute(&delete_customer_data_mutation(&[target], 62))
+            .await;
+        assert_eq!(response.data.to_string(), "{deleteCustomerData: ACCEPTED}");
+        assert_eq!(
+            schema.db.sensor_deletion_periods(62).unwrap().requested(),
+            []
+        );
+        wait_for_terminal_job(&schema.db, 62).await;
+        assert_sensor_records(&schema.db, &[(other, &[10])]);
+    }
+
+    /// Records outside the periods that are stored while the deletion runs
+    /// are all kept.
+    #[test]
+    fn records_stored_during_a_deletion_by_periods_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let sensor = "piglet.busy.example.test";
+        put_sensor_records(&db, sensor, &[10]);
+        let targets = sensor_periods(&[(sensor, &[(None, Some(100))])]);
+        let times: Vec<i64> = (100..300).collect();
+        let started = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                started.wait();
+                for &time in &times {
+                    put_sensor_records(&db, sensor, &[time]);
+                }
+            });
+            started.wait();
+            loop {
+                let last = writer.is_finished();
+                super::delete_sensor_periods_from_db(&db, &targets).unwrap();
+                if last {
+                    break;
+                }
+            }
+        });
+        assert_sensor_records(&db, &[(sensor, &times)]);
+    }
+
+    #[cfg(feature = "cluster")]
+    #[tokio::test]
+    async fn mutation_relays_joined_sensor_periods_to_peers() {
+        let whole = "piglet.whole.example.test";
+        let sensor = "piglet.period.example.test";
+        let mut server = Server::new_async().await;
+        let expected_body = serde_json::json!({
+            "variables": {
+                "serviceFqdnList": [whole],
+                "customerId": "63",
+                "requestFromPeer": true,
+                "periodicTimeSeriesIds": [],
+                "sensorPeriods": [{
+                    "sensor": sensor,
+                    "periods": [{ "end": "-5" }, { "start": "10", "end": "30" }, { "start": "40" }],
+                }],
+            },
+            "query": super::PEER_DELETE_CUSTOMER_DATA_WITH_PERIODS_MUTATION,
+            "operationName": "DeleteCustomerDataForPeer",
+        });
+        let peer = server
+            .mock("POST", "/graphql")
+            .match_body(Matcher::Json(expected_body))
+            .with_status(200)
+            .with_body(r#"{"data":{"deleteCustomerData":"ACCEPTED"}}"#)
+            .create_async()
+            .await;
+        let schema = TestSchema::new_with_graphql_peer(server.socket_address().port());
+        let periods = &[
+            (Some(40), None),
+            (Some(20), Some(30)),
+            (None, Some(-5)),
+            (Some(10), Some(20)),
+        ];
+        let response = schema
+            .execute(&delete_periods_mutation(&[whole], &[(sensor, periods)], 63))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(response.data.to_string(), "{deleteCustomerData: ACCEPTED}");
+        peer.assert_async().await;
+    }
+
+    /// The node asked and a peer reached through a real GraphQL endpoint each
+    /// delete by the periods.
+    #[cfg(feature = "cluster")]
+    #[tokio::test]
+    async fn every_node_of_a_cluster_deletes_by_the_periods() {
+        let sensor = "piglet.moved.example.test";
+        let peer = TestSchema::new_with_ingest_sensors(&[sensor]);
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let acceptor = TcpAcceptor::from_std(listener).unwrap();
+        let app = Route::new().at("/graphql", GraphQL::new(peer.schema.clone()));
+        let server = tokio::spawn(PoemServer::new_with_acceptor(acceptor).run(app));
+        let asked = TestSchema::new_with_graphql_peer(port);
+        asked
+            .ingest_sensors
+            .write()
+            .await
+            .insert(sensor.to_string());
+        for node in [&asked, &peer] {
+            put_sensor_records(&node.db, sensor, &[-10, 10, 20, 30]);
+        }
+
+        let periods = &[(None, Some(0)), (Some(20), Some(30))];
+        let response = asked
+            .execute(&delete_periods_mutation(&[], &[(sensor, periods)], 64))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(response.data.to_string(), "{deleteCustomerData: ACCEPTED}");
+        for node in [&asked, &peer] {
+            let completed = wait_for_terminal_job(&node.db, 64).await;
+            assert_eq!(completed.status, CustomerDataDeletionStatus::Succeeded);
+            assert_sensor_records(&node.db, &[(sensor, &[10, 30])]);
+            assert_eq!(
+                node.db.sensor_deletion_periods(64).unwrap().requested(),
+                sensor_periods(&[(sensor, periods)])
+            );
+        }
 
         server.abort();
         let _ = server.await;
