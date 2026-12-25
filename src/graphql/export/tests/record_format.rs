@@ -4,7 +4,10 @@
 
 use giganto_client::{
     RawEventKind,
-    ingest::statistics::{ChannelCount, ChannelStatistics, Statistics},
+    ingest::{
+        network::{CaptureOrigin, DceRpc, Ftp, Http, Ldap, Mqtt, Nfs},
+        statistics::{ChannelCount, ChannelStatistics, Statistics},
+    },
 };
 use serde_json::{Value, json};
 
@@ -12,12 +15,13 @@ use super::{assert_keys_in_order, export_lines, test_event_timestamp_nanos};
 use crate::{
     datetime::DateTime,
     graphql::{
-        network::tests::record_format::{
-            RecordCase, field_cases, origin_cases, schema_with_protocol_sensors,
+        network::tests::{
+            dce_rpc_body, ftp_body, http_body, ldap_body, mqtt_body, nfs_body,
+            record_format::{RecordCase, field_cases, origin_cases, schema_with_protocol_sensors},
         },
         tests::TestSchema,
     },
-    storage::StorageKey,
+    storage::{StorageKey, earlier_layout},
 };
 
 /// Exports the records of `case` and returns the JSON lines, after checking
@@ -83,6 +87,65 @@ async fn network_exports_contain_the_new_fields() {
             );
         }
     }
+}
+
+/// CSV exports have the columns of release 0.43, also for the six kinds whose
+/// text form has gained some, whatever their values are and whichever layout the
+/// record is stored in.
+#[tokio::test]
+async fn csv_exports_leave_out_the_added_columns() {
+    let schema = schema_with_protocol_sensors();
+    let timestamp = test_event_timestamp_nanos();
+    let origin = CaptureOrigin {
+        input_port: "eth0\t1".to_string(),
+        channel_vlan: Some(100),
+        vlan: None,
+    };
+    let trailing = bincode::serialize(&origin).unwrap().len();
+    // The column count of release 0.43 includes the time and the sensor.
+    macro_rules! check {
+        ($protocol:literal, $body:expr, $ty:ident, $added:expr, $columns:expr, $last:expr,
+         { $($field:ident),+ }) => {
+            let record = $ty { $($field: 7,)+ origin: origin.clone(), ..$body };
+            let stored = [
+                bincode::serialize(&record).unwrap(),
+                earlier_layout(&record, $added, trailing),
+            ];
+            for (at, bytes) in (timestamp..).zip(stored) {
+                let key = StorageKey::builder().start_key($protocol).end_key(at).build().key();
+                schema.db.put_cf_for_test($protocol, &key, &bytes).unwrap();
+            }
+            let lines = export_lines(&schema, $protocol, $protocol, "csv").await;
+            assert_eq!(lines.len(), 2, "{}", $protocol);
+            for line in lines {
+                assert_eq!(line.split('\t').count(), $columns, "{line}");
+                assert!(line.ends_with(concat!($last, "\teth0 1\t100\t-")), "{line}");
+            }
+        };
+    }
+    check!("http", http_body(), Http, 8, 43, "no-cache\t-", {
+        omitted_files
+    });
+    check!(
+        "ftp",
+        ftp_body(),
+        Ftp,
+        4,
+        19,
+        "1970-01-01T00:00:00+00:00,-,-)",
+        { part }
+    );
+    check!("nfs", nfs_body(), Nfs, 4, 18, "-\t-", { part });
+    check!("ldap", ldap_body(), Ldap, 8, 24, "-\t-\t-", {
+        omitted_operations
+    });
+    check!("mqtt", mqtt_body(), Mqtt, 8, 22, "subscribe\t1", {
+        omitted_subscriptions
+    });
+    check!("dce rpc", dce_rpc_body(), DceRpc, 16, 18, "request_op", {
+        omitted_contexts,
+        omitted_requests
+    });
 }
 
 /// Every JSON key of an FTP command, the new ones last.

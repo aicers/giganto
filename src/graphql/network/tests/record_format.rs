@@ -68,7 +68,7 @@ pub(crate) struct RecordCase {
     pub(crate) protocol: &'static str,
     /// The sensor the records are stored under.
     pub(crate) sensor: String,
-    /// The text form of each record, in stored order.
+    /// The CSV export text of each record, in stored order.
     pub(crate) texts: Vec<String>,
 }
 
@@ -83,14 +83,12 @@ pub(crate) struct FieldCase {
     pub(crate) rows: Vec<Value>,
     /// The JSON keys of the fields in order, after the last key they follow.
     pub(crate) keys: Vec<&'static str>,
-    /// The text columns of the fields in each record, up to the origin. For
-    /// HTTP, FTP and LDAP the last one is the count of omitted entries or the
-    /// part number, which only the text form has.
+    /// The text columns of the fields in each record, up to the origin.
     pub(crate) columns: Vec<String>,
 }
 
 /// Stores `records` at consecutive nanoseconds from `timestamp` and returns
-/// their text forms.
+/// their CSV export texts.
 fn store_records<T: Serialize + Display>(
     db: &Database,
     protocol: &str,
@@ -105,7 +103,25 @@ fn store_records<T: Serialize + Display>(
         db.put_cf_for_test(protocol, &key, &bincode::serialize(record).unwrap())
             .unwrap();
     }
-    records.iter().map(ToString::to_string).collect()
+    records
+        .iter()
+        .map(|record| exported_text(protocol, record))
+        .collect()
+}
+
+/// Returns the text form of `record` without the columns before the origin that
+/// giganto-client 0.41.0 added to six kinds, which CSV exports leave out.
+fn exported_text(protocol: &str, record: &impl Display) -> String {
+    let text = record.to_string();
+    let mut columns: Vec<_> = text.split('\t').collect();
+    let origin = columns.len() - 3;
+    let added = match protocol {
+        "http" | "ftp" | "nfs" | "ldap" | "mqtt" => 1,
+        "dce rpc" => 2,
+        _ => 0,
+    };
+    columns.drain(origin - added..origin);
+    columns.join("\t")
 }
 
 /// Stores the given records and describes how each kind is queried. Without a
@@ -356,10 +372,10 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
                 rows,
                 vec!["pragma", "file_sha256"],
                 vec![
-                    format!(",{HASH_A},{HASH_B}\t0"),
-                    format!("{HASH_A},,{HASH_B}\t0"),
-                    format!("{HASH_A},{HASH_B},\t0"),
-                    "-\t0".to_string(),
+                    format!(",{HASH_A},{HASH_B}"),
+                    format!("{HASH_A},,{HASH_B}"),
+                    format!("{HASH_A},{HASH_B},"),
+                    "-".to_string(),
                 ],
             )
         },
@@ -396,7 +412,7 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
                  %252C%2C%281%29.txt,100,1,2023-11-14T22:13:20.123456789+00:00,{HASH_A},\
                  %28u%29%2C%2525),\
                  (command,500,reply_message,false,192.168.4.76,31.3.245.133,80,\
-                 ftp_file,100,1,1970-01-01T00:00:00+00:00,-,-)\t1"
+                 ftp_file,100,1,1970-01-01T00:00:00+00:00,-,-)"
             )],
         ),
         (
@@ -424,9 +440,9 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
             ],
             vec!["argument", "times"],
             vec![
-                "2023-11-14T22:13:20.123456789+00:00,2023-11-14T22:13:20.123456791+00:00\t0"
+                "2023-11-14T22:13:20.123456789+00:00,2023-11-14T22:13:20.123456791+00:00"
                     .to_string(),
-                "-\t0".to_string(),
+                "-".to_string(),
             ],
         ),
         (

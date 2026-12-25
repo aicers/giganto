@@ -28,12 +28,13 @@ the record's field names in snake_case, and CSV exports append the values as
 columns of the client's record text form, where a missing value, an empty
 string and an empty list are all `-`.
 
-The CSV text form of six kinds has columns that no query and no JSON export
-returns, directly before the [capture origin](#capture-origin): the number of
-the record among those of its connection for FTP and NFS, and the number of
-entries left out at the end of the lists for DCE/RPC (contexts, then requests),
-LDAP, MQTT and HTTP. Records stored by releases 0.42 and 0.43 have the number 1
-and the count 0 there.
+Records of six kinds also carry values that no query and no export returns: the
+number of the record among those of its connection for FTP and NFS, and the
+number of entries left out at the end of the lists for DCE/RPC (contexts, then
+requests), LDAP, MQTT and HTTP. Only the text form in responses to publish range
+reads has them, as columns directly before the
+[capture origin](#capture-origin). Records stored by releases 0.42 and 0.43 have
+the number 1 and the count 0 there.
 
 ### Capture origin
 

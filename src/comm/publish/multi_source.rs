@@ -1345,9 +1345,8 @@ mod tests {
         let db = crate::storage::Database::open(dir.path(), &crate::storage::DbOptions::default())
             .unwrap();
         let record = crate::graphql::network::tests::http_body();
-        let mut bytes = bincode::serialize(&record).unwrap();
-        let end = bytes.len() - bincode::serialize(&record.origin).unwrap().len();
-        bytes.drain(end - size_of::<u64>()..end);
+        let trailing = bincode::serialize(&record.origin).unwrap().len();
+        let bytes = crate::storage::earlier_layout(&record, size_of::<u64>(), trailing);
         let key = crate::storage::StorageKey::builder()
             .start_key("sensor")
             .end_key(7)

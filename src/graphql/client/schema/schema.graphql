@@ -2534,8 +2534,8 @@ enum EndpointLossReason {
 }
 
 """
-Another record a macOS endpoint sent: a mount, login, account, launch item, injection, library, security or
-unified log event.
+Another record a macOS endpoint sent: a mount, login, account, launch item,
+injection, library, security or unified log event.
 """
 type EndpointMacosEventEvent {
 	"""

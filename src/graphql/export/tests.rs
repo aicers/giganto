@@ -1155,12 +1155,18 @@ async fn export_http_request_header_fields() {
 
     let csv = export_identification_lines(&schema, "http", "csv").await;
     assert_eq!(csv.len(), 2);
-    assert!(csv[0].ends_with(&format!("\t{populated}")));
+    // The export leaves out the number of omitted files before the origin.
+    let exported = |record: &Http| {
+        let text = record.to_string();
+        let before = text.strip_suffix("\t0\t-\t-\t-").unwrap();
+        format!("\t{before}\t-\t-\t-")
+    };
+    assert!(csv[0].ends_with(&exported(&populated)));
     assert!(csv[0].ends_with(
-        "\t-\tHost,Accept,Cookie,cookie\ttext/html\tkeep-alive\tgzip, deflate\ten-US,en;q=0.9\tno-cache\t-\t0\t-\t-\t-"
+        "\t-\tHost,Accept,Cookie,cookie\ttext/html\tkeep-alive\tgzip, deflate\ten-US,en;q=0.9\tno-cache\t-\t-\t-\t-"
     ));
-    assert!(csv[1].ends_with(&format!("\t{empty}")));
-    assert!(csv[1].ends_with("\t-\t-\t-\t-\t-\t-\t-\t-\t0\t-\t-\t-"));
+    assert!(csv[1].ends_with(&exported(&empty)));
+    assert!(csv[1].ends_with("\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-"));
 
     let lines = export_identification_lines(&schema, "http", "json").await;
     assert_keys_in_order(

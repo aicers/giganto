@@ -751,8 +751,8 @@ impl_macos_filter!(
         && is_exactly(filter.event.as_ref(), Some(&record.event))
 );
 
-/// Another record a macOS endpoint sent: a mount, login, account, launch item, injection, library, security or
-/// unified log event.
+/// Another record a macOS endpoint sent: a mount, login, account, launch item,
+/// injection, library, security or unified log event.
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
