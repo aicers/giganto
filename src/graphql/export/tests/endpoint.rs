@@ -571,13 +571,18 @@ const NEW_SYSMON_PROTOCOLS: [&str; 8] = [
     "process access",
     "registry object add del",
 ];
-const ENDPOINT_LOG_PROTOCOLS: [&str; 6] = [
+const ENDPOINT_LOG_PROTOCOLS: [&str; 11] = [
     "endpoint windows event log",
     "endpoint journald",
     "endpoint auditd",
     "endpoint host state",
     "endpoint amsi",
     "endpoint etw",
+    "endpoint macos process exec",
+    "endpoint macos process exit",
+    "endpoint macos file",
+    "endpoint macos network",
+    "endpoint macos event",
 ];
 const ADDRESS_FILTER: &str = r#"origAddr: { start: "192.0.2.1", end: "192.0.2.9" }"#;
 const PORT_FILTER: &str = "respPort: { start: 1, end: 2 }";
@@ -1026,9 +1031,9 @@ async fn export_endpoint_etw_csv_and_json_preserve_every_field() {
 }
 
 #[tokio::test]
-async fn amsi_and_etw_export_reject_each_unsupported_filter_in_both_formats() {
+async fn endpoint_log_exports_reject_each_unsupported_filter_in_both_formats() {
     let schema = TestSchema::new();
-    for protocol in ["endpoint amsi", "endpoint etw"] {
+    for protocol in ENDPOINT_LOG_PROTOCOLS {
         for export_type in ["csv", "json"] {
             for (filter, error) in [
                 (
@@ -1061,4 +1066,182 @@ async fn amsi_and_etw_export_reject_each_unsupported_filter_in_both_formats() {
             }
         }
     }
+}
+
+/// Stores `records` one nanosecond apart, between records outside the range and
+/// one of another endpoint, and asserts that the CSV export has the text form of
+/// each and the JSON export is `expected` with the time and the sensor added.
+async fn assert_macos_export<T: Serialize + Display>(
+    protocol: &str,
+    store: impl Fn(&TestSchema) -> RawEventStore<'_, T>,
+    records: &[T; 2],
+    expected: [Value; 2],
+) {
+    let schema = TestSchema::new();
+    {
+        let store = store(&schema);
+        for (at, record) in (TIMESTAMP..).zip(records) {
+            put(&store, at, record);
+        }
+        put(&store, TIMESTAMP - 1, &records[0]);
+        put(&store, TIMESTAMP + 86_400_000_000_000, &records[0]);
+        crate::graphql::endpoint_content::tests::put(&store, "other", TIMESTAMP, &records[0]);
+    }
+    let (csv, json) = export(&schema, protocol).await;
+    let times = [TIME, NEXT_TIME];
+    let expected_csv: Vec<_> = times
+        .iter()
+        .zip(records)
+        .map(|(time, record)| format!("{time}\t{SENSOR}\t{record}"))
+        .collect();
+    assert_eq!(csv, expected_csv, "{protocol}");
+    let expected: Vec<_> = times
+        .iter()
+        .zip(expected)
+        .map(|(time, mut expected)| {
+            expected["time"] = json!(time);
+            expected["sensor"] = json!(SENSOR);
+            expected
+        })
+        .collect();
+    assert_eq!(json, expected, "{protocol}");
+}
+
+#[tokio::test]
+async fn export_macos_processes_as_csv_and_json() {
+    use crate::graphql::endpoint_macos::tests::{process_exec_records, process_exit_records};
+
+    assert_macos_export(
+        "endpoint macos process exec",
+        |schema| schema.db.endpoint_macos_process_exec_store().unwrap(),
+        &process_exec_records(),
+        [
+            json!({
+                "action": "exec", "process_id": u32::MAX, "image": "/bin/zsh",
+                "signing_id": "com.apple.zsh", "team_id": "TEAM123456", "platform_binary": true,
+                "user_id": u32::MAX - 1, "user": "root", "command_line": "zsh -c a b",
+                "args": ["zsh", "-c", "a b", ""], "args_truncated": false,
+                "current_directory": "/tmp", "script_path": "/tmp/run.sh",
+                "tty": "/dev/ttys001", "cdhash": "00FFcd", "sha256": "aBcDeF",
+                "quarantined": true, "previous_process_key": "00ab",
+                "parent_process_key": "01cd", "parent_process_id": 1,
+                "parent_image": "/sbin/launchd", "parent_command_line": "launchd -s",
+                "responsible_process_key": "02ef",
+                "responsible_image": "/Applications/Terminal", "endpoint": full_header_json(),
+            }),
+            json!({
+                "action": "future action", "process_id": null, "image": null,
+                "signing_id": null, "team_id": null, "platform_binary": null, "user_id": null,
+                "user": null, "command_line": null, "args": [], "args_truncated": null,
+                "current_directory": null, "script_path": null, "tty": null, "cdhash": null,
+                "sha256": null, "quarantined": null, "previous_process_key": null,
+                "parent_process_key": null, "parent_process_id": null, "parent_image": null,
+                "parent_command_line": null, "responsible_process_key": null,
+                "responsible_image": null, "endpoint": sparse_header_json(),
+            }),
+        ],
+    )
+    .await;
+    assert_macos_export(
+        "endpoint macos process exit",
+        |schema| schema.db.endpoint_macos_process_exit_store().unwrap(),
+        &process_exit_records(),
+        [
+            json!({
+                "action": "exit", "process_id": u32::MAX, "image": "/bin/zsh",
+                "signing_id": "com.apple.zsh", "team_id": "TEAM123456",
+                "platform_binary": false, "user_id": 0, "user": "root", "exit_code": i32::MIN,
+                "signal": 9, "endpoint": full_header_json(),
+            }),
+            json!({
+                "action": "future action", "process_id": null, "image": null,
+                "signing_id": null, "team_id": null, "platform_binary": null, "user_id": null,
+                "user": null, "exit_code": null, "signal": null,
+                "endpoint": sparse_header_json(),
+            }),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn export_macos_files_flows_and_events_as_csv_and_json() {
+    use crate::graphql::endpoint_macos::tests::{event_records, file_records, network_records};
+
+    assert_macos_export(
+        "endpoint macos file",
+        |schema| schema.db.endpoint_macos_file_store().unwrap(),
+        &file_records(),
+        [
+            json!({
+                "action": "rename", "process_id": u32::MAX, "image": "/bin/mv",
+                "signing_id": "com.apple.mv", "team_id": "TEAM123456", "platform_binary": true,
+                "user_id": 501, "user": "user", "target_filename": "/tmp/new",
+                "previous_filename": "/tmp/old", "endpoint": full_header_json(),
+            }),
+            json!({
+                "action": "future action", "process_id": null, "image": null,
+                "signing_id": null, "team_id": null, "platform_binary": null, "user_id": null,
+                "user": null, "target_filename": null, "previous_filename": null,
+                "endpoint": sparse_header_json(),
+            }),
+        ],
+    )
+    .await;
+    let flow_id = "abcdef01-2345-6789-abcd-ef0123456789";
+    assert_macos_export(
+        "endpoint macos network",
+        |schema| schema.db.endpoint_macos_network_store().unwrap(),
+        &network_records(),
+        [
+            json!({
+                "action": "disconnect", "flow_id": flow_id, "process_id": u32::MAX,
+                "image": "/usr/bin/curl", "signing_id": "com.apple.curl",
+                "team_id": "TEAM123456", "platform_binary": true, "user_id": 501,
+                "user": "user", "via_process_id": u32::MAX - 1,
+                "via_image": "/usr/sbin/mDNSResponder", "protocol": 255, "initiated": true,
+                "local_ip": "192.0.2.1", "local_port": 65535, "remote_ip": "2001:db8::1",
+                "remote_port": 443, "remote_hostname": "www.example.com",
+                "dns_query": "Www.Example.com", "dns_count": u32::MAX,
+                "ended_at": "1700000000.000000001", "bytes_in": u64::MAX,
+                "bytes_out": u64::MAX - 1, "endpoint": full_header_json(),
+            }),
+            json!({
+                "action": "future action", "flow_id": flow_id, "process_id": null,
+                "image": null, "signing_id": null, "team_id": null, "platform_binary": null,
+                "user_id": null, "user": null, "via_process_id": null, "via_image": null,
+                "protocol": null, "initiated": null, "local_ip": null, "local_port": null,
+                "remote_ip": null, "remote_port": null, "remote_hostname": null,
+                "dns_query": null, "dns_count": null, "ended_at": null, "bytes_in": null,
+                "bytes_out": null, "endpoint": sparse_header_json(),
+            }),
+        ],
+    )
+    .await;
+    assert_macos_export(
+        "endpoint macos event",
+        |schema| schema.db.endpoint_macos_event_store().unwrap(),
+        &event_records(),
+        [
+            json!({
+                "senta_kind": 1205, "event": "login", "process_id": u32::MAX,
+                "image": "/usr/bin/login", "signing_id": "com.apple.login",
+                "team_id": "TEAM123456", "platform_binary": true, "user_id": 0, "user": "root",
+                "submitter_image": "/usr/libexec/opendirectoryd",
+                "fields": [
+                    { "name": "zeta", "text": "first", "bytes": null },
+                    { "name": "alpha", "text": null, "bytes": "000fff" },
+                    { "name": "zeta", "text": "", "bytes": null },
+                ],
+                "endpoint": full_header_json(),
+            }),
+            json!({
+                "senta_kind": 65535, "event": "future event", "process_id": null,
+                "image": null, "signing_id": null, "team_id": null, "platform_binary": null,
+                "user_id": null, "user": null, "submitter_image": null, "fields": [],
+                "endpoint": sparse_header_json(),
+            }),
+        ],
+    )
+    .await;
 }

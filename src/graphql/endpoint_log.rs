@@ -162,7 +162,7 @@ impl From<EventData> for EndpointEventData {
     }
 }
 
-/// A named field of a journald or auditd record.
+/// A named field of an endpoint record.
 ///
 /// Exactly one of `text` and `bytes` is non-null.
 #[derive(SimpleObject, Debug)]
@@ -172,6 +172,7 @@ impl From<EventData> for EndpointEventData {
     endpoint_verdict_events::EndpointVerdictEventsEndpointVerdictEventsEdgesNodeRecordOnEndpointAuditdEventRecordsFields,
     endpoint_journald_events::EndpointJournaldEventsEndpointJournaldEventsEdgesNodeFields,
     crate::graphql::client::derives::endpoint_etw_raw_events::EndpointEtwRawEventsEndpointEtwRawEventsEdgesNodeProperties,
+    crate::graphql::client::derives::endpoint_macos_event_raw_events::EndpointMacosEventRawEventsEndpointMacosEventRawEventsEdgesNodeFields,
     endpoint_auditd_events::EndpointAuditdEventsEndpointAuditdEventsEdgesNodeRecordsFields
 ]))]
 pub(super) struct EndpointLogField {

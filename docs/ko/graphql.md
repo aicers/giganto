@@ -14,7 +14,8 @@ GraphQL 서버는 `https://<HOST>:<PORT>/graphql/playground`로 접속 가능합
 
 ## 네트워크 레코드
 
-네트워크 레코드 형식은 giganto-client 0.39.0의 형식입니다. 이전 인코딩과
+네트워크 레코드 형식은 giganto-client 0.42.0의 형식입니다. Giganto 0.42와 0.43이
+giganto-client 0.39.0의 형식으로 저장한 레코드도 읽습니다. 그보다 오래된 인코딩과는
 호환되지 않으므로 마이그레이션이나 대체 디코딩 없이 재설치합니다. Giganto는 값을
 받은 그대로 저장하고 반환하며, 계산하거나 보정하거나 검증하지 않습니다.
 
@@ -22,6 +23,11 @@ GraphQL 서버는 `https://<HOST>:<PORT>/graphql/playground`로 접속 가능합
 제공합니다. JSON 내보내기는 레코드의 필드명을 snake_case로 사용합니다. CSV
 내보내기는 클라이언트의 레코드 텍스트 형식에 값을 열로 추가하며, 없는 값, 빈
 문자열, 빈 목록은 모두 `-`입니다.
+
+여섯 종류의 CSV 텍스트 형식에는 조회와 JSON 내보내기가 반환하지 않는 열이 수집
+지점 바로 앞에 있습니다. FTP와 NFS는 같은 연결의 레코드 가운데 몇 번째인지를,
+DCE/RPC(컨텍스트, 요청 순), LDAP, MQTT, HTTP는 목록 끝에서 빠진 항목의 수를
+나타냅니다. 0.42와 0.43이 저장한 레코드에서는 번호가 1, 수가 0입니다.
 
 ### 수집 지점
 
@@ -631,7 +637,7 @@ GraphQL의 텍스트 대신 클라이언트의 외부 태그 JSON 형식을 유�
 예를 들면 `{"Address":"192.0.2.1"}` 또는 `{"Raw":[0,255]}`입니다.
 CSV는 탭으로 구분하며 클라이언트의 레코드 텍스트 형식을 사용합니다.
 
-이 레코드 본문은 giganto-client 0.39.0을 요구합니다. 수집 지점과 DHCP,
+이 레코드 본문은 giganto-client 0.39.0 이상을 요구합니다. 수집 지점과 DHCP,
 RADIUS의 추가 필드는 앞의 네트워크 레코드 절에서 설명합니다.
 
 ## ARP 프레임
@@ -1104,6 +1110,71 @@ AMSI 본문, 16진수 바이트, 명시적인 `null`, 엔드포인트 헤더를 
 
 이 컬럼 패밀리는 저장 형식을 변경하므로 같은 마이너 버전의 이전 릴리스에서는
 이를 포함하는 데이터베이스를 열 수 없습니다.
+
+## macOS 엔드포인트 레코드
+
+Giganto는 macOS 엔드포인트의 레코드를 다섯 컬럼 패밀리에 저장합니다. 컬럼
+패밀리마다 페이지 단위 쿼리와 내보내기 프로토콜이 하나씩 있으며, 프로토콜 이름은
+컬럼 패밀리 이름과 같습니다.
+
+| 컬럼 패밀리 및 내보내기 프로토콜 | 쿼리 |
+| --- | --- |
+| `endpoint macos process exec` | `endpointMacosProcessExecRawEvents` |
+| `endpoint macos process exit` | `endpointMacosProcessExitRawEvents` |
+| `endpoint macos file` | `endpointMacosFileRawEvents` |
+| `endpoint macos network` | `endpointMacosNetworkRawEvents` |
+| `endpoint macos event` | `endpointMacosEventRawEvents` |
+
+차례대로 프로세스 실행과 포크, 프로세스 종료, 파일 생성·이름 변경·삭제, 네트워크
+플로의 시작과 끝, 그 밖의 이벤트를 담습니다. 그 밖의 이벤트는 마운트, 로그인, 계정,
+시작 항목, 인젝션, 라이브러리, 보안, 통합 로그입니다.
+
+엔드포인트 진입점은 아직 이 레코드를 수락하지 않으므로 컬럼 패밀리는 비어
+있습니다. 보존 정책이 적용됩니다. 스트림 구독, 센서 포트 수신, Publish 범위 조회는
+다섯 종류를 거부합니다.
+
+모든 쿼리는 필수 `sensor`(엔드포인트 ID)와 저장 키에 대한 선택적 `time` 범위를
+받습니다. 일부 쿼리는 다음 선택적 조건도 받습니다.
+
+| 레코드 | 조건 | 일치하는 경우 |
+| --- | --- | --- |
+| 프로세스 실행 | `image` | 이미지가 정확히 이 경로일 때 |
+| 프로세스 실행 | `sha256` | 해시가 같을 때(ASCII 대소문자 무시) |
+| 파일 | `targetFilename` | 대상 파일 이름이 정확히 이 경로일 때 |
+| 네트워크 | `remoteIp` | 표기와 관계없이 원격 주소가 이 주소일 때 |
+| 네트워크 | `remotePort` | 원격 포트가 같을 때 |
+| 네트워크 | `dnsQuery` | DNS 이름이 같을 때(ASCII 대소문자 무시) |
+| 그 밖의 이벤트 | `sentaKind` | 원래 레코드 종류가 같을 때 |
+| 그 밖의 이벤트 | `event` | 이벤트 이름이 정확히 이 값일 때 |
+
+조건은 AND로 결합되며 `first`/`last`/`after`/`before` 페이지 처리 전에 적용됩니다.
+지정한 조건에 해당하는 값이 없는 레코드는 일치하지 않습니다. `remoteIp`가 IP
+주소가 아니면 오류이며, 0~65535를 벗어난 `remotePort`나 `sentaKind`는 어떤
+레코드와도 일치하지 않습니다. 다섯 쿼리 모두 엔드포인트를 보유한 클러스터 피어로
+전달됩니다.
+
+각 노드에는 `time`(저장 시각), camelCase 이름의 모든 레코드 필드, 엔드포인트 헤더인
+`endpoint`가 있습니다. 알 수 없는 `action`, `event`, `sentaKind` 값을 포함해 저장된
+값을 그대로 반환합니다.
+
+- 없는 선택 값은 `null`입니다. 없는 목록(프로세스 실행의 `args`, 이벤트의
+  `fields`)은 `[]`입니다.
+- 프로세스 ID와 사용자 ID, `dnsCount`, `bytesIn`, `bytesOut`은 숫자 문자열입니다.
+  `exitCode`, `signal`, `protocol`, 포트, `sentaKind`는 `Int`입니다.
+- `localIp`, `remoteIp`, `flowId`는 문자열, `endedAt`은 `DateTime`, 프로세스 키는
+  소문자 16진수 문자열입니다.
+- `fields { name text bytes }`는 저장 순서와 반복된 이름을 유지합니다.
+
+내보내기는 `exportType: "csv"` 또는 `"json"`을 사용하며 필터는 `sensorId`와
+`time`만 허용합니다. CSV는 저장 시각, 센서, 클라이언트 레코드 필드를 탭으로
+구분합니다. JSON에는 `time`, `sensor`, snake_case 이름의 모든 레코드 필드,
+`endpoint` 객체가 들어갑니다. 정수는 숫자, 없는 선택 값은 명시적인 `null`, 없는
+목록은 `[]`, 프로세스 키는 소문자 16진수입니다. `ended_at`은 헤더의 이벤트 시각과
+같은 문자열 형식이며, `fields`는 `{"name", "text", "bytes"}` 객체의 목록입니다.
+
+이 컬럼 패밀리들은 저장 형식을 변경하므로 이전 릴리스는 이들이 포함된
+데이터베이스를 열 수 없습니다. 이 릴리스가 0.42 또는 0.43의 데이터베이스를 열면
+비어 있는 다섯 컬럼 패밀리가 추가되고 기존 데이터는 유지됩니다.
 
 ## 엔드포인트 Windows 이벤트 로그 필터
 

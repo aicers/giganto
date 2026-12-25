@@ -1,5 +1,6 @@
 //! Raw event storage based on RocksDB.
 
+mod decode;
 pub mod deletion_coordination;
 pub(crate) mod endpoint;
 mod migration;
@@ -20,11 +21,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+pub(crate) use decode::decode_record;
 pub use giganto_client::ingest::network::{Conn, Http, Ntlm, Smtp, Ssh, Tls};
 use giganto_client::ingest::{
     Packet,
     host_state::HostState,
     log::{Amsi, Auditd, Etw, Journald, Log, OpLog, SecuLog, WindowsEventLog},
+    macos::{MacosEvent, MacosFile, MacosNetwork, MacosProcessExec, MacosProcessExit},
     netflow::{Netflow5, Netflow9},
     network::{
         Arp, Bootp, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Icmp, Kerberos, Ldap, Llmnr,
@@ -63,7 +66,7 @@ use crate::{
     graphql::{RawEventFilter, TIMESTAMP_SIZE},
 };
 
-pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 65] = [
+pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 70] = [
     "conn",
     "dns",
     "malformed_dns",
@@ -129,6 +132,11 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 65] = [
     "endpoint amsi",
     "endpoint verdict",
     "endpoint etw",
+    "endpoint macos process exec",
+    "endpoint macos process exit",
+    "endpoint macos file",
+    "endpoint macos network",
+    "endpoint macos event",
 ];
 /// The column family naming every sensor whose events are stored, with the
 /// time it was last active; retention walks these names.
@@ -1279,6 +1287,80 @@ impl Database {
         ))
     }
 
+    /// Returns the store for macOS endpoint process execution records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the `endpoint macos process exec` column family is unavailable.
+    pub(crate) fn endpoint_macos_process_exec_store(
+        &self,
+    ) -> Result<RawEventStore<'_, MacosProcessExec>> {
+        let cf = self.get_cf_handle("endpoint macos process exec")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for macOS endpoint process exit records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the `endpoint macos process exit` column family is unavailable.
+    pub(crate) fn endpoint_macos_process_exit_store(
+        &self,
+    ) -> Result<RawEventStore<'_, MacosProcessExit>> {
+        let cf = self.get_cf_handle("endpoint macos process exit")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for macOS endpoint file records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the `endpoint macos file` column family is unavailable.
+    pub(crate) fn endpoint_macos_file_store(&self) -> Result<RawEventStore<'_, MacosFile>> {
+        let cf = self.get_cf_handle("endpoint macos file")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for macOS endpoint network records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the `endpoint macos network` column family is unavailable.
+    pub(crate) fn endpoint_macos_network_store(&self) -> Result<RawEventStore<'_, MacosNetwork>> {
+        let cf = self.get_cf_handle("endpoint macos network")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
+    /// Returns the store for other macOS endpoint event records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the `endpoint macos event` column family is unavailable.
+    pub(crate) fn endpoint_macos_event_store(&self) -> Result<RawEventStore<'_, MacosEvent>> {
+        let cf = self.get_cf_handle("endpoint macos event")?;
+        Ok(RawEventStore::new(
+            &self.db,
+            cf,
+            self.append_unique_max_probes,
+        ))
+    }
+
     /// Returns the store for endpoint host state snapshots.
     ///
     /// # Errors
@@ -1788,7 +1870,7 @@ impl<'db, T: DeserializeOwned> RawEventStore<'db, T> {
         self.timestamp_range_raw_iter(prefix, start, end, cursor, direction, false)
             .map(|item| {
                 let (key, value) = item?;
-                Ok((key, bincode::deserialize::<T>(&value)?))
+                Ok((key, decode_record::<T>(&value)?))
             })
     }
 
@@ -2241,7 +2323,7 @@ where
     pub(crate) fn check(&mut self, key: &[u8], value: &[u8]) -> Option<T> {
         #[cfg(test)]
         CHECKED_RECORDS.set(CHECKED_RECORDS.get() + 1);
-        let Ok(value) = bincode::deserialize::<T>(value) else {
+        let Ok(value) = decode_record::<T>(value) else {
             self.skipped += 1;
             if self.skipped_sensor.is_none() {
                 let sensor = key.split(|&byte| byte == 0).next().unwrap_or_default();
@@ -2301,7 +2383,7 @@ where
 
     fn next(&mut self) -> Option<Self::Item> {
         self.inner.next().map(|item| match item {
-            Ok((key, value)) => bincode::deserialize::<T>(&value)
+            Ok((key, value)) => decode_record::<T>(&value)
                 .map(|value| (key, value))
                 .map_err(Into::into),
 
@@ -6445,6 +6527,97 @@ mod tests {
                 .unwrap()
                 .unwrap(),
             b"unchanged"
+        );
+    }
+
+    /// Asserts that `record` survives reopening the database and retention, and
+    /// that a database without the column family `cf` gains it empty and keeps
+    /// what it has.
+    fn assert_macos_column_family<T>(
+        cf: &str,
+        open: impl Fn(&Database) -> RawEventStore<'_, T>,
+        records: &[T],
+    ) where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        assert!(RAW_DATA_COLUMN_FAMILY_NAMES.contains(&cf));
+        let (dir, db) = setup_db();
+        register_sensor(&db, "endpoint");
+        let store = open(&db);
+        for record in records {
+            for at in [99, 100, 101] {
+                store
+                    .append(
+                        &conn_key("endpoint", at),
+                        &bincode::serialize(record).unwrap(),
+                    )
+                    .unwrap();
+            }
+            let read = |db: &Database| {
+                let prefix = StorageKey::builder().start_key("endpoint").build().key();
+                open(db)
+                    .timestamp_range_iter(&prefix, None, None, None, super::Direction::Forward)
+                    .map(|item| item.unwrap().1)
+                    .collect::<Vec<_>>()
+            };
+            assert!(read(&db).iter().eq([record; 3]), "{cf}");
+        }
+        let last = records.last().expect("at least one record");
+        db.conn_store()
+            .unwrap()
+            .append(b"existing", b"unchanged")
+            .unwrap();
+        drop(db);
+
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let entries = |db: &Database| db.entries_for_test(cf).unwrap();
+        let bytes = bincode::serialize(last).unwrap();
+        let entry = |at| (conn_key("endpoint", at).clone(), bytes.clone());
+        assert_eq!(entries(&db), [entry(99), entry(100), entry(101)], "{cf}");
+        db.retain_older_than_for_test(100).unwrap();
+        assert_eq!(entries(&db), [entry(100), entry(101)], "{cf}");
+
+        let mut raw = Arc::try_unwrap(db.db).expect("no database clones exist");
+        raw.drop_cf(cf).unwrap();
+        drop(raw);
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        assert!(entries(&db).is_empty(), "{cf}");
+        assert_eq!(
+            db.get_cf_for_test("conn", b"existing").unwrap().unwrap(),
+            b"unchanged"
+        );
+    }
+
+    #[test]
+    fn macos_records_survive_reopening_and_retention() {
+        use crate::graphql::endpoint_macos::tests::{
+            event_records, file_records, network_records, process_exec_records,
+            process_exit_records,
+        };
+        assert_macos_column_family(
+            "endpoint macos process exec",
+            |db| db.endpoint_macos_process_exec_store().unwrap(),
+            &process_exec_records(),
+        );
+        assert_macos_column_family(
+            "endpoint macos process exit",
+            |db| db.endpoint_macos_process_exit_store().unwrap(),
+            &process_exit_records(),
+        );
+        assert_macos_column_family(
+            "endpoint macos file",
+            |db| db.endpoint_macos_file_store().unwrap(),
+            &file_records(),
+        );
+        assert_macos_column_family(
+            "endpoint macos network",
+            |db| db.endpoint_macos_network_store().unwrap(),
+            &network_records(),
+        );
+        assert_macos_column_family(
+            "endpoint macos event",
+            |db| db.endpoint_macos_event_store().unwrap(),
+            &event_records(),
         );
     }
 

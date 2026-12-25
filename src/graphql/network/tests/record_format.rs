@@ -83,7 +83,9 @@ pub(crate) struct FieldCase {
     pub(crate) rows: Vec<Value>,
     /// The JSON keys of the fields in order, after the last key they follow.
     pub(crate) keys: Vec<&'static str>,
-    /// The text columns of the fields in each record, up to the origin.
+    /// The text columns of the fields in each record, up to the origin. For
+    /// HTTP, FTP and LDAP the last one is the count of omitted entries or the
+    /// part number, which only the text form has.
     pub(crate) columns: Vec<String>,
 }
 
@@ -354,10 +356,10 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
                 rows,
                 vec!["pragma", "file_sha256"],
                 vec![
-                    format!(",{HASH_A},{HASH_B}"),
-                    format!("{HASH_A},,{HASH_B}"),
-                    format!("{HASH_A},{HASH_B},"),
-                    "-".to_string(),
+                    format!(",{HASH_A},{HASH_B}\t0"),
+                    format!("{HASH_A},,{HASH_B}\t0"),
+                    format!("{HASH_A},{HASH_B},\t0"),
+                    "-\t0".to_string(),
                 ],
             )
         },
@@ -394,7 +396,7 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
                  %252C%2C%281%29.txt,100,1,2023-11-14T22:13:20.123456789+00:00,{HASH_A},\
                  %28u%29%2C%2525),\
                  (command,500,reply_message,false,192.168.4.76,31.3.245.133,80,\
-                 ftp_file,100,1,1970-01-01T00:00:00+00:00,-,-)"
+                 ftp_file,100,1,1970-01-01T00:00:00+00:00,-,-)\t1"
             )],
         ),
         (
@@ -422,9 +424,9 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
             ],
             vec!["argument", "times"],
             vec![
-                "2023-11-14T22:13:20.123456789+00:00,2023-11-14T22:13:20.123456791+00:00"
+                "2023-11-14T22:13:20.123456789+00:00,2023-11-14T22:13:20.123456791+00:00\t0"
                     .to_string(),
-                "-".to_string(),
+                "-\t0".to_string(),
             ],
         ),
         (

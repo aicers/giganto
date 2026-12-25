@@ -1,0 +1,63 @@
+query EndpointMacosProcessExitRawEvents(
+  $filter: EndpointMacosProcessExitFilter!
+  $after: String
+  $before: String
+  $first: Int
+  $last: Int
+) {
+  endpointMacosProcessExitRawEvents(
+    filter: $filter
+    after: $after
+    before: $before
+    first: $first
+    last: $last
+  ) {
+    pageInfo {
+      hasPreviousPage
+      hasNextPage
+      startCursor
+      endCursor
+    }
+    edges {
+      cursor
+      node {
+        time
+        action
+        processId
+        image
+        signingId
+        teamId
+        platformBinary
+        userId
+        user
+        exitCode
+        signal
+        endpoint {
+          ...EndpointHeaderFields
+        }
+      }
+    }
+  }
+}
+
+fragment EndpointHeaderFields on EndpointHeader {
+  endpointId
+  stream
+  seq
+  eventTime
+  collectedAt
+  clockOffset {
+    offsetMs
+    uncertaintyMs
+    measuredAt
+  }
+  hostname
+  ips
+  defaultRouteIp
+  netStateSource
+  osFamily
+  osVersion
+  collectionMode
+  processKey
+  schema
+}

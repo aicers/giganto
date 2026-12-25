@@ -1022,6 +1022,51 @@ pub struct EndpointAmsiRawEvents;
 )]
 pub struct EndpointEtwRawEvents;
 
+/// A cluster query for macOS endpoint process execution records.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/endpoint_macos_process_exec_raw_events.graphql",
+    response_derives = "Clone, PartialEq"
+)]
+pub struct EndpointMacosProcessExecRawEvents;
+
+/// A cluster query for macOS endpoint process exit records.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/endpoint_macos_process_exit_raw_events.graphql",
+    response_derives = "Clone, PartialEq"
+)]
+pub struct EndpointMacosProcessExitRawEvents;
+
+/// A cluster query for macOS endpoint file records.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/endpoint_macos_file_raw_events.graphql",
+    response_derives = "Clone, PartialEq"
+)]
+pub struct EndpointMacosFileRawEvents;
+
+/// A cluster query for macOS endpoint network records.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/endpoint_macos_network_raw_events.graphql",
+    response_derives = "Clone, PartialEq"
+)]
+pub struct EndpointMacosNetworkRawEvents;
+
+/// A cluster query for other macOS endpoint records.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/endpoint_macos_event_raw_events.graphql",
+    response_derives = "Clone, PartialEq"
+)]
+pub struct EndpointMacosEventRawEvents;
+
 #[derive(GraphQLQuery)]
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",

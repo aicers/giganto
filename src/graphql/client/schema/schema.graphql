@@ -2419,7 +2419,7 @@ type EndpointListAck {
 }
 
 """
-A named field of a journald or auditd record.
+A named field of an endpoint record.
 
 Exactly one of `text` and `bytes` is non-null.
 """
@@ -2531,6 +2531,798 @@ enum EndpointLossReason {
 	The node could not decode or convert the record; the detail is why.
 	"""
 	CONVERSION_FAILED
+}
+
+"""
+Another record a macOS endpoint sent: a mount, login, account, launch item, injection, library, security or
+unified log event.
+"""
+type EndpointMacosEventEvent {
+	"""
+	Event Time
+	
+	The time the record is stored under.
+	"""
+	time: DateTime!
+	"""
+	Original Record Kind
+	
+	1204 mount, 1205 login, 1206 account, 1207 launch item, 1208 injection,
+	1209 library, 1210 security, 1211 unified log, or another value as sent.
+	"""
+	sentaKind: Int!
+	"""
+	Event
+	
+	The event name within `sentaKind`, as sent.
+	"""
+	event: String!
+	"""
+	Process ID
+	
+	The ID of the process that requested the action.
+	"""
+	processId: StringNumberU32
+	"""
+	Image
+	
+	The path of the process's executable.
+	"""
+	image: String
+	"""
+	Signing ID
+	
+	The signing identifier of the executable's code signature.
+	"""
+	signingId: String
+	"""
+	Team ID
+	
+	The team identifier of the executable's code signature.
+	"""
+	teamId: String
+	"""
+	Platform Binary
+	
+	Whether the binary is part of macOS.
+	"""
+	platformBinary: Boolean
+	"""
+	User ID
+	
+	The effective user ID of the process.
+	"""
+	userId: StringNumberU32
+	"""
+	User
+	
+	The name of the user `userId` identifies.
+	"""
+	user: String
+	"""
+	Submitter Image
+	
+	The system daemon that reported the event, when it is not the main process.
+	"""
+	submitterImage: String
+	"""
+	Fields
+	
+	The event's own fields in stored order; a name may repeat. Empty when
+	absent.
+	"""
+	fields: [EndpointLogField!]!
+	"""
+	Endpoint Header
+	"""
+	endpoint: EndpointHeader!
+}
+
+type EndpointMacosEventEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointMacosEventEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointMacosEventEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointMacosEventEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointMacosEventEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Filters the other macOS endpoint records before pagination.
+
+A record matches when it meets every condition given. A record without a
+value for a given condition does not match.
+"""
+input EndpointMacosEventFilter {
+	"""
+	Sensor
+	
+	The endpoint ID the records are stored under.
+	"""
+	sensor: String!
+	time: TimeRange
+	"""
+	Original Record Kind
+	
+	Returns records whose original record kind equals this value. A value
+	outside 0 to 65535 matches no record.
+	"""
+	sentaKind: Int
+	"""
+	Event
+	
+	Returns records whose event name is exactly this (case-sensitive).
+	"""
+	event: String
+}
+
+"""
+A file creation, rename or deletion on a macOS endpoint.
+"""
+type EndpointMacosFileEvent {
+	"""
+	Event Time
+	
+	The time the record is stored under.
+	"""
+	time: DateTime!
+	"""
+	Action
+	
+	`create`, `rename`, `delete`, or another value as sent.
+	"""
+	action: String!
+	"""
+	Process ID
+	
+	The ID of the process that touched the file.
+	"""
+	processId: StringNumberU32
+	"""
+	Image
+	
+	The path of the process's executable.
+	"""
+	image: String
+	"""
+	Signing ID
+	
+	The signing identifier of the executable's code signature.
+	"""
+	signingId: String
+	"""
+	Team ID
+	
+	The team identifier of the executable's code signature.
+	"""
+	teamId: String
+	"""
+	Platform Binary
+	
+	Whether the binary is part of macOS.
+	"""
+	platformBinary: Boolean
+	"""
+	User ID
+	
+	The effective user ID of the process.
+	"""
+	userId: StringNumberU32
+	"""
+	User
+	
+	The name of the user `userId` identifies.
+	"""
+	user: String
+	"""
+	Target Filename
+	
+	The file acted on; the new name for a rename.
+	"""
+	targetFilename: String
+	"""
+	Previous Filename
+	
+	The old name for a rename.
+	"""
+	previousFilename: String
+	"""
+	Endpoint Header
+	"""
+	endpoint: EndpointHeader!
+}
+
+type EndpointMacosFileEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointMacosFileEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointMacosFileEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointMacosFileEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointMacosFileEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Filters stored macOS endpoint file records before pagination.
+
+A record matches when it meets every condition given. A record without a
+value for a given condition does not match.
+"""
+input EndpointMacosFileFilter {
+	"""
+	Sensor
+	
+	The endpoint ID the records are stored under.
+	"""
+	sensor: String!
+	time: TimeRange
+	"""
+	Target Filename
+	
+	Returns records whose target file name is exactly this path
+	(case-sensitive).
+	"""
+	targetFilename: String
+}
+
+"""
+The start or end of a network flow on a macOS endpoint.
+"""
+type EndpointMacosNetworkEvent {
+	"""
+	Event Time
+	
+	The time the record is stored under.
+	"""
+	time: DateTime!
+	"""
+	Action
+	
+	`connect`, `disconnect`, or another value as sent.
+	"""
+	action: String!
+	"""
+	Flow ID
+	
+	A lowercase hyphenated UUID, the same in the `connect` and `disconnect`
+	records of one flow.
+	"""
+	flowId: String!
+	"""
+	Process ID
+	
+	The ID of the process that owns the flow.
+	"""
+	processId: StringNumberU32
+	"""
+	Image
+	
+	The path of the process's executable.
+	"""
+	image: String
+	"""
+	Signing ID
+	
+	The signing identifier of the executable's code signature.
+	"""
+	signingId: String
+	"""
+	Team ID
+	
+	The team identifier of the executable's code signature.
+	"""
+	teamId: String
+	"""
+	Platform Binary
+	
+	Whether the binary is part of macOS.
+	"""
+	platformBinary: Boolean
+	"""
+	User ID
+	
+	The effective user ID of the process.
+	"""
+	userId: StringNumberU32
+	"""
+	User
+	
+	The name of the user `userId` identifies.
+	"""
+	user: String
+	"""
+	Via Process ID
+	
+	The ID of the process that opened the flow on behalf of the main process.
+	"""
+	viaProcessId: StringNumberU32
+	"""
+	Via Image
+	
+	The executable path of the process that opened the flow on behalf of the
+	main process.
+	"""
+	viaImage: String
+	"""
+	Protocol
+	
+	The IP protocol number.
+	"""
+	protocol: Int
+	"""
+	Initiated
+	
+	Whether this Mac opened the connection.
+	"""
+	initiated: Boolean
+	"""
+	Local IP Address
+	"""
+	localIp: String
+	"""
+	Local Port
+	"""
+	localPort: Int
+	"""
+	Remote IP Address
+	"""
+	remoteIp: String
+	"""
+	Remote Port
+	"""
+	remotePort: Int
+	"""
+	Remote Hostname
+	"""
+	remoteHostname: String
+	"""
+	DNS Query
+	"""
+	dnsQuery: String
+	"""
+	DNS Count
+	
+	The number of DNS flows merged into the record.
+	"""
+	dnsCount: StringNumberU32
+	"""
+	End Time
+	
+	The time the flow ended.
+	"""
+	endedAt: DateTime
+	"""
+	Bytes In
+	"""
+	bytesIn: StringNumberU64
+	"""
+	Bytes Out
+	"""
+	bytesOut: StringNumberU64
+	"""
+	Endpoint Header
+	"""
+	endpoint: EndpointHeader!
+}
+
+type EndpointMacosNetworkEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointMacosNetworkEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointMacosNetworkEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointMacosNetworkEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointMacosNetworkEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Filters stored macOS endpoint network records before pagination.
+
+A record matches when it meets every condition given. A record without a
+value for a given condition does not match.
+"""
+input EndpointMacosNetworkFilter {
+	"""
+	Sensor
+	
+	The endpoint ID the records are stored under.
+	"""
+	sensor: String!
+	time: TimeRange
+	"""
+	Remote IP Address
+	
+	Returns records whose remote address is this address, however it is
+	spelled. A value that is not an IP address is an error.
+	"""
+	remoteIp: String
+	"""
+	Remote Port
+	
+	Returns records whose remote port equals this value. A value outside
+	0 to 65535 matches no record.
+	"""
+	remotePort: Int
+	"""
+	DNS Query
+	
+	Returns records whose DNS name equals this value, ignoring ASCII case.
+	"""
+	dnsQuery: String
+}
+
+"""
+A process execution or fork on a macOS endpoint.
+"""
+type EndpointMacosProcessExecEvent {
+	"""
+	Event Time
+	
+	The time the record is stored under.
+	"""
+	time: DateTime!
+	"""
+	Action
+	
+	`exec`, `fork`, or another value as sent.
+	"""
+	action: String!
+	"""
+	Process ID
+	
+	The ID of the process that was executed or forked.
+	"""
+	processId: StringNumberU32
+	"""
+	Image
+	
+	The path of the process's executable.
+	"""
+	image: String
+	"""
+	Signing ID
+	
+	The signing identifier of the executable's code signature.
+	"""
+	signingId: String
+	"""
+	Team ID
+	
+	The team identifier of the executable's code signature.
+	"""
+	teamId: String
+	"""
+	Platform Binary
+	
+	Whether the binary is part of macOS.
+	"""
+	platformBinary: Boolean
+	"""
+	User ID
+	
+	The effective user ID of the process.
+	"""
+	userId: StringNumberU32
+	"""
+	User
+	
+	The name of the user `userId` identifies.
+	"""
+	user: String
+	"""
+	Command Line
+	
+	The arguments joined with spaces.
+	"""
+	commandLine: String
+	"""
+	Arguments
+	
+	Empty when absent.
+	"""
+	args: [String!]!
+	"""
+	Arguments Truncated
+	
+	Whether the endpoint cut `args` or `commandLine`.
+	"""
+	argsTruncated: Boolean
+	"""
+	Current Directory
+	"""
+	currentDirectory: String
+	"""
+	Script Path
+	
+	The script that was run through its shebang line.
+	"""
+	scriptPath: String
+	"""
+	TTY
+	"""
+	tty: String
+	"""
+	Code Directory Hash
+	"""
+	cdhash: String
+	"""
+	SHA-256
+	"""
+	sha256: String
+	"""
+	Quarantined
+	
+	Whether the executable carried the macOS quarantine attribute.
+	"""
+	quarantined: Boolean
+	"""
+	Previous Process Key
+	
+	The key of the earlier execution under the same process ID, in lowercase
+	hexadecimal.
+	"""
+	previousProcessKey: String
+	"""
+	Parent Process Key
+	
+	Lowercase hexadecimal.
+	"""
+	parentProcessKey: String
+	"""
+	Parent Process ID
+	"""
+	parentProcessId: StringNumberU32
+	"""
+	Parent Image
+	"""
+	parentImage: String
+	"""
+	Parent Command Line
+	"""
+	parentCommandLine: String
+	"""
+	Responsible Process Key
+	
+	Lowercase hexadecimal.
+	"""
+	responsibleProcessKey: String
+	"""
+	Responsible Image
+	"""
+	responsibleImage: String
+	"""
+	Endpoint Header
+	"""
+	endpoint: EndpointHeader!
+}
+
+type EndpointMacosProcessExecEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointMacosProcessExecEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointMacosProcessExecEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointMacosProcessExecEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointMacosProcessExecEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Filters stored macOS endpoint process execution records before pagination.
+
+A record matches when it meets every condition given. A record without a
+value for a given condition does not match.
+"""
+input EndpointMacosProcessExecFilter {
+	"""
+	Sensor
+	
+	The endpoint ID the records are stored under.
+	"""
+	sensor: String!
+	time: TimeRange
+	"""
+	Image
+	
+	Returns records whose image is exactly this path (case-sensitive).
+	"""
+	image: String
+	"""
+	SHA-256
+	
+	Returns records whose hash equals this value, ignoring ASCII case.
+	"""
+	sha256: String
+}
+
+"""
+A process exit on a macOS endpoint.
+"""
+type EndpointMacosProcessExitEvent {
+	"""
+	Event Time
+	
+	The time the record is stored under.
+	"""
+	time: DateTime!
+	"""
+	Action
+	
+	`exit`, or another value as sent.
+	"""
+	action: String!
+	"""
+	Process ID
+	
+	The ID of the process that exited.
+	"""
+	processId: StringNumberU32
+	"""
+	Image
+	
+	The path of the process's executable.
+	"""
+	image: String
+	"""
+	Signing ID
+	
+	The signing identifier of the executable's code signature.
+	"""
+	signingId: String
+	"""
+	Team ID
+	
+	The team identifier of the executable's code signature.
+	"""
+	teamId: String
+	"""
+	Platform Binary
+	
+	Whether the binary is part of macOS.
+	"""
+	platformBinary: Boolean
+	"""
+	User ID
+	
+	The effective user ID of the process.
+	"""
+	userId: StringNumberU32
+	"""
+	User
+	
+	The name of the user `userId` identifies.
+	"""
+	user: String
+	"""
+	Exit Code
+	"""
+	exitCode: Int
+	"""
+	Signal
+	"""
+	signal: Int
+	"""
+	Endpoint Header
+	"""
+	endpoint: EndpointHeader!
+}
+
+type EndpointMacosProcessExitEventConnection {
+	"""
+	Information to aid in pagination.
+	"""
+	pageInfo: PageInfo!
+	"""
+	A list of edges.
+	"""
+	edges: [EndpointMacosProcessExitEventEdge!]!
+	"""
+	A list of nodes.
+	"""
+	nodes: [EndpointMacosProcessExitEvent!]!
+}
+
+"""
+An edge in a connection.
+"""
+type EndpointMacosProcessExitEventEdge {
+	"""
+	The item at the end of the edge
+	"""
+	node: EndpointMacosProcessExitEvent!
+	"""
+	A cursor for use in pagination
+	"""
+	cursor: String!
+}
+
+"""
+Filters stored macOS endpoint process exit records before pagination.
+"""
+input EndpointMacosProcessExitFilter {
+	"""
+	Sensor
+	
+	The endpoint ID the records are stored under.
+	"""
+	sensor: String!
+	time: TimeRange
 }
 
 """
@@ -6459,6 +7251,27 @@ type Query {
 	Returns the ETW records stored for an endpoint.
 	"""
 	endpointEtwRawEvents(filter: EndpointEtwFilter!, after: String, before: String, first: Int, last: Int): EndpointEtwEventConnection!
+	"""
+	Returns the process executions and forks stored for a macOS endpoint.
+	"""
+	endpointMacosProcessExecRawEvents(filter: EndpointMacosProcessExecFilter!, after: String, before: String, first: Int, last: Int): EndpointMacosProcessExecEventConnection!
+	"""
+	Returns the process exits stored for a macOS endpoint.
+	"""
+	endpointMacosProcessExitRawEvents(filter: EndpointMacosProcessExitFilter!, after: String, before: String, first: Int, last: Int): EndpointMacosProcessExitEventConnection!
+	"""
+	Returns the file creations, renames and deletions stored for a macOS endpoint.
+	"""
+	endpointMacosFileRawEvents(filter: EndpointMacosFileFilter!, after: String, before: String, first: Int, last: Int): EndpointMacosFileEventConnection!
+	"""
+	Returns the network flow records stored for a macOS endpoint.
+	"""
+	endpointMacosNetworkRawEvents(filter: EndpointMacosNetworkFilter!, after: String, before: String, first: Int, last: Int): EndpointMacosNetworkEventConnection!
+	"""
+	Returns the mount, login, account, launch item, injection, library,
+	security and unified log records stored for a macOS endpoint.
+	"""
+	endpointMacosEventRawEvents(filter: EndpointMacosEventFilter!, after: String, before: String, first: Int, last: Int): EndpointMacosEventEventConnection!
 	"""
 	Returns the verdicts and dropped-verdict summaries stored for an endpoint.
 	"""

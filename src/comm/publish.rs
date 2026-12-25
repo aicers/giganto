@@ -32,7 +32,7 @@ use giganto_client::{
     connection::server_handshake,
     frame::{self, send_raw},
     publish::{
-        PcapFilter, pcap_extract_request,
+        PcapFilter, SensorPcapRequest, pcap_extract_request,
         range::{MessageCode, RequestRange, RequestRawData, ResponseRangeData},
         receive_range_data_request, receive_stream_request, send_err, send_ok, send_range_data,
         send_semi_supervised_stream_start_message, send_time_series_generator_replay_end,
@@ -72,17 +72,17 @@ use crate::server::{
     Certs, config_client, config_server, connected_client_display_from_cert,
     extract_cert_from_conn, service_fqdn_from_cert,
 };
-use crate::storage::{Database, Direction, KeyValue, RawEventStore, StorageKey};
+use crate::storage::{Database, Direction, KeyValue, RawEventStore, StorageKey, decode_record};
 use crate::tls_reload::{self, TlsWatch};
 use crate::version_req::version_req;
 
 // The `PUBLISH_VERSION_REQ` defines the versions a publish client (a sensor, an analysis service
 // or a peer Giganto) may announce, and a client must announce a version within the range. Its lower
-// bound is a literal, because what these clients exchange with Giganto has not changed since
-// 0.42.0: those made for 0.42 need no new build for this release. A change to it makes the lower
-// bound follow the crate's minor release again. `PEER_VERSION_REQ` keeps out earlier peers.
-// The upper bound is derived, so a release pull request needs no hand edit.
-pub(crate) const PUBLISH_VERSION_REQ: &str = version_req!("0.42.0");
+// bound follows the crate's minor release, because what these clients exchange with Giganto has
+// changed since 0.43: the PCAP request a sensor receives, and the FTP, NFS, DCE/RPC, LDAP, MQTT and
+// HTTP records in streams. A client made for an earlier release would misread them.
+// The upper bound is derived too, so a release pull request needs no hand edit.
+pub(crate) const PUBLISH_VERSION_REQ: &str = version_req!();
 /// Names the publish subsystem tracker in the drain progress log.
 const PUBLISH_DRAIN_LABEL: &str = "publish";
 
@@ -94,6 +94,11 @@ type PcapRequest = Vec<PcapFilter>;
 /// not connected to this node.
 const PEER_REQUEST_NOT_RELAYED: &str =
     "is not connected to this node, and the request came from a peer, so it is not relayed";
+
+/// The answer to a request that asks this node, on behalf of another one, for
+/// packets that a sensor may have stored for the sensor that recorded them.
+const NODE_PCAP_REQUEST_REFUSED: &str =
+    "PCAP requests to the node of a recording or storing sensor are not supported";
 
 pub struct Server {
     server_config: ServerConfig,
@@ -786,13 +791,20 @@ async fn process_pcap_extract_filters(
                 get_pcap_conn_if_current_giganto_in_charge(pcap_sensors.clone(), &filter.sensor)
                     .await
             {
+                // Only the sensor that recorded the session is asked, so the
+                // request is never on behalf of another one.
+                let request = SensorPcapRequest {
+                    filter,
+                    on_behalf: false,
+                    compare_vlans: false,
+                };
                 // send/receive extract request from the Sensor.
                 //
                 // Cancellation branch. The exchange with the sensor is
                 // dropped; the sensor owns that connection, so there is
                 // nothing here to close.
                 let Some(relayed) = token
-                    .run_until_cancelled(pcap_extract_request(&sensor_conn, &filter))
+                    .run_until_cancelled(pcap_extract_request(&sensor_conn, &request))
                     .await
                 else {
                     warn!("{error_label} gave up relaying a pcap request to a sensor");
@@ -1080,6 +1092,13 @@ where
         }
         RequestStreamRecord::EndpointHostState => {
             handle_endpoint_store!(endpoint_host_state_store, "endpoint host state");
+        }
+        RequestStreamRecord::MacosProcessExec
+        | RequestStreamRecord::MacosProcessExit
+        | RequestStreamRecord::MacosFile
+        | RequestStreamRecord::MacosNetwork
+        | RequestStreamRecord::MacosEvent => {
+            bail!("{record_type} is not served for streams");
         }
         RequestStreamRecord::Pcap => {}
     }
@@ -2837,6 +2856,13 @@ async fn handle_request(
                 }
             }
         }
+        code @ (MessageCode::PcapToRecordingNode | MessageCode::PcapToStoringNode) => {
+            let mut buf = Vec::new();
+            send_err(&mut send, &mut buf, NODE_PCAP_REQUEST_REFUSED)
+                .await
+                .context("Failed to send err")?;
+            bail!("Refused a {code:?} request: {NODE_PCAP_REQUEST_REFUSED}");
+        }
         MessageCode::MultiSourceRange => {
             process_multi_source_range(
                 &mut send,
@@ -3212,7 +3238,7 @@ where
     }
 
     for (timestamp, sensor, value) in output {
-        let val = bincode::deserialize::<T>(&value)?;
+        let val = decode_record::<T>(&value)?;
         send_range_data(send, Some((val, timestamp, &sensor))).await?;
     }
 

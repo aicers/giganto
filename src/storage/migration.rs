@@ -1,9 +1,11 @@
 //! Routines to check the format version of the data directory.
 //!
 //! No migration step exists: this release opens the data directories of 0.42.0
-//! and later as they are, since their format has not changed. A later release
-//! that changes it and must keep opening an earlier one adds its migration step
-//! to `migrate_data_dir`.
+//! and later as they are. Column families they lack are created when the
+//! database is opened, and records in an earlier layout are read as described in
+//! `decode`, without being rewritten. A later release whose format can neither be
+//! added to nor read that way, and that must keep opening an earlier one, adds
+//! its migration step to `migrate_data_dir`.
 
 use std::{
     fs::{File, create_dir_all},
@@ -18,9 +20,10 @@ use super::DbOptions;
 use crate::version_req::version_req;
 
 // The `COMPATIBLE_VERSION_REQ` defines the data directory format versions this release opens.
-// Its lower bound is a literal, because the format has not changed since 0.42.0. A release that
-// changes it lets the lower bound follow its own minor release again, or keeps opening the earlier
-// ones and adds a migration step to `migrate_data_dir`.
+// Its lower bound is a literal, because everything stored since 0.42.0 can still be read: what has
+// changed since then is only added column families and the record layouts `decode_record` covers.
+// A release that changes more lets the lower bound follow its own minor release again, or keeps
+// opening the earlier ones and adds a migration step to `migrate_data_dir`.
 // The upper bound is derived, so a release pull request needs no hand edit.
 pub(crate) const COMPATIBLE_VERSION_REQ: &str = version_req!("0.42.0");
 

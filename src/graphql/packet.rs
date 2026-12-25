@@ -730,6 +730,7 @@ mod tests {
         let packet_body = pk {
             packet_timestamp: pk_timestamp,
             packet: vec![0, 1, 2, 3],
+            requested_sensor: sensor.to_string(),
         };
         let ser_packet_body = bincode::serialize(&packet_body).unwrap();
 

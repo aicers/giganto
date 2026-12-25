@@ -116,8 +116,10 @@ port is the peer's GraphQL port.
 Upgrade all nodes of a cluster together. Nodes of different minor releases, such
 as `0.42.x` and `0.43.x`, refuse each other, and until all nodes run the same
 one, a query does not reach the sensors of a node that refused the connection.
-Sensors and other clients made for 0.42 need no upgrade at the same time: this
-release accepts them, and it opens a data directory of 0.42 as it is.
+Upgrade sensors and other clients to the same minor release too, because the
+records and requests they exchange with Giganto have changed. This release
+refuses those of earlier ones, but it opens a data directory of 0.42 or 0.43 as
+it is.
 
 ## Endpoint Entry
 

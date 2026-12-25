@@ -4,6 +4,7 @@ use giganto_client::ingest::{
     Packet,
     host_state::HostState,
     log::{Amsi, Auditd, Etw, Journald, Log, OpLog, OpLogLevel, SecuLog, WindowsEventLog},
+    macos::{MacosEvent, MacosFile, MacosNetwork, MacosProcessExec, MacosProcessExit},
     netflow::{Netflow5, Netflow9},
     network::{
         Arp, Bootp, CaptureOrigin, CommunityId, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp,
@@ -44,6 +45,31 @@ pub trait EventFilter {
     /// Returns the ETW record when present.
     #[must_use]
     fn etw(&self) -> Option<&Etw> {
+        None
+    }
+    /// Returns the macOS process execution record when present.
+    #[must_use]
+    fn macos_process_exec(&self) -> Option<&MacosProcessExec> {
+        None
+    }
+    /// Returns the macOS process exit record when present.
+    #[must_use]
+    fn macos_process_exit(&self) -> Option<&MacosProcessExit> {
+        None
+    }
+    /// Returns the macOS file record when present.
+    #[must_use]
+    fn macos_file(&self) -> Option<&MacosFile> {
+        None
+    }
+    /// Returns the macOS network record when present.
+    #[must_use]
+    fn macos_network(&self) -> Option<&MacosNetwork> {
+        None
+    }
+    /// Returns the record of another macOS event when present.
+    #[must_use]
+    fn macos_event(&self) -> Option<&MacosEvent> {
         None
     }
     /// Returns the Windows event log record when present.
@@ -1832,6 +1858,11 @@ impl_endpoint_log_event_filter!(
     giganto_client::ingest::endpoint_verdict::EndpointVerdict => "endpoint verdict";
     Amsi => "endpoint amsi", amsi;
     Etw => "endpoint etw", etw;
+    MacosProcessExec => "endpoint macos process exec", macos_process_exec;
+    MacosProcessExit => "endpoint macos process exit", macos_process_exit;
+    MacosFile => "endpoint macos file", macos_file;
+    MacosNetwork => "endpoint macos network", macos_network;
+    MacosEvent => "endpoint macos event", macos_event;
 );
 
 impl EventFilter for HostState {

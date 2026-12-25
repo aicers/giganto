@@ -1863,7 +1863,7 @@ pub(crate) fn insert_http_raw_event(store: &RawEventStore<Http>, sensor: &str, t
 
 /// Returns an `Http` whose request header names keep a duplicate in the
 /// order received, and whose five request header values are all set.
-fn http_body() -> Http {
+pub(crate) fn http_body() -> Http {
     Http {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
@@ -1909,6 +1909,7 @@ fn http_body() -> Http {
         accept_language: "ko-KR,ko;q=0.9".to_string(),
         pragma: "no-cache".to_string(),
         file_sha256: Vec::new(),
+        omitted_files: 0,
         origin: CaptureOrigin::default(),
     }
 }
@@ -3576,7 +3577,7 @@ async fn dce_rpc_with_data() {
     .await;
 }
 
-fn dce_rpc_body() -> DceRpc {
+pub(crate) fn dce_rpc_body() -> DceRpc {
     DceRpc {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
@@ -3591,6 +3592,8 @@ fn dce_rpc_body() -> DceRpc {
         resp_l2_bytes: 200,
         context: vec![DceRpcContext::default()],
         request: vec!["request_op".to_string()],
+        omitted_contexts: 0,
+        omitted_requests: 0,
         origin: CaptureOrigin::default(),
     }
 }
@@ -3770,7 +3773,7 @@ async fn ftp_with_data() {
     .await;
 }
 
-fn ftp_body() -> Ftp {
+pub(crate) fn ftp_body() -> Ftp {
     Ftp {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
@@ -3800,6 +3803,7 @@ fn ftp_body() -> Ftp {
             file_sha256: String::new(),
             user: String::new(),
         }],
+        part: 1,
         origin: CaptureOrigin::default(),
     }
 }
@@ -3988,7 +3992,7 @@ async fn mqtt_with_data() {
     .await;
 }
 
-fn mqtt_body() -> Mqtt {
+pub(crate) fn mqtt_body() -> Mqtt {
     Mqtt {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
@@ -4007,6 +4011,7 @@ fn mqtt_body() -> Mqtt {
         connack_reason: 1,
         subscribe: vec!["subscribe".to_string()],
         suback_reason: vec![1],
+        omitted_subscriptions: 0,
         origin: CaptureOrigin::default(),
     }
 }
@@ -4186,7 +4191,7 @@ async fn ldap_with_data() {
     .await;
 }
 
-fn ldap_body() -> Ldap {
+pub(crate) fn ldap_body() -> Ldap {
     Ldap {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
@@ -4207,6 +4212,7 @@ fn ldap_body() -> Ldap {
         object: Vec::new(),
         argument: Vec::new(),
         times: Vec::new(),
+        omitted_operations: 0,
         origin: CaptureOrigin::default(),
     }
 }
@@ -4883,7 +4889,7 @@ async fn nfs_with_data() {
     .await;
 }
 
-fn nfs_body() -> Nfs {
+pub(crate) fn nfs_body() -> Nfs {
     Nfs {
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
@@ -4898,6 +4904,7 @@ fn nfs_body() -> Nfs {
         resp_l2_bytes: 200,
         read_files: vec![],
         write_files: vec![],
+        part: 1,
         origin: CaptureOrigin::default(),
     }
 }
