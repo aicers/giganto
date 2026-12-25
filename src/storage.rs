@@ -2134,12 +2134,18 @@ pub type KeyValue<T> = (Box<[u8]>, T);
 /// The result of looking up one key: its value if stored, or the lookup error.
 pub type CheckedValue = Result<Option<Vec<u8>>, rocksdb::Error>;
 pub type RawValue = (Box<[u8]>, Box<[u8]>);
-/// The key of a record that was read, and the record if it matched.
-pub(crate) type ScannedValue<T> = (Box<[u8]>, Option<T>);
 
 #[cfg(test)]
 thread_local! {
     static FILTERED_ITER_ERROR: std::cell::RefCell<Option<(rocksdb::Error, bool, Option<&'static str>)>> = const { std::cell::RefCell::new(None) };
+    static CHECKED_RECORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns how many records the filtered iterators of this thread have decoded
+/// and checked since the last call.
+#[cfg(test)]
+pub(crate) fn take_checked_records() -> usize {
+    CHECKED_RECORDS.take()
 }
 
 #[cfg(test)]
@@ -2205,11 +2211,9 @@ impl<T, F: RawEventFilter> FilteredIter<'_, T, F>
 where
     T: DeserializeOwned + EventFilter,
 {
-    /// Reads the next stored record, whether it matches the filter or not.
-    ///
-    /// Returns its key, and the record itself only if it can be decoded and
-    /// matches the filter, so that a caller can count every record read.
-    pub(crate) fn scan_next(&mut self) -> Option<Result<ScannedValue<T>, rocksdb::Error>> {
+    /// Reads the next stored record without decoding it or checking it against
+    /// the filter, which `check` does.
+    pub(crate) fn read_next(&mut self) -> Option<Result<RawValue, rocksdb::Error>> {
         #[cfg(test)]
         let injected = FILTERED_ITER_ERROR.with(|slot| {
             let mut slot = slot.borrow_mut();
@@ -2224,31 +2228,33 @@ where
         });
         #[cfg(not(test))]
         let injected: Option<rocksdb::Error> = None;
-        let item = if let Some(error) = injected {
-            Err(error)
-        } else {
-            self.inner.next()?
-        };
-        let (key, value) = match item {
-            Ok(item) => item,
-            Err(error) => return Some(Err(error)),
-        };
-        let Ok(value) = bincode::deserialize::<T>(&value) else {
+        if let Some(error) = injected {
+            return Some(Err(error));
+        }
+        self.inner.next()
+    }
+
+    /// Decodes a record that `read_next` returned, and returns it only if it
+    /// can be decoded and matches the filter.
+    pub(crate) fn check(&mut self, key: &[u8], value: &[u8]) -> Option<T> {
+        #[cfg(test)]
+        CHECKED_RECORDS.set(CHECKED_RECORDS.get() + 1);
+        let Ok(value) = bincode::deserialize::<T>(value) else {
             self.skipped += 1;
             if self.skipped_sensor.is_none() {
                 let sensor = key.split(|&byte| byte == 0).next().unwrap_or_default();
                 self.skipped_sensor = Some(String::from_utf8_lossy(sensor).into_owned());
             }
-            return Some(Ok((key, None)));
+            return None;
         };
-        if !self.filter.matches(&key, &value) {
-            return Some(Ok((key, None)));
+        if !self.filter.matches(key, &value) {
+            return None;
         }
         #[cfg(test)]
         {
             self.returned_record = true;
         }
-        Some(Ok((key, Some(value))))
+        Some(value)
     }
 }
 
@@ -2260,10 +2266,12 @@ where
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            match self.scan_next()? {
-                Ok((key, Some(value))) => return Some(Ok((key, value))),
-                Ok((_, None)) => {}
+            let (key, value) = match self.read_next()? {
+                Ok(item) => item,
                 Err(error) => return Some(Err(error)),
+            };
+            if let Some(value) = self.check(&key, &value) {
+                return Some(Ok((key, value)));
             }
         }
     }

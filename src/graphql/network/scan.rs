@@ -2,11 +2,12 @@
 //!
 //! The records of a query are read one at a time in the order of the query, and
 //! each of them counts, whether it matches, misses a condition or cannot be
-//! decoded. The conditions are therefore applied after the kinds are merged,
-//! so that a query that stops has checked every record of every kind up to one
-//! position.
+//! decoded. The kinds are therefore merged by the keys of their records, and
+//! only a record that is selected and counted is decoded and checked. A query
+//! that stops has checked every record of every kind up to one position, and
+//! none beyond it.
 
-use std::{iter::Peekable, num::NonZeroUsize};
+use std::num::NonZeroUsize;
 
 use async_graphql::{
     OutputType, Result, SimpleObject,
@@ -77,7 +78,7 @@ pub(super) async fn handle_paged_network_events<N, T>(
     scan_limit: Option<i32>,
 ) -> Result<Connection<String, N, ScanFields>>
 where
-    N: FromKeyValue<T> + OutputType,
+    N: FromKeyValue<T> + OutputType + 'static,
     T: DeserializeOwned + EventFilter,
 {
     let scan_limit = scan_limit.map(parse_scan_limit).transpose()?;
@@ -101,8 +102,12 @@ where
                 last,
                 false,
             )?;
-            let records = scanned_records(iter, None, |node: N| node);
-            scan_connection(records, size, scan_limit, is_forward)
+            let sources = vec![KindSource::boxed(iter, None, |node: N| node)];
+            MergedScan {
+                sources,
+                is_forward,
+            }
+            .connection(size, scan_limit)
         },
     )
     .await
@@ -126,108 +131,99 @@ impl Position {
     }
 }
 
-/// A record that was read, with its node only if it matches.
-struct ScannedRecord<N> {
-    position: Position,
-    node: Option<N>,
+/// The records of one kind in scan order, whatever type they are stored as.
+trait ScanSource<N> {
+    /// Returns the position of the next record, which is read but neither
+    /// decoded nor checked.
+    fn peek(&mut self) -> Result<Option<&Position>>;
+
+    /// Moves past the next record and checks it. Returns its position, and its
+    /// node only if it matches.
+    fn scan(&mut self) -> Result<Option<(Position, Option<N>)>>;
 }
 
-/// Returns every record `iter` reads, those that do not match included.
-fn scanned_records<'db, T, N, U>(
-    mut iter: FilteredIter<'db, T>,
+/// The records `iter` reads, as nodes of type `U`.
+struct KindSource<'db, T, N, U> {
+    iter: FilteredIter<'db, T>,
     kind: Option<NetworkEventKind>,
     into_node: fn(N) -> U,
-) -> impl Iterator<Item = Result<ScannedRecord<U>>> + 'db + use<'db, T, N, U>
+    /// The next record and its undecoded value, once it was peeked at.
+    peeked: Option<(Position, Box<[u8]>)>,
+}
+
+impl<'db, T, N, U> KindSource<'db, T, N, U>
 where
     N: FromKeyValue<T> + 'db,
     T: DeserializeOwned + EventFilter + 'db,
     U: 'db,
 {
-    std::iter::from_fn(move || iter.scan_next()).map(move |item| {
-        let (key, record) = item.map_err(|error| merged_read_error(&error))?;
-        let time = get_time_from_key(&key)?;
-        let node = record
-            .map(|record| N::from_key_value(&key, record))
-            .transpose()?
-            .map(into_node);
-        Ok(ScannedRecord {
-            position: Position { key, time, kind },
-            node,
+    fn boxed(
+        iter: FilteredIter<'db, T>,
+        kind: Option<NetworkEventKind>,
+        into_node: fn(N) -> U,
+    ) -> Box<dyn ScanSource<U> + 'db> {
+        Box::new(Self {
+            iter,
+            kind,
+            into_node,
+            peeked: None,
         })
-    })
-}
-
-/// Collects a page of at most `size` matching records from `records`, which
-/// are in scan order, scanning at most `scan_limit` of them.
-///
-/// The scan ends when the page is full and one more match is found, when no
-/// record is left, or at the limit if a record is left after it.
-fn scan_connection<N: OutputType>(
-    records: impl Iterator<Item = Result<ScannedRecord<N>>>,
-    size: usize,
-    scan_limit: NonZeroUsize,
-    is_forward: bool,
-) -> Result<Connection<String, N, ScanFields>> {
-    let mut edges = Vec::new();
-    let mut fields = ScanFields::default();
-    let mut has_more = false;
-    let mut last_scanned: Option<Position> = None;
-    for (scanned, record) in records.enumerate() {
-        let ScannedRecord { position, node } = record?;
-        if scanned == scan_limit.get() {
-            // This record is not scanned; it only shows that one is left.
-            has_more = true;
-            if let Some(last) = last_scanned {
-                fields = ScanFields {
-                    scan_cursor: Some(last.cursor()),
-                    scanned_to: Some(last.time),
-                };
-            }
-            break;
-        }
-        if let Some(node) = node {
-            if edges.len() == size {
-                has_more = true;
-                break;
-            }
-            edges.push(Edge::new(position.cursor(), node));
-        }
-        last_scanned = Some(position);
     }
-    let (has_previous_page, has_next_page) = if is_forward {
-        (false, has_more)
-    } else {
-        edges.reverse();
-        (has_more, false)
-    };
-    let mut connection =
-        Connection::with_additional_fields(has_previous_page, has_next_page, fields);
-    connection.edges = edges;
-    Ok(connection)
 }
 
-type NetworkScanSource<'db> =
-    Peekable<Box<dyn Iterator<Item = Result<ScannedRecord<NetworkRawEvents>>> + 'db>>;
+impl<T, N, U> ScanSource<U> for KindSource<'_, T, N, U>
+where
+    N: FromKeyValue<T>,
+    T: DeserializeOwned + EventFilter,
+{
+    fn peek(&mut self) -> Result<Option<&Position>> {
+        if self.peeked.is_none()
+            && let Some(item) = self.iter.read_next()
+        {
+            let (key, value) = item.map_err(|error| merged_read_error(&error))?;
+            let time = get_time_from_key(&key)?;
+            let kind = self.kind;
+            self.peeked = Some((Position { key, time, kind }, value));
+        }
+        Ok(self.peeked.as_ref().map(|(position, _)| position))
+    }
 
-/// The records of all kinds in the order of the merged query: by time, then by
+    fn scan(&mut self) -> Result<Option<(Position, Option<U>)>> {
+        self.peek()?;
+        let Some((position, value)) = self.peeked.take() else {
+            return Ok(None);
+        };
+        let node = self
+            .iter
+            .check(&position.key, &value)
+            .map(|record| N::from_key_value(&position.key, record))
+            .transpose()?
+            .map(self.into_node);
+        Ok(Some((position, node)))
+    }
+}
+
+/// The records of all `sources` in the order of the query: by time, then by
 /// kind number, or the reverse of that.
-struct MergedScan<'db> {
-    sources: Vec<NetworkScanSource<'db>>,
+struct MergedScan<'db, N> {
+    sources: Vec<Box<dyn ScanSource<N> + 'db>>,
     is_forward: bool,
 }
 
-impl Iterator for MergedScan<'_> {
-    type Item = Result<ScannedRecord<NetworkRawEvents>>;
-
-    fn next(&mut self) -> Option<Self::Item> {
+impl<'db, N: OutputType> MergedScan<'db, N> {
+    /// Returns the source of the next record, or `None` if no record is left.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any source cannot be read, as it is then unknown
+    /// which record comes next.
+    fn next_source(&mut self) -> Result<Option<&mut (dyn ScanSource<N> + 'db)>> {
         let mut selected = None;
         for source in &mut self.sources {
-            let order = match source.peek() {
-                Some(Ok(record)) => (record.position.time, record.position.kind),
-                // Which record comes next is unknown if one cannot be read.
-                Some(Err(_)) => return source.next(),
-                None => continue,
+            let Some(position) = source.peek()? else {
+                continue;
             };
+            let order = (position.time, position.kind);
             let precedes = selected.as_ref().is_none_or(|(selected, _)| {
                 if self.is_forward {
                     order < *selected
@@ -239,7 +235,59 @@ impl Iterator for MergedScan<'_> {
                 selected = Some((order, source));
             }
         }
-        selected?.1.next()
+        Ok(selected.map(|(_, source)| source.as_mut()))
+    }
+
+    /// Collects a page of at most `size` matching records, scanning at most
+    /// `scan_limit` records.
+    ///
+    /// The scan ends when the page is full and one more match is found, when no
+    /// record is left, or at the limit if a record is left after it.
+    fn connection(
+        mut self,
+        size: usize,
+        scan_limit: NonZeroUsize,
+    ) -> Result<Connection<String, N, ScanFields>> {
+        let mut edges = Vec::new();
+        let mut fields = ScanFields::default();
+        let mut has_more = false;
+        let mut last_scanned: Option<Position> = None;
+        let mut scanned = 0;
+        while let Some(source) = self.next_source()? {
+            if scanned == scan_limit.get() {
+                // The next record is not scanned; it only shows that one is left.
+                has_more = true;
+                if let Some(last) = last_scanned {
+                    fields = ScanFields {
+                        scan_cursor: Some(last.cursor()),
+                        scanned_to: Some(last.time),
+                    };
+                }
+                break;
+            }
+            let Some((position, node)) = source.scan()? else {
+                break;
+            };
+            scanned += 1;
+            if let Some(node) = node {
+                if edges.len() == size {
+                    has_more = true;
+                    break;
+                }
+                edges.push(Edge::new(position.cursor(), node));
+            }
+            last_scanned = Some(position);
+        }
+        let (has_previous_page, has_next_page) = if self.is_forward {
+            (false, has_more)
+        } else {
+            edges.reverse();
+            (has_more, false)
+        };
+        let mut connection =
+            Connection::with_additional_fields(has_previous_page, has_next_page, fields);
+        connection.edges = edges;
+        Ok(connection)
     }
 }
 
@@ -311,11 +359,11 @@ impl<'a> NetworkScanSources<'a> {
             .unwrap_or(MAXIMUM_PAGE_SIZE)
             .min(MAXIMUM_PAGE_SIZE);
         let is_forward = self.before.is_none() && self.last.is_none();
-        let records = MergedScan {
+        MergedScan {
             sources,
             is_forward,
-        };
-        scan_connection(records, size, scan_limit, is_forward)
+        }
+        .connection(size, scan_limit)
     }
 
     /// Returns the records of one kind in scan order.
@@ -324,7 +372,7 @@ impl<'a> NetworkScanSources<'a> {
         store: &RawEventStore<'a, T>,
         kind: NetworkEventKind,
         into_event: fn(N) -> NetworkRawEvents,
-    ) -> Result<NetworkScanSource<'a>>
+    ) -> Result<Box<dyn ScanSource<NetworkRawEvents> + 'a>>
     where
         N: FromKeyValue<T> + 'a,
         T: DeserializeOwned + EventFilter + 'a,
@@ -338,8 +386,6 @@ impl<'a> NetworkScanSources<'a> {
             self.last,
             kind,
         )?;
-        let records: Box<dyn Iterator<Item = _> + 'a> =
-            Box::new(scanned_records(iter, Some(kind), into_event));
-        Ok(records.peekable())
+        Ok(KindSource::boxed(iter, Some(kind), into_event))
     }
 }

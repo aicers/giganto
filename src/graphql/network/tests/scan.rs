@@ -11,7 +11,7 @@ use super::{
     ndp::{KIND_NUMBERS, key, ndp_body},
     *,
 };
-use crate::storage::Database;
+use crate::storage::{Database, take_checked_records};
 
 const SENSOR: &str = "src 1";
 const PAGE_SIZES: [usize; 5] = [0, 1, 2, 3, 100];
@@ -230,6 +230,15 @@ async fn assert_limited_scan(
     loop {
         let left = &records[start..];
         let mut cursors = matching(&left[..limit.min(left.len())]);
+        // Every record up to where the scan ends is checked, and none after it:
+        // the end is the match that does not fit, the limit, or the last record.
+        let checked = left
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, _, state))| *state == Match)
+            .nth(size)
+            .map_or(left.len(), |(index, _)| index + 1)
+            .min(limit);
         let expected = if cursors.len() > size {
             cursors.truncate(size);
             Page {
@@ -250,7 +259,13 @@ async fn assert_limited_scan(
         };
         let arguments = arguments(forward, size, cursor.as_deref());
         let arguments = format!("{arguments}, scanLimit: {limit}");
+        take_checked_records();
         let page = page(schema, root, SENSOR, filter, &arguments, forward).await;
+        assert_eq!(
+            take_checked_records(),
+            checked,
+            "{root} {filter} {arguments}"
+        );
         assert_eq!(page, expected, "{root} {filter} {arguments}");
         let last = page.cursors.last().cloned();
         returned.extend(page.cursors);
@@ -412,6 +427,30 @@ async fn limits_join_with_every_condition_and_kind() {
                 let returned = follow(&schema, root, case.filter, size, limit, forward).await;
                 let expected = ordered(case.union_cursors(SENSOR));
                 assert_eq!(returned, expected, "{} {size} {limit}", case.filter);
+            }
+        }
+    }
+}
+
+/// No more records are decoded and checked than the limit allows, although the
+/// merged query has to know the next record of every kind.
+#[tokio::test]
+async fn no_record_beyond_the_limit_is_checked() {
+    let schema = TestSchema::new();
+    store_variants(&schema.db, SENSOR);
+    let kinds = KIND_NUMBERS.map(|(kind, _)| root(kind));
+    for root in kinds.iter().map(String::as_str).chain(["networkRawEvents"]) {
+        for forward in [true, false] {
+            for filter in ["", "vlans: [4000]"] {
+                for limit in 1..ALL.len() {
+                    let arguments = arguments(forward, 100, None);
+                    let arguments = format!("{arguments}, scanLimit: {limit}");
+                    take_checked_records();
+                    let page = page(&schema, root, SENSOR, filter, &arguments, forward).await;
+                    let checked = take_checked_records();
+                    assert_eq!(checked, limit, "{root} {filter} {arguments}");
+                    assert!(page.stop.is_some(), "{root} {filter} {arguments}");
+                }
             }
         }
     }
