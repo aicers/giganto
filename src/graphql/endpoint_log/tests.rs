@@ -323,17 +323,17 @@ fn endpoint_log_filter_matches_windows_event_log_fields() {
         }),
     ] {
         let filter = parse(value);
-        assert!(filter.check_record(&full));
-        assert!(filter.check_record(&empty));
-        assert!(filter.check_record(&journald()));
-        assert!(filter.check_record(&auditd()));
+        assert!(filter.check_record(&[], &full));
+        assert!(filter.check_record(&[], &empty));
+        assert!(filter.check_record(&[], &journald()));
+        assert!(filter.check_record(&[], &auditd()));
     }
 
     let filter = parse(async_graphql::value!({ "sensor": SENSOR, "eventIds": [4624] }));
-    assert!(filter.check_record(&full));
-    assert!(!filter.check_record(&empty));
-    assert!(!filter.check_record(&journald()));
-    assert!(!filter.check_record(&auditd()));
+    assert!(filter.check_record(&[], &full));
+    assert!(!filter.check_record(&[], &empty));
+    assert!(!filter.check_record(&[], &journald()));
+    assert!(!filter.check_record(&[], &auditd()));
 
     for (ids, expected) in [
         (async_graphql::value!([4625, 4624]), true),
@@ -345,7 +345,7 @@ fn endpoint_log_filter_matches_windows_event_log_fields() {
         (async_graphql::value!([70160]), false),
     ] {
         let filter = parse(async_graphql::value!({ "sensor": SENSOR, "eventIds": ids }));
-        assert_eq!(filter.check_record(&full), expected, "{ids}");
+        assert_eq!(filter.check_record(&[], &full), expected, "{ids}");
     }
 
     for (value, expected) in [
@@ -371,9 +371,9 @@ fn endpoint_log_filter_matches_windows_event_log_fields() {
         ),
     ] {
         let filter = parse(value.clone());
-        assert_eq!(filter.check_record(&full), expected, "{value}");
-        assert!(!filter.check_record(&empty), "{value}");
-        assert!(!filter.check_record(&journald()), "{value}");
+        assert_eq!(filter.check_record(&[], &full), expected, "{value}");
+        assert!(!filter.check_record(&[], &empty), "{value}");
+        assert!(!filter.check_record(&[], &journald()), "{value}");
     }
 
     let matching = async_graphql::value!({
@@ -382,7 +382,7 @@ fn endpoint_log_filter_matches_windows_event_log_fields() {
         "provider": "Microsoft-Windows-Security-Auditing",
         "eventIds": [4624],
     });
-    assert!(parse(matching.clone()).check_record(&full));
+    assert!(parse(matching.clone()).check_record(&[], &full));
     for (field, other) in [
         ("channel", async_graphql::value!("System")),
         ("provider", async_graphql::value!("Service Control Manager")),
@@ -393,7 +393,7 @@ fn endpoint_log_filter_matches_windows_event_log_fields() {
         };
         object.insert(async_graphql::Name::new(field), other);
         assert!(
-            !parse(async_graphql::Value::Object(object)).check_record(&full),
+            !parse(async_graphql::Value::Object(object)).check_record(&[], &full),
             "{field}"
         );
     }

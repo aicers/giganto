@@ -6,9 +6,9 @@ use giganto_client::ingest::{
     log::{Amsi, Auditd, Etw, Journald, Log, OpLog, OpLogLevel, SecuLog, WindowsEventLog},
     netflow::{Netflow5, Netflow9},
     network::{
-        Arp, Bootp, CaptureOrigin, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos,
-        Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Ndp, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp,
-        Ssh, TcpSyn, Tls,
+        Arp, Bootp, CaptureOrigin, CommunityId, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp,
+        Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Ndp, Nfs, Ntlm, Radius, Rdp, Smb,
+        Smtp, Ssdp, Ssh, TcpSyn, Tls,
     },
     statistics::Statistics,
     sysmon::{
@@ -22,9 +22,9 @@ use giganto_client::ingest::{
 };
 
 /// The protocol numbers of the network records without a `proto` field.
-const PROTO_TCP: u8 = 6;
-const PROTO_UDP: u8 = 17;
-const PROTO_ICMPV6: u8 = 58;
+pub(crate) const PROTO_TCP: u8 = 6;
+pub(crate) const PROTO_UDP: u8 = 17;
+pub(crate) const PROTO_ICMPV6: u8 = 58;
 
 /// Common event metadata used by GraphQL filters.
 ///
@@ -81,6 +81,18 @@ pub trait EventFilter {
     fn origin(&self) -> Option<&CaptureOrigin> {
         None
     }
+    /// Returns the start time of a network record in nanoseconds since the Unix
+    /// epoch, 0 when it is unknown.
+    #[must_use]
+    fn start_time(&self) -> Option<i64> {
+        None
+    }
+    /// Returns the Community ID v1 of a network record for the given seed.
+    /// `Arp` has none.
+    #[must_use]
+    fn community_id(&self, _seed: u16) -> Option<String> {
+        None
+    }
     /// Returns the frame bytes the originator and the responder of a network
     /// record sent, in that order, when its kind counts them.
     #[must_use]
@@ -117,6 +129,12 @@ impl EventFilter for Conn {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
@@ -150,6 +168,12 @@ impl EventFilter for Dns {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
@@ -182,6 +206,12 @@ impl EventFilter for MalformedDns {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
@@ -219,6 +249,12 @@ impl EventFilter for Http {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
@@ -251,6 +287,12 @@ impl EventFilter for Rdp {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
@@ -285,6 +327,12 @@ impl EventFilter for Smtp {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
@@ -317,6 +365,12 @@ impl EventFilter for Ntlm {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
@@ -351,6 +405,12 @@ impl EventFilter for Kerberos {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
@@ -384,6 +444,12 @@ impl EventFilter for Ssh {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
@@ -416,6 +482,12 @@ impl EventFilter for DceRpc {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
@@ -557,6 +629,12 @@ impl EventFilter for Ftp {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
@@ -589,6 +667,12 @@ impl EventFilter for Mqtt {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
@@ -623,6 +707,12 @@ impl EventFilter for Ldap {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
@@ -655,6 +745,12 @@ impl EventFilter for Tls {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
@@ -689,6 +785,12 @@ impl EventFilter for Smb {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
@@ -721,6 +823,12 @@ impl EventFilter for Nfs {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
@@ -755,6 +863,12 @@ impl EventFilter for Bootp {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
     }
@@ -787,6 +901,12 @@ impl EventFilter for Dhcp {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
@@ -821,6 +941,12 @@ impl EventFilter for TcpSyn {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
 }
 impl EventFilter for Mdns {
     fn data_type(&self) -> String {
@@ -849,6 +975,12 @@ impl EventFilter for Mdns {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
 }
 impl EventFilter for Nbns {
@@ -879,6 +1011,12 @@ impl EventFilter for Nbns {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
 }
 impl EventFilter for Ssdp {
     fn data_type(&self) -> String {
@@ -908,6 +1046,12 @@ impl EventFilter for Ssdp {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
 }
 impl EventFilter for Llmnr {
     fn data_type(&self) -> String {
@@ -936,6 +1080,12 @@ impl EventFilter for Llmnr {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
 }
 
@@ -967,6 +1117,12 @@ impl EventFilter for Dhcpv6 {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
 }
 
 impl EventFilter for Radius {
@@ -996,6 +1152,12 @@ impl EventFilter for Radius {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))
@@ -1027,6 +1189,12 @@ impl EventFilter for Arp {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
 }
 
 impl EventFilter for Ndp {
@@ -1057,6 +1225,12 @@ impl EventFilter for Ndp {
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
     }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
+    }
 }
 
 impl EventFilter for Icmp {
@@ -1086,6 +1260,12 @@ impl EventFilter for Icmp {
     }
     fn origin(&self) -> Option<&CaptureOrigin> {
         Some(&self.origin)
+    }
+    fn start_time(&self) -> Option<i64> {
+        Some(self.start_time)
+    }
+    fn community_id(&self, seed: u16) -> Option<String> {
+        CommunityId::community_id(self, seed)
     }
     fn l2_bytes(&self) -> Option<(u64, u64)> {
         Some((self.orig_l2_bytes, self.resp_l2_bytes))

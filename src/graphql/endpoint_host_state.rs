@@ -83,7 +83,7 @@ impl KeyExtractor for EndpointHostStateFilter {
 }
 
 impl RawEventFilter for EndpointHostStateFilter {
-    fn check_record<T: EventFilter>(&self, record: &T) -> bool {
+    fn check_record<T: EventFilter>(&self, _key: &[u8], record: &T) -> bool {
         record.host_state().is_some_and(|record| {
             self.kind.is_none_or(|kind| i32::from(record.kind) == kind)
                 && self

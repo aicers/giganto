@@ -44,6 +44,25 @@ different tags, the values are those of the first packet.
 In JSON exports, `input_port`, `channel_vlan` and `vlan` are the last three
 top-level keys of every network record. In CSV they are the last three columns.
 
+### Community ID and one-way mark
+
+Two values are computed from the record when they are asked for. They are not
+stored, and exports do not have them.
+
+| Event | Field | Type |
+| --- | --- | --- |
+| Every network event | `communityId(seed: Int! = 0)` | `String` |
+| `ConnRawEvent` | `oneWay` | `Boolean!` |
+
+- `communityId` is the Community ID v1 of the record, which identifies its
+  session across tools that use the same `seed`. It is `null` for `ArpRawEvent`.
+  One query can ask for several seeds through aliases.
+- A `seed` outside 0 to 65535 fails the whole query.
+- `oneWay` is `true` when exactly one of `origPkts` and `respPkts` is 0. When
+  both are 0 the amounts are unknown, and it is `false`. For a `continued`
+  record it speaks only of that record, since both sides may have been seen
+  earlier in the connection.
+
 ### Filtering network records
 
 Every query that takes a `NetworkFilter`, including `networkRawEvents`, accepts
@@ -58,11 +77,15 @@ the same way when the query is forwarded to a cluster peer.
 | `origL2Bytes` | `ByteRange` | its `origL2Bytes` is in the range |
 | `respL2Bytes` | `ByteRange` | its `respL2Bytes` is in the range |
 | `totalL2Bytes` | `ByteRange` | the sum of the two is in the range |
+| `communityId` | `String` | its Community ID equals the value |
+| `detections` | `[Detection!]` | it satisfies an entry, or none for `EXCLUDE` |
+| `direction` | `TrafficDirection` | its addresses have the direction |
 
 - A record must meet every condition given. Within one list, any value may
   match.
 - A condition that is `null` or left out is no condition. An empty list matches
-  no record.
+  no record, except that `detections` with the mode `EXCLUDE` then matches every
+  record.
 - A `CaptureChannel` has `inputPort` (`String!`) and `channelVlan` (`Int`), and
   matches when both equal the record's. A `channelVlan` that is `null` or left
   out means no channel tag, not any. An empty `inputPort` matches records
@@ -84,6 +107,109 @@ Some records lack a value that a condition needs:
   frame byte counts, even when both bounds are open: `ArpRawEvent`,
   `NdpRawEvent`, `TcpSynRawEvent`, `MdnsRawEvent`, `LlmnrRawEvent`,
   `NbnsRawEvent`, `SsdpRawEvent` and `Dhcpv6RawEvent`.
+
+#### Community ID and detections
+
+`communityId` and `detections` compare the Community ID for `communityIdSeed`
+(`Int`, 0 to 65535), which is 0 when `null` or left out. `ArpRawEvent` has no
+Community ID, so it never matches `communityId` and satisfies no detection.
+
+A `Detection` describes when something was detected in one session:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `communityId` | `String!` | Community ID for `communityIdSeed` |
+| `inputPort` | `String!` | Input port, empty for none |
+| `channelVlan` | `Int` | Channel VLAN, `null` or left out for no channel tag |
+| `times` | `[DateTime!]!` | Times of the detections |
+
+- A record satisfies an entry when its Community ID, `inputPort` and
+  `channelVlan` equal those of the entry, and at least one of the `times` lies
+  between its `startTime` and its `time`. Both ends are inclusive, and times are
+  compared in nanoseconds.
+- A record whose `startTime` is 0 (`1970-01-01T00:00:00Z`) has no known start,
+  so only a time equal to its `time` counts.
+- Records imported from Zeek are stored under their start time, so a detection
+  made later in such a connection does not match it.
+- `detectionsMode` is `INCLUDE`, also when `null` or left out, or `EXCLUDE`.
+  `INCLUDE` returns the records that satisfy at least one entry, and `EXCLUDE`
+  all others. With an empty list, `INCLUDE` returns nothing and `EXCLUDE`
+  everything. Without `detections` the mode has no effect.
+- The order of entries and times, and repeated ones, do not change the result.
+- A list with more than 10,000 entries, or more than 50,000 times over all
+  entries, is refused with the error code `TOO_MANY_DETECTIONS` in
+  `extensions.code`. Repeated entries and times count.
+
+#### Direction
+
+`direction` compares the addresses that `origAddr` and `respAddr` apply to with
+the ranges in `internalNetworks`. An address is internal when it lies in at
+least one of them.
+
+| Value | Originator | Responder |
+| --- | --- | --- |
+| `OUTBOUND` | internal | external |
+| `INBOUND` | external | internal |
+| `INTERNAL` | internal | internal |
+
+- A record with two external addresses matches no direction.
+- `internalNetworks` is a list of `InternalNetwork`, each with a `start` and an
+  `end` address (`String!`). **Both are inclusive**, unlike the `end` of
+  `origAddr` and `respAddr`. One list may have IPv4 and IPv6 ranges.
+- With an empty list every address is external, so no record matches. A list
+  that is `null` or left out is refused when `direction` is given.
+- `internalNetworks` without `direction` has no effect.
+
+#### Refused conditions
+
+The whole query fails, without any records, when:
+
+- `communityIdSeed` is outside 0 to 65535;
+- `direction` is given and `internalNetworks` is `null` or left out;
+- a range in `internalNetworks` has an invalid address, a start after its end,
+  or a start and an end of different IP versions, with or without `direction`;
+- `detections` exceeds one of its limits.
+
+This query returns the outbound records of one session, except those in which
+something was detected at the given time:
+
+```graphql
+{
+  networkRawEvents(
+    filter: {
+      sensor: "sensor1"
+      communityId: "1:LQU9qZlK+B5F3KDmev6m5PMibrg="
+      detections: [
+        {
+          communityId: "1:LQU9qZlK+B5F3KDmev6m5PMibrg="
+          inputPort: "0000:3b:00.0"
+          channelVlan: 100
+          times: ["2026-01-01T00:00:00.000000001Z"]
+        }
+      ]
+      detectionsMode: EXCLUDE
+      direction: OUTBOUND
+      internalNetworks: [
+        { start: "10.0.0.0", end: "10.255.255.255" }
+        { start: "fd00::", end: "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" }
+      ]
+    }
+    first: 100
+  ) {
+    edges {
+      node {
+        ... on ConnRawEvent {
+          communityId
+          otherSeed: communityId(seed: 1)
+          oneWay
+        }
+      }
+    }
+  }
+}
+```
+
+#### Example of the other conditions
 
 This query returns the TCP and UDP records of two channels, one of them without
 a channel tag, that carried at least 1 GB:

@@ -1,3 +1,5 @@
+mod computed;
+pub(super) mod conditions;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -24,6 +26,7 @@ use graphql_client::GraphQLQuery;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use serde::de::DeserializeOwned;
 
+use self::{computed::CommunityIdSeeds, conditions::DetectionsMode};
 use super::{
     FromKeyValue, NetworkFilter, RawEventFilter, SearchFilter, StringNumberI64, StringNumberU32,
     StringNumberU64, StringNumberUsize, base64_engine, check_address, check_agent_id, check_port,
@@ -105,6 +108,51 @@ impl NetworkFilter {
             || self.orig_l2_bytes.is_some()
             || self.resp_l2_bytes.is_some()
             || self.total_l2_bytes.is_some()
+            || self.community_id.is_some()
+            || self.detections.is_some()
+            || self.direction.is_some()
+    }
+
+    /// Returns whether the addresses of `record`, those the address ranges
+    /// apply to, have the direction asked for.
+    fn check_direction<T: EventFilter>(&self, record: &T) -> bool {
+        let Some(direction) = self.direction else {
+            return true;
+        };
+        let (Some(networks), Some(orig), Some(resp)) = (
+            self.internal_networks.as_ref(),
+            record.orig_addr(),
+            record.resp_addr(),
+        ) else {
+            return false;
+        };
+        direction.matches(networks.contain(orig), networks.contain(resp))
+    }
+
+    /// Returns whether the session of `record`, stored under `key`, meets the
+    /// conditions that refer to it by its Community ID.
+    fn check_session<T: EventFilter>(&self, key: &[u8], record: &T) -> bool {
+        if self.community_id.is_none() && self.detections.is_none() {
+            return true;
+        }
+        let id = record.community_id(self.community_id_seed.unwrap_or_default());
+        check_condition(self.community_id.as_ref(), id.as_deref(), |expected, id| {
+            expected == id
+        }) && self.detections.as_ref().is_none_or(|detections| {
+            let satisfied = id.is_some_and(|id| {
+                record
+                    .origin()
+                    .zip(record.start_time())
+                    .zip(get_time_from_key(key).ok())
+                    .is_some_and(|((origin, start_time), time)| {
+                        detections.are_satisfied(&id, origin, start_time, time)
+                    })
+            });
+            match self.detections_mode.unwrap_or_default() {
+                DetectionsMode::Include => satisfied,
+                DetectionsMode::Exclude => !satisfied,
+            }
+        })
     }
 }
 
@@ -119,7 +167,7 @@ fn check_condition<C, V>(
 }
 
 impl RawEventFilter for NetworkFilter {
-    fn check_record<T: EventFilter>(&self, record: &T) -> bool {
+    fn check_record<T: EventFilter>(&self, key: &[u8], record: &T) -> bool {
         let origin = record.origin();
         let bytes = record
             .l2_bytes()
@@ -143,7 +191,8 @@ impl RawEventFilter for NetworkFilter {
             self.total_l2_bytes.as_ref(),
             bytes,
             |range, (orig, resp)| range.contains(orig + resp),
-        )
+        ) && self.check_direction(record)
+            && self.check_session(key, record)
     }
 
     fn has_exact_page_info(&self) -> bool {
@@ -208,6 +257,7 @@ impl RawEventFilter for SearchFilter {
     conn_raw_events::ConnRawEventsConnRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnConnRawEvent
 ]))]
+#[graphql(complex)]
 struct ConnRawEvent {
     /// Event Time
     ///
@@ -311,6 +361,7 @@ struct ConnRawEvent {
     dns_raw_events::DnsRawEventsDnsRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEvent
 ]))]
+#[graphql(complex)]
 struct DnsRawEvent {
     /// Event Time
     ///
@@ -518,6 +569,7 @@ impl From<giganto_client::ingest::network::DnsEdnsOption> for DnsEdnsOption {
     malformed_dns_raw_events::MalformedDnsRawEventsMalformedDnsRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMalformedDnsRawEvent
 ]))]
+#[graphql(complex)]
 struct MalformedDnsRawEvent {
     /// Event Time
     ///
@@ -601,6 +653,7 @@ struct MalformedDnsRawEvent {
     http_raw_events::HttpRawEventsHttpRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnHttpRawEvent
 ]))]
+#[graphql(complex)]
 struct HttpRawEvent {
     /// Event Time
     ///
@@ -733,6 +786,7 @@ struct HttpRawEvent {
     rdp_raw_events::RdpRawEventsRdpRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnRdpRawEvent
 ]))]
+#[graphql(complex)]
 struct RdpRawEvent {
     /// Event Time
     ///
@@ -794,6 +848,7 @@ struct RdpRawEvent {
     smtp_raw_events::SmtpRawEventsSmtpRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSmtpRawEvent
 ]))]
+#[graphql(complex)]
 struct SmtpRawEvent {
     /// Event Time
     ///
@@ -872,6 +927,7 @@ struct SmtpRawEvent {
     ntlm_raw_events::NtlmRawEventsNtlmRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNtlmRawEvent
 ]))]
+#[graphql(complex)]
 struct NtlmRawEvent {
     /// Event Time
     ///
@@ -941,6 +997,7 @@ struct NtlmRawEvent {
     kerberos_raw_events::KerberosRawEventsKerberosRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnKerberosRawEvent
 ]))]
+#[graphql(complex)]
 struct KerberosRawEvent {
     /// Event Time
     ///
@@ -1049,6 +1106,7 @@ struct KerberosRawEvent {
     ssh_raw_events::SshRawEventsSshRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSshRawEvent
 ]))]
+#[graphql(complex)]
 struct SshRawEvent {
     /// Event Time
     ///
@@ -1162,6 +1220,7 @@ struct DceRpcContextRawEvent {
     dce_rpc_raw_events::DceRpcRawEventsDceRpcRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDceRpcRawEvent
 ]))]
+#[graphql(complex)]
 struct DceRpcRawEvent {
     /// Event Time
     ///
@@ -1269,6 +1328,7 @@ struct FtpCommandRawEvent {
     ftp_raw_events::FtpRawEventsFtpRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnFtpRawEvent
 ]))]
+#[graphql(complex)]
 struct FtpRawEvent {
     /// Event Time
     ///
@@ -1335,6 +1395,7 @@ struct FtpRawEvent {
     mqtt_raw_events::MqttRawEventsMqttRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMqttRawEvent
 ]))]
+#[graphql(complex)]
 struct MqttRawEvent {
     /// Event Time
     ///
@@ -1406,6 +1467,7 @@ struct MqttRawEvent {
     ldap_raw_events::LdapRawEventsLdapRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnLdapRawEvent
 ]))]
+#[graphql(complex)]
 struct LdapRawEvent {
     /// Event Time
     ///
@@ -1484,6 +1546,7 @@ struct LdapRawEvent {
     tls_raw_events::TlsRawEventsTlsRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnTlsRawEvent
 ]))]
+#[graphql(complex)]
 struct TlsRawEvent {
     /// Event Time
     ///
@@ -1590,6 +1653,7 @@ struct TlsRawEvent {
     smb_raw_events::SmbRawEventsSmbRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSmbRawEvent
 ]))]
+#[graphql(complex)]
 struct SmbRawEvent {
     /// Event Time
     ///
@@ -1757,6 +1821,7 @@ struct SmbRawEvent {
     nfs_raw_events::NfsRawEventsNfsRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNfsRawEvent
 ]))]
+#[graphql(complex)]
 struct NfsRawEvent {
     /// Event Time
     ///
@@ -1820,6 +1885,7 @@ struct NfsRawEvent {
     bootp_raw_events::BootpRawEventsBootpRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnBootpRawEvent
 ]))]
+#[graphql(complex)]
 struct BootpRawEvent {
     /// Event Time
     ///
@@ -1939,6 +2005,7 @@ struct DhcpOptionRawEvent {
     dhcp_raw_events::DhcpRawEventsDhcpRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpRawEvent
 ]))]
+#[graphql(complex)]
 struct DhcpRawEvent {
     /// Event Time
     ///
@@ -2079,6 +2146,7 @@ struct DhcpRawEvent {
     tcp_syn_raw_events::TcpSynRawEventsTcpSynRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnTcpSynRawEvent
 ]))]
+#[graphql(complex)]
 struct TcpSynRawEvent {
     /// Storage-key timestamp used for ranges, cursors and merge ordering.
     time: DateTime,
@@ -2137,6 +2205,7 @@ struct TcpSynRawEvent {
     mdns_raw_events::MdnsRawEventsMdnsRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMdnsRawEvent
 ]))]
+#[graphql(complex)]
 struct MdnsRawEvent {
     /// Storage-key timestamp used for ranges, cursors and merge ordering.
     time: DateTime,
@@ -2222,6 +2291,7 @@ impl FromKeyValue<Mdns> for MdnsRawEvent {
     llmnr_raw_events::LlmnrRawEventsLlmnrRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnLlmnrRawEvent
 ]))]
+#[graphql(complex)]
 struct LlmnrRawEvent {
     /// Storage-key timestamp used for ranges, cursors and merge ordering.
     time: DateTime,
@@ -2307,6 +2377,7 @@ impl FromKeyValue<Llmnr> for LlmnrRawEvent {
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEvent
 ]))]
+#[graphql(complex)]
 struct NbnsRawEvent {
     /// Storage-key timestamp used for ranges, cursors and merge ordering.
     time: DateTime,
@@ -2779,6 +2850,7 @@ impl
     ssdp_raw_events::SsdpRawEventsSsdpRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSsdpRawEvent
 ]))]
+#[graphql(complex)]
 struct SsdpRawEvent {
     /// Storage-key timestamp used for ranges, cursors and merge ordering.
     time: DateTime,
@@ -2842,6 +2914,7 @@ struct SsdpHeader {
     ndp_raw_events::NdpRawEventsNdpRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNdpRawEvent
 ]))]
+#[graphql(complex)]
 struct NdpRawEvent {
     /// Storage-key timestamp used for ranges, cursors and merge ordering.
     time: DateTime,
@@ -2962,6 +3035,7 @@ impl From<giganto_client::ingest::network::DnsQuestion> for DnsQuestion {
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEvent
 ]))]
+#[graphql(complex)]
 struct Dhcpv6RawEvent {
     /// Storage-key timestamp used for ranges, cursors and merge ordering.
     time: DateTime,
@@ -3200,6 +3274,7 @@ struct Dhcpv6Option {
     arp_raw_events::ArpRawEventsArpRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnArpRawEvent
 ]))]
+#[graphql(complex)]
 struct ArpRawEvent {
     /// Storage-key timestamp used for ranges, cursors and merge ordering.
     time: DateTime,
@@ -3237,6 +3312,7 @@ struct ArpRawEvent {
     radius_raw_events::RadiusRawEventsRadiusRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnRadiusRawEvent
 ]))]
+#[graphql(complex)]
 struct RadiusRawEvent {
     /// Event Time
     ///
@@ -3348,6 +3424,7 @@ struct RadiusRawEvent {
     icmp_raw_events::IcmpRawEventsIcmpRawEventsEdgesNode,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnIcmpRawEvent
 ]))]
+#[graphql(complex)]
 struct IcmpRawEvent {
     /// Event Time
     ///
@@ -5111,7 +5188,7 @@ async fn handle_network_raw_events(
     .await
 }
 
-#[Object]
+#[Object(guard = "CommunityIdSeeds")]
 impl NetworkQuery {
     async fn conn_raw_events(
         &self,

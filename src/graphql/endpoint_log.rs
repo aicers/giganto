@@ -100,7 +100,7 @@ impl KeyExtractor for EndpointLogFilter {
 }
 
 impl RawEventFilter for EndpointLogFilter {
-    fn check_record<T: EventFilter>(&self, record: &T) -> bool {
+    fn check_record<T: EventFilter>(&self, _key: &[u8], record: &T) -> bool {
         if !self.has_windows_event_log_fields() {
             return true;
         }

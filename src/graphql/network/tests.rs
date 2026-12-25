@@ -19,6 +19,7 @@ use crate::storage::RawEventStore;
 mod filter;
 pub(crate) mod ndp;
 pub(crate) mod record_format;
+mod session;
 
 const FIXED_TIME1: &str = "2026-01-01T00:00:00Z";
 const FIXED_TIME2: &str = "2026-01-01T00:00:01Z";
@@ -6666,6 +6667,12 @@ fn network_filter_matches_all_fields() {
         orig_l2_bytes: None,
         resp_l2_bytes: None,
         total_l2_bytes: None,
+        community_id: None,
+        community_id_seed: None,
+        detections: None,
+        detections_mode: None,
+        direction: None,
+        internal_networks: None,
     };
 
     let ok = filter

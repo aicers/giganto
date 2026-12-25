@@ -60,7 +60,7 @@ impl KeyExtractor for EndpointAmsiFilter {
 }
 
 impl RawEventFilter for EndpointAmsiFilter {
-    fn check_record<T: EventFilter>(&self, record: &T) -> bool {
+    fn check_record<T: EventFilter>(&self, _key: &[u8], record: &T) -> bool {
         record.amsi().is_some_and(|record| {
             self.app_family
                 .as_ref()
@@ -200,7 +200,7 @@ impl KeyExtractor for EndpointEtwFilter {
 }
 
 impl RawEventFilter for EndpointEtwFilter {
-    fn check_record<T: EventFilter>(&self, record: &T) -> bool {
+    fn check_record<T: EventFilter>(&self, _key: &[u8], record: &T) -> bool {
         record.etw().is_some_and(|record| {
             self.provider
                 .as_ref()

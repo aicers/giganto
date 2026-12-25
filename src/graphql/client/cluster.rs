@@ -1,7 +1,7 @@
 use std::{collections::HashSet, net::IpAddr, net::SocketAddr};
 
 use async_graphql::{
-    Context, Error, OutputType, Result,
+    Context, Error, ErrorExtensions, OutputType, Result,
     connection::{Connection, Edge, EmptyFields},
 };
 use graphql_client::Response as GraphQlResponse;
@@ -208,6 +208,9 @@ pub(crate) async fn find_who_are_in_charge(
 /// on the port of `peer_graphql_addr`. If no name, more than one name, or a
 /// name that is not a DNS name is recorded for the IP, nothing is sent, and
 /// the refusal is logged at WARN and returned.
+///
+/// The error for a peer that answers with GraphQL errors has their messages, and
+/// the first `code` extension among them, which callers tell refusals apart by.
 pub async fn request_peer<QueryBodyType, ResponseDataType, ResultDataType, F>(
     ctx: &Context<'_>,
     peer_graphql_addr: SocketAddr,
@@ -252,14 +255,20 @@ where
         .map_err(|_| Error::new("Peer giganto's response failed to deserialize."))?;
 
     if let Some(errors) = graphql_res.errors.filter(|errors| !errors.is_empty()) {
+        let code = errors.iter().find_map(|error| {
+            let code = error.extensions.as_ref()?.get("code")?;
+            code.as_str().map(ToString::to_string)
+        });
         let messages = errors
             .into_iter()
             .map(|error| error.message)
             .collect::<Vec<_>>()
             .join("; ");
-        return Err(Error::new(format!(
-            "Peer giganto returned GraphQL errors: {messages}"
-        )));
+        let error = Error::new(format!("Peer giganto returned GraphQL errors: {messages}"));
+        return Err(match code {
+            Some(code) => error.extend_with(|_, extensions| extensions.set("code", code.as_str())),
+            None => error,
+        });
     }
 
     Ok(response_to_result_converter(graphql_res.data))
@@ -941,6 +950,26 @@ macro_rules! impl_from_giganto_network_filter_for_graphql_client {
                     }
                 }
             }
+            impl From<crate::graphql::network::conditions::Detection> for $autogen_mod::Detection {
+                fn from(detection: crate::graphql::network::conditions::Detection) -> Self {
+                    Self {
+                        community_id: detection.community_id,
+                        input_port: detection.input_port,
+                        channel_vlan: detection.channel_vlan.map(Into::into),
+                        times: detection.times,
+                    }
+                }
+            }
+            impl From<crate::graphql::network::conditions::InternalNetwork>
+                for $autogen_mod::InternalNetwork
+            {
+                fn from(network: crate::graphql::network::conditions::InternalNetwork) -> Self {
+                    Self {
+                        start: network.start,
+                        end: network.end,
+                    }
+                }
+            }
             impl From<NetworkFilter> for $autogen_mod::NetworkFilter {
                 fn from(filter: NetworkFilter) -> Self {
                     Self {
@@ -962,6 +991,24 @@ macro_rules! impl_from_giganto_network_filter_for_graphql_client {
                         orig_l2_bytes: filter.orig_l2_bytes.map(Into::into),
                         resp_l2_bytes: filter.resp_l2_bytes.map(Into::into),
                         total_l2_bytes: filter.total_l2_bytes.map(Into::into),
+                        community_id: filter.community_id,
+                        community_id_seed: filter.community_id_seed.map(Into::into),
+                        detections: filter.detections.map(|detections| {
+                            detections
+                                .into_entries()
+                                .into_iter()
+                                .map(Into::into)
+                                .collect()
+                        }),
+                        detections_mode: filter.detections_mode,
+                        direction: filter.direction,
+                        internal_networks: filter.internal_networks.map(|networks| {
+                            networks
+                                .to_entries()
+                                .into_iter()
+                                .map(Into::into)
+                                .collect()
+                        }),
                     }
                 }
             }
@@ -1590,6 +1637,39 @@ mod tests {
                 .any(|err| err.message
                     == "Peer giganto returned GraphQL errors: peer resolver failed"),
             "expected a peer GraphQL error, got {res:?}"
+        );
+    }
+
+    /// The `code` extension of a peer's refusal reaches the caller, beside the
+    /// messages of all its errors.
+    #[tokio::test]
+    async fn test_request_peer_keeps_the_error_code() {
+        crate::test_bootroot::init_crypto();
+        let mut server = Server::new_async().await;
+        let _m = server
+            .mock("POST", "/graphql")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"data": null, "errors": [{"message": "first"}, {"message": "second", "extensions": {"code": "TOO_MANY_DETECTIONS", "limit": 1}}]}"#,
+            )
+            .create_async()
+            .await;
+
+        let schema = mock_peer_schema(server.socket_address());
+
+        let res = schema.execute(Request::new("{ requestPeerSuccess }")).await;
+        assert_eq!(res.data.to_string(), "null");
+        let [error] = res.errors.as_slice() else {
+            panic!("expected one error, got {res:?}");
+        };
+        assert_eq!(
+            error.message,
+            "Peer giganto returned GraphQL errors: first; second"
+        );
+        assert_eq!(
+            serde_json::to_value(&error.extensions).unwrap(),
+            serde_json::json!({"code": "TOO_MANY_DETECTIONS"})
         );
     }
 
