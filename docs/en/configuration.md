@@ -113,6 +113,12 @@ the name Giganto sends that peer's GraphQL requests to and verifies its
 certificate against. The address comes from the name's recorded `addr`, and the
 port is the peer's GraphQL port.
 
+Upgrade all nodes of a cluster together. Nodes of different minor releases, such
+as `0.42.x` and `0.43.x`, refuse each other, and until all nodes run the same
+one, a query does not reach the sensors of a node that refused the connection.
+Sensors and other clients made for 0.42 need no upgrade at the same time: this
+release accepts them, and it opens a data directory of 0.42 as it is.
+
 ## Endpoint Entry
 
 ```toml

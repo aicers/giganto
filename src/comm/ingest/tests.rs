@@ -5079,20 +5079,44 @@ fn ingest_run_ends_in_the_shutdown_tail() {
 }
 
 #[test]
-fn ingest_version_req_admits_only_this_minor_release() {
+fn ingest_version_req_admits_releases_since_0_42_0() {
     let req = semver::VersionReq::parse(super::INGEST_VERSION_REQ).unwrap();
-    assert!(
-        req.matches(&semver::Version::parse(PROTOCOL_VERSION).unwrap()),
-        "{PROTOCOL_VERSION} must be admitted"
-    );
-    let previous_minor = crate::version_req::previous_minor_version();
-    for refused in [
-        semver::Version::parse("0.27.0").unwrap(),
-        semver::Version::parse("0.28.0").unwrap(),
-        previous_minor,
-    ] {
-        assert!(!req.matches(&refused), "{refused} must be refused");
+    for admitted in ["0.42.0", PROTOCOL_VERSION] {
+        let version = semver::Version::parse(admitted).unwrap();
+        assert!(req.matches(&version), "{admitted} must be admitted");
     }
+    for refused in ["0.27.0", "0.28.0", "0.41.0"] {
+        let version = semver::Version::parse(refused).unwrap();
+        assert!(!req.matches(&version), "{refused} must be refused");
+    }
+}
+
+/// A sensor made for 0.42 passes the version handshake.
+#[tokio::test]
+async fn handshake_accepts_a_client_of_0_42_0() {
+    init_crypto();
+    let db_dir = tempfile::tempdir().expect("create ingest temp dir");
+    let db =
+        Database::open(db_dir.path(), &DbOptions::default()).expect("open ingest test database");
+    let mut server = spawn_server(db);
+
+    let endpoint = init_client();
+    let conn = endpoint
+        .connect(server.local_addr, test_server_name())
+        .expect("Failed to connect")
+        .await
+        .expect("Failed to finish connection");
+    with_timeout(
+        "accepted version handshake",
+        SHUTDOWN_TIMEOUT,
+        client_handshake(&conn, "0.42.0"),
+    )
+    .await
+    .expect("a 0.42.0 client must be accepted");
+
+    conn.close(0u32.into(), b"done");
+    endpoint.wait_idle().await;
+    server.shutdown().await;
 }
 
 /// A sensor announcing an earlier release, such as the `0.28.0` that current
