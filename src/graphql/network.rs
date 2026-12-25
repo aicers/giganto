@@ -1,5 +1,7 @@
+mod capture_origins;
 mod computed;
 pub(super) mod conditions;
+mod scan;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -26,12 +28,20 @@ use graphql_client::GraphQLQuery;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use serde::de::DeserializeOwned;
 
-use self::{computed::CommunityIdSeeds, conditions::DetectionsMode};
+use self::{
+    capture_origins::{CaptureOrigins, handle_capture_origins},
+    computed::CommunityIdSeeds,
+    conditions::DetectionsMode,
+    scan::{
+        NetworkScanSources, ScanFields, handle_paged_network_events, parse_scan_limit,
+        without_scan_limit,
+    },
+};
 use super::{
     FromKeyValue, NetworkFilter, RawEventFilter, SearchFilter, StringNumberI64, StringNumberU32,
-    StringNumberU64, StringNumberUsize, base64_engine, check_address, check_agent_id, check_port,
-    collect_exist_times, endpoint_header::to_hex, events_vec_in_cluster, get_filtered_iter,
-    get_time_from_key, handle_paged_events, min_max_time, paged_events_in_cluster,
+    StringNumberU64, StringNumberUsize, TimeRange, base64_engine, check_address, check_agent_id,
+    check_port, collect_exist_times, endpoint_header::to_hex, events_vec_in_cluster,
+    get_filtered_iter, get_time_from_key, min_max_time, paged_events_in_cluster,
 };
 use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
@@ -4394,11 +4404,12 @@ async fn handle_paged_conn_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, ConnRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, ConnRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.conn_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_dns_raw_events(
@@ -4408,11 +4419,12 @@ async fn handle_paged_dns_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, DnsRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, DnsRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.dns_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_malformed_dns_raw_events(
@@ -4422,11 +4434,12 @@ async fn handle_paged_malformed_dns_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, MalformedDnsRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, MalformedDnsRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.malformed_dns_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_http_raw_events(
@@ -4436,11 +4449,12 @@ async fn handle_paged_http_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, HttpRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, HttpRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.http_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_rdp_raw_events(
@@ -4450,11 +4464,12 @@ async fn handle_paged_rdp_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, RdpRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, RdpRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.rdp_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_smtp_raw_events(
@@ -4464,11 +4479,12 @@ async fn handle_paged_smtp_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, SmtpRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, SmtpRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.smtp_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_ntlm_raw_events(
@@ -4478,11 +4494,12 @@ async fn handle_paged_ntlm_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, NtlmRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, NtlmRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.ntlm_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_kerberos_raw_events(
@@ -4492,11 +4509,12 @@ async fn handle_paged_kerberos_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, KerberosRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, KerberosRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.kerberos_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_ssh_raw_events(
@@ -4506,11 +4524,12 @@ async fn handle_paged_ssh_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, SshRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, SshRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.ssh_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_dce_rpc_raw_events(
@@ -4520,11 +4539,12 @@ async fn handle_paged_dce_rpc_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, DceRpcRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, DceRpcRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.dce_rpc_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 async fn handle_paged_ftp_raw_events(
     ctx: &Context<'_>,
@@ -4533,11 +4553,12 @@ async fn handle_paged_ftp_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, FtpRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, FtpRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.ftp_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_mqtt_raw_events(
@@ -4547,11 +4568,12 @@ async fn handle_paged_mqtt_raw_events(
     before: Option<String>,
     first: Option<i32>, // TODO: fix this
     last: Option<i32>,
-) -> Result<Connection<String, MqttRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, MqttRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.mqtt_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_ldap_raw_events(
@@ -4561,11 +4583,12 @@ async fn handle_paged_ldap_raw_events(
     before: Option<String>, // TODO: fix this
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, LdapRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, LdapRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.ldap_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_tls_raw_events(
@@ -4575,10 +4598,11 @@ async fn handle_paged_tls_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, TlsRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, TlsRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.tls_store()?;
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_smb_raw_events(
@@ -4588,11 +4612,12 @@ async fn handle_paged_smb_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, SmbRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, SmbRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.smb_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_nfs_raw_events(
@@ -4602,11 +4627,12 @@ async fn handle_paged_nfs_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, NfsRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, NfsRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.nfs_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_bootp_raw_events(
@@ -4616,11 +4642,12 @@ async fn handle_paged_bootp_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, BootpRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, BootpRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.bootp_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_dhcp_raw_events(
@@ -4630,11 +4657,12 @@ async fn handle_paged_dhcp_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, DhcpRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, DhcpRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.dhcp_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_arp_raw_events(
@@ -4644,11 +4672,12 @@ async fn handle_paged_arp_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, ArpRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, ArpRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.arp_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 async fn handle_paged_tcp_syn_raw_events(
     ctx: &Context<'_>,
@@ -4657,11 +4686,12 @@ async fn handle_paged_tcp_syn_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, TcpSynRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, TcpSynRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.tcp_syn_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 /// Returns LLMNR messages matching the filter.
 async fn handle_paged_llmnr_raw_events(
@@ -4671,11 +4701,12 @@ async fn handle_paged_llmnr_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, LlmnrRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, LlmnrRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.llmnr_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 /// Returns mDNS messages matching the filter.
 async fn handle_paged_mdns_raw_events(
@@ -4685,11 +4716,12 @@ async fn handle_paged_mdns_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, MdnsRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, MdnsRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.mdns_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 /// Returns NBNS messages matching the filter.
 async fn handle_paged_nbns_raw_events(
@@ -4699,11 +4731,12 @@ async fn handle_paged_nbns_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, NbnsRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, NbnsRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.nbns_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 /// Returns SSDP messages matching the filter.
 async fn handle_paged_ssdp_raw_events(
@@ -4713,11 +4746,12 @@ async fn handle_paged_ssdp_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, SsdpRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, SsdpRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.ssdp_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 /// Returns `IPv6` neighbor discovery packets matching the filter.
 async fn handle_paged_ndp_raw_events(
@@ -4727,11 +4761,12 @@ async fn handle_paged_ndp_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, NdpRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, NdpRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.ndp_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 async fn handle_paged_dhcpv6_raw_events(
     ctx: &Context<'_>,
@@ -4740,11 +4775,12 @@ async fn handle_paged_dhcpv6_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, Dhcpv6RawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, Dhcpv6RawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.dhcpv6_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_radius_raw_events(
@@ -4754,11 +4790,12 @@ async fn handle_paged_radius_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, RadiusRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, RadiusRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.radius_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 async fn handle_paged_icmp_raw_events(
@@ -4768,11 +4805,12 @@ async fn handle_paged_icmp_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, IcmpRawEvent>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, IcmpRawEvent, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let store = db.icmp_store()?;
 
-    handle_paged_events(store, filter, after, before, first, last).await
+    handle_paged_network_events(store, filter, after, before, first, last, scan_limit).await
 }
 
 // Discriminants are part of opaque union cursors; append new kinds rather than
@@ -4826,6 +4864,24 @@ fn get_network_iter<'db, T>(
 where
     T: DeserializeOwned + EventFilter + 'db,
 {
+    let (iter, size) = get_network_filtered_iter(store, filter, after, before, first, last, kind)?;
+    Ok((iter.peekable(), size))
+}
+
+/// Returns the records of one kind that follow a cursor of the merged query,
+/// and the page size.
+fn get_network_filtered_iter<'db, T>(
+    store: &RawEventStore<'db, T>,
+    filter: &'db NetworkFilter,
+    after: Option<&str>,
+    before: Option<&str>,
+    first: Option<usize>,
+    last: Option<usize>,
+    kind: NetworkEventKind,
+) -> Result<(FilteredIter<'db, T>, usize)>
+where
+    T: DeserializeOwned + EventFilter + 'db,
+{
     let reverse = before.is_some() || last.is_some();
     let (key_cursor, cursor_kind) = match after.or(before) {
         Some(cursor) => match cursor.rsplit_once(':') {
@@ -4854,7 +4910,7 @@ where
         last,
         include_cursor,
     )?;
-    Ok((iter.peekable(), size))
+    Ok((iter, size))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -4865,14 +4921,27 @@ async fn handle_network_raw_events(
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Connection<String, NetworkRawEvents>> {
+    scan_limit: Option<i32>,
+) -> Result<Connection<String, NetworkRawEvents, ScanFields>> {
     let db = ctx.data::<Database>()?;
+    let scan_limit = scan_limit.map(parse_scan_limit).transpose()?;
     query(
         after,
         before,
         first,
         last,
         |after, before, first, last| async move {
+            if let Some(scan_limit) = scan_limit {
+                let sources = NetworkScanSources {
+                    filter: &filter,
+                    after: after.as_deref(),
+                    before: before.as_deref(),
+                    first,
+                    last,
+                };
+                return sources.connection(db, scan_limit);
+            }
+
             let (conn_iter, size) = get_network_iter(
                 &db.conn_store()?,
                 &filter,
@@ -5183,11 +5252,14 @@ async fn handle_network_raw_events(
                 size,
                 is_forward,
             )
+            .map(without_scan_limit)
         },
     )
     .await
 }
 
+// The arguments of a resolver are those of its GraphQL query.
+#[allow(clippy::too_many_arguments)]
 #[Object(guard = "CommunityIdSeeds")]
 impl NetworkQuery {
     async fn conn_raw_events(
@@ -5198,7 +5270,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, ConnRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, ConnRawEvent, ScanFields>> {
         let handler = handle_paged_conn_raw_events;
 
         paged_events_in_cluster!(
@@ -5213,7 +5286,8 @@ impl NetworkQuery {
             ConnRawEvents,
             conn_raw_events::Variables,
             conn_raw_events::ResponseData,
-            conn_raw_events
+            conn_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5225,7 +5299,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, DnsRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, DnsRawEvent, ScanFields>> {
         let handler = handle_paged_dns_raw_events;
 
         paged_events_in_cluster!(
@@ -5240,7 +5315,8 @@ impl NetworkQuery {
             DnsRawEvents,
             dns_raw_events::Variables,
             dns_raw_events::ResponseData,
-            dns_raw_events
+            dns_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5252,7 +5328,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, MalformedDnsRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, MalformedDnsRawEvent, ScanFields>> {
         let handler = handle_paged_malformed_dns_raw_events;
 
         paged_events_in_cluster!(
@@ -5267,7 +5344,8 @@ impl NetworkQuery {
             MalformedDnsRawEvents,
             malformed_dns_raw_events::Variables,
             malformed_dns_raw_events::ResponseData,
-            malformed_dns_raw_events
+            malformed_dns_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5279,7 +5357,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, HttpRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, HttpRawEvent, ScanFields>> {
         let handler = handle_paged_http_raw_events;
 
         paged_events_in_cluster!(
@@ -5294,7 +5373,8 @@ impl NetworkQuery {
             HttpRawEvents,
             http_raw_events::Variables,
             http_raw_events::ResponseData,
-            http_raw_events
+            http_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5306,7 +5386,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, RdpRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, RdpRawEvent, ScanFields>> {
         let handler = handle_paged_rdp_raw_events;
 
         paged_events_in_cluster!(
@@ -5321,7 +5402,8 @@ impl NetworkQuery {
             RdpRawEvents,
             rdp_raw_events::Variables,
             rdp_raw_events::ResponseData,
-            rdp_raw_events
+            rdp_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5333,7 +5415,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, SmtpRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, SmtpRawEvent, ScanFields>> {
         let handler = handle_paged_smtp_raw_events;
 
         paged_events_in_cluster!(
@@ -5348,7 +5431,8 @@ impl NetworkQuery {
             SmtpRawEvents,
             smtp_raw_events::Variables,
             smtp_raw_events::ResponseData,
-            smtp_raw_events
+            smtp_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5360,7 +5444,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, NtlmRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, NtlmRawEvent, ScanFields>> {
         let handler = handle_paged_ntlm_raw_events;
 
         paged_events_in_cluster!(
@@ -5375,7 +5460,8 @@ impl NetworkQuery {
             NtlmRawEvents,
             ntlm_raw_events::Variables,
             ntlm_raw_events::ResponseData,
-            ntlm_raw_events
+            ntlm_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5387,7 +5473,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, KerberosRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, KerberosRawEvent, ScanFields>> {
         let handler = handle_paged_kerberos_raw_events;
 
         paged_events_in_cluster!(
@@ -5402,7 +5489,8 @@ impl NetworkQuery {
             KerberosRawEvents,
             kerberos_raw_events::Variables,
             kerberos_raw_events::ResponseData,
-            kerberos_raw_events
+            kerberos_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5414,7 +5502,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, SshRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, SshRawEvent, ScanFields>> {
         let handler = handle_paged_ssh_raw_events;
 
         paged_events_in_cluster!(
@@ -5429,7 +5518,8 @@ impl NetworkQuery {
             SshRawEvents,
             ssh_raw_events::Variables,
             ssh_raw_events::ResponseData,
-            ssh_raw_events
+            ssh_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5441,7 +5531,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, DceRpcRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, DceRpcRawEvent, ScanFields>> {
         let handler = handle_paged_dce_rpc_raw_events;
 
         paged_events_in_cluster!(
@@ -5456,7 +5547,8 @@ impl NetworkQuery {
             DceRpcRawEvents,
             dce_rpc_raw_events::Variables,
             dce_rpc_raw_events::ResponseData,
-            dce_rpc_raw_events
+            dce_rpc_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5468,7 +5560,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, FtpRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, FtpRawEvent, ScanFields>> {
         let handler = handle_paged_ftp_raw_events;
 
         paged_events_in_cluster!(
@@ -5483,7 +5576,8 @@ impl NetworkQuery {
             FtpRawEvents,
             ftp_raw_events::Variables,
             ftp_raw_events::ResponseData,
-            ftp_raw_events
+            ftp_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5495,7 +5589,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, MqttRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, MqttRawEvent, ScanFields>> {
         let handler = handle_paged_mqtt_raw_events;
 
         paged_events_in_cluster!(
@@ -5510,7 +5605,8 @@ impl NetworkQuery {
             MqttRawEvents,
             mqtt_raw_events::Variables,
             mqtt_raw_events::ResponseData,
-            mqtt_raw_events
+            mqtt_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5522,7 +5618,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, LdapRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, LdapRawEvent, ScanFields>> {
         let handler = handle_paged_ldap_raw_events;
 
         paged_events_in_cluster!(
@@ -5537,7 +5634,8 @@ impl NetworkQuery {
             LdapRawEvents,
             ldap_raw_events::Variables,
             ldap_raw_events::ResponseData,
-            ldap_raw_events
+            ldap_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5549,7 +5647,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, TlsRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, TlsRawEvent, ScanFields>> {
         let handler = handle_paged_tls_raw_events;
 
         paged_events_in_cluster!(
@@ -5564,7 +5663,8 @@ impl NetworkQuery {
             TlsRawEvents,
             tls_raw_events::Variables,
             tls_raw_events::ResponseData,
-            tls_raw_events
+            tls_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5576,7 +5676,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, SmbRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, SmbRawEvent, ScanFields>> {
         let handler = handle_paged_smb_raw_events;
 
         paged_events_in_cluster!(
@@ -5591,7 +5692,8 @@ impl NetworkQuery {
             SmbRawEvents,
             smb_raw_events::Variables,
             smb_raw_events::ResponseData,
-            smb_raw_events
+            smb_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5603,7 +5705,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, NfsRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, NfsRawEvent, ScanFields>> {
         let handler = handle_paged_nfs_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5617,7 +5720,8 @@ impl NetworkQuery {
             NfsRawEvents,
             nfs_raw_events::Variables,
             nfs_raw_events::ResponseData,
-            nfs_raw_events
+            nfs_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5629,7 +5733,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, BootpRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, BootpRawEvent, ScanFields>> {
         let handler = handle_paged_bootp_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5643,7 +5748,8 @@ impl NetworkQuery {
             BootpRawEvents,
             bootp_raw_events::Variables,
             bootp_raw_events::ResponseData,
-            bootp_raw_events
+            bootp_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5655,7 +5761,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, DhcpRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, DhcpRawEvent, ScanFields>> {
         let handler = handle_paged_dhcp_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5669,7 +5776,8 @@ impl NetworkQuery {
             DhcpRawEvents,
             dhcp_raw_events::Variables,
             dhcp_raw_events::ResponseData,
-            dhcp_raw_events
+            dhcp_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5681,7 +5789,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, ArpRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, ArpRawEvent, ScanFields>> {
         let handler = handle_paged_arp_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5695,7 +5804,8 @@ impl NetworkQuery {
             ArpRawEvents,
             arp_raw_events::Variables,
             arp_raw_events::ResponseData,
-            arp_raw_events
+            arp_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
     /// Returns paginated fingerprints of the first SYN without ACK in each TCP flow.
@@ -5707,7 +5817,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, TcpSynRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, TcpSynRawEvent, ScanFields>> {
         let handler = handle_paged_tcp_syn_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5721,7 +5832,8 @@ impl NetworkQuery {
             TcpSynRawEvents,
             tcp_syn_raw_events::Variables,
             tcp_syn_raw_events::ResponseData,
-            tcp_syn_raw_events
+            tcp_syn_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
     /// Returns paginated LLMNR messages matching the network filter.
@@ -5733,7 +5845,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, LlmnrRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, LlmnrRawEvent, ScanFields>> {
         let handler = handle_paged_llmnr_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5747,7 +5860,8 @@ impl NetworkQuery {
             LlmnrRawEvents,
             llmnr_raw_events::Variables,
             llmnr_raw_events::ResponseData,
-            llmnr_raw_events
+            llmnr_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
     /// Returns paginated mDNS messages matching the network filter.
@@ -5759,7 +5873,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, MdnsRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, MdnsRawEvent, ScanFields>> {
         let handler = handle_paged_mdns_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5773,7 +5888,8 @@ impl NetworkQuery {
             MdnsRawEvents,
             mdns_raw_events::Variables,
             mdns_raw_events::ResponseData,
-            mdns_raw_events
+            mdns_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
     /// Returns paginated NBNS messages matching the network filter.
@@ -5785,7 +5901,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, NbnsRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, NbnsRawEvent, ScanFields>> {
         let handler = handle_paged_nbns_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5799,7 +5916,8 @@ impl NetworkQuery {
             NbnsRawEvents,
             nbns_raw_events::Variables,
             nbns_raw_events::ResponseData,
-            nbns_raw_events
+            nbns_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
     /// Returns paginated SSDP messages matching the network filter.
@@ -5811,7 +5929,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, SsdpRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, SsdpRawEvent, ScanFields>> {
         let handler = handle_paged_ssdp_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5825,7 +5944,8 @@ impl NetworkQuery {
             SsdpRawEvents,
             ssdp_raw_events::Variables,
             ssdp_raw_events::ResponseData,
-            ssdp_raw_events
+            ssdp_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
     /// Returns paginated `IPv6` neighbor discovery packets matching the network filter.
@@ -5837,7 +5957,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, NdpRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, NdpRawEvent, ScanFields>> {
         let handler = handle_paged_ndp_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5851,7 +5972,8 @@ impl NetworkQuery {
             NdpRawEvents,
             ndp_raw_events::Variables,
             ndp_raw_events::ResponseData,
-            ndp_raw_events
+            ndp_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
     /// Returns paginated `DHCPv6` messages, including their relay layers and scoped options.
@@ -5863,7 +5985,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, Dhcpv6RawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, Dhcpv6RawEvent, ScanFields>> {
         let handler = handle_paged_dhcpv6_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5877,7 +6000,8 @@ impl NetworkQuery {
             Dhcpv6RawEvents,
             dhcpv6_raw_events::Variables,
             dhcpv6_raw_events::ResponseData,
-            dhcpv6_raw_events
+            dhcpv6_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5889,7 +6013,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, RadiusRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, RadiusRawEvent, ScanFields>> {
         let handler = handle_paged_radius_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5903,7 +6028,8 @@ impl NetworkQuery {
             RadiusRawEvents,
             radius_raw_events::Variables,
             radius_raw_events::ResponseData,
-            radius_raw_events
+            radius_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5915,7 +6041,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, IcmpRawEvent>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, IcmpRawEvent, ScanFields>> {
         let handler = handle_paged_icmp_raw_events;
         paged_events_in_cluster!(
             ctx,
@@ -5929,7 +6056,8 @@ impl NetworkQuery {
             IcmpRawEvents,
             icmp_raw_events::Variables,
             icmp_raw_events::ResponseData,
-            icmp_raw_events
+            icmp_raw_events,
+            with_scan_limit(scan_limit)
         )
     }
 
@@ -5941,7 +6069,8 @@ impl NetworkQuery {
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
-    ) -> Result<Connection<String, NetworkRawEvents>> {
+        scan_limit: Option<i32>,
+    ) -> Result<Connection<String, NetworkRawEvents, ScanFields>> {
         let handler = handle_network_raw_events;
 
         paged_events_in_cluster!(
@@ -5956,8 +6085,24 @@ impl NetworkQuery {
             GraphQlNetworkRawEvents,
             network_raw_events::Variables,
             network_raw_events::ResponseData,
-            network_raw_events
+            network_raw_events,
+            with_scan_limit(scan_limit)
         )
+    }
+
+    /// Lists the capture points that the latest `Conn` records of a sensor
+    /// were captured at, by when each was last seen, latest first.
+    ///
+    /// It reads at most `scanLimit` records, which must be at least 1, from the
+    /// latest one backward.
+    async fn capture_origins(
+        &self,
+        ctx: &Context<'_>,
+        sensor: String,
+        time: TimeRange,
+        scan_limit: i32,
+    ) -> Result<CaptureOrigins> {
+        handle_capture_origins(ctx, sensor, time, scan_limit).await
     }
 
     async fn search_conn_raw_events(

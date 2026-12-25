@@ -4,6 +4,7 @@ query KerberosRawEvents(
   $before: String
   $first: Int
   $last: Int
+  $scanLimit: Int
 ) {
   kerberosRawEvents(
     filter: $filter
@@ -11,7 +12,10 @@ query KerberosRawEvents(
     before: $before
     first: $first
     last: $last
+    scanLimit: $scanLimit
   ) {
+    scanCursor
+    scannedTo
     pageInfo {
       hasPreviousPage
       hasNextPage

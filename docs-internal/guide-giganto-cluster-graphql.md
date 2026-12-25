@@ -137,6 +137,12 @@ impl NetworkQuery {
 }
 ```
 
+위 예시는 단순화한 것입니다. `NetworkFilter`를 받는 실제 query는 `scanLimit`도
+받으므로, handler의 마지막 인자로 `scan_limit`을 추가하고 macro의 마지막에
+`with_scan_limit(scan_limit)`을 전달합니다. 이 경우 `Connection`의 추가 필드
+타입은 `ScanFields`이고, CHECKPOINT 3의 query_path 파일은 `scanLimit`을 넘기고
+`scanCursor`와 `scannedTo`를 요청해야 합니다.
+
 ### CHECKPOINT 2. 어떤 giganto peer에게 GraphQL API 질의할지 판단
 
 [2-1] 에서 "데이터는 3번서버에 있습니다." 에 대한 판단은 아래의 2개 macro에서

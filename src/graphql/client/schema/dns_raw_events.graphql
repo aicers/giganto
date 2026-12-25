@@ -4,6 +4,7 @@ query DnsRawEvents(
   $before: String
   $first: Int
   $last: Int
+  $scanLimit: Int
 ) {
   dnsRawEvents(
     filter: $filter
@@ -11,7 +12,10 @@ query DnsRawEvents(
     before: $before
     first: $first
     last: $last
+    scanLimit: $scanLimit
   ) {
+    scanCursor
+    scannedTo
     pageInfo {
       hasPreviousPage
       hasNextPage

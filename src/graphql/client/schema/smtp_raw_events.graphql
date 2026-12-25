@@ -4,6 +4,7 @@ query SmtpRawEvents(
   $before: String
   $first: Int
   $last: Int
+  $scanLimit: Int
 ) {
   smtpRawEvents(
     filter: $filter
@@ -11,7 +12,10 @@ query SmtpRawEvents(
     before: $before
     first: $first
     last: $last
+    scanLimit: $scanLimit
   ) {
+    scanCursor
+    scannedTo
     pageInfo {
       hasPreviousPage
       hasNextPage

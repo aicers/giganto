@@ -230,6 +230,109 @@ Community ID가 없으므로 `communityId`와 일치하지 않고 어떤 탐지�
 }
 ```
 
+### 조회가 훑는 레코드 수 제한
+
+조회는 페이지가 끝날 때까지 시간 범위에 있는 센서의 모든 레코드를 읽으므로, 긴
+범위에 좁은 조건을 주면 오래 걸릴 수 있습니다. `networkRawEvents`를 포함해
+`NetworkFilter`를 받는 모든 조회는 한 번에 훑을 최대 레코드 수인
+`scanLimit`(`Int`)을 받습니다. 1 이상이어야 하며, 더 작으면 오류입니다. 생략하거나
+`null`이면 제한이 없습니다.
+
+제한은 센서, 시간 범위, 커서 외의 조건을 적용하기 전의 레코드를 셉니다. 조건에
+맞지 않는 레코드와 디코딩할 수 없는 레코드도 셉니다. `networkRawEvents`는 모든
+종류의 레코드를 병합 순서대로 함께 셉니다.
+
+페이지는 가득 차고 일치하는 레코드를 하나 더 찾았을 때 끝납니다. 그 레코드를
+찾으며 읽은 레코드도 셉니다. 레코드를 `scanLimit`개 훑었고, 페이지가 끝나지
+않았으며, 범위에 레코드가 하나 이상 남아 있으면 조회는 제한에서 멈춥니다. 이때
+연결은 `pageInfo` 옆에 멈춘 위치를 제공합니다.
+
+| 필드 | 타입 | 제한에서 멈췄을 때 | 그 외 |
+| --- | --- | --- | --- |
+| `scanCursor` | `String` | 마지막으로 훑은 레코드의 커서 | `null` |
+| `scannedTo` | `DateTime` | 그 레코드의 저장 키 시각 | `null` |
+
+**제한에서 멈춘 조회의 페이지는 뒤에 레코드가 더 있어도 요청보다 적은 레코드를
+담거나 비어 있을 수 있습니다.** 이때 `hasNextPage`가 `true`이고, 역방향이면
+`hasPreviousPage`가 `true`입니다. 빈 페이지를 데이터의 끝으로 보지 마십시오.
+일치하는 레코드가 남지 않았음은 페이지 플래그가 `false`일 때만 알 수 있습니다.
+
+조회 방향의 페이지 플래그가 `true`인 동안 다음 커서를 그대로 전달해 조회를
+반복하면 이어집니다.
+
+| 방향 | 페이지 플래그 | 전달할 인자 | `scanCursor`가 있을 때 | `scanCursor`가 `null`일 때 |
+| --- | --- | --- | --- | --- |
+| 정방향 | `hasNextPage` | `after` | `scanCursor` | `endCursor` |
+| 역방향 | `hasPreviousPage` | `before` | `scanCursor` | `startCursor` |
+
+조회는 커서 다음 레코드부터 이어지며, 커서의 레코드는 다시 세지 않습니다. 커서를
+끝까지 따라가면 제한 없는 조회 한 번과 같은 레코드를 얻습니다. 클러스터 피어로
+전달된 조회도 똑같이 동작합니다.
+
+다음 조회는 레코드를 최대 100,000개 훑습니다.
+
+```graphql
+{
+  networkRawEvents(
+    filter: { sensor: "sensor1", vlans: [100] }
+    first: 100
+    scanLimit: 100000
+  ) {
+    scanCursor
+    scannedTo
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    edges {
+      node {
+        __typename
+      }
+    }
+  }
+}
+```
+
+### 최근 수집 지점 목록
+
+`captureOrigins`는 센서가 최근 `Conn` 레코드로 보고한 수집 지점을 나열합니다.
+`sensor`(`String!`), `time`(`TimeRange!`), `scanLimit`(`Int!`)을 받습니다. 시간
+범위는 `start`를 포함하고 `end`를 포함하지 않으며, 어느 쪽이든 생략할 수 있습니다.
+
+```graphql
+{
+  captureOrigins(
+    sensor: "sensor1"
+    time: { start: "2026-01-01T00:00:00Z" }
+    scanLimit: 100000
+  ) {
+    origins {
+      inputPort
+      channelVlan
+      lastSeen
+    }
+    scannedTo
+  }
+}
+```
+
+| 필드 | 타입 | 의미 |
+| --- | --- | --- |
+| `origins` | `[CaptureOrigin!]!` | 서로 다른 포트와 태그의 쌍. 각각 한 번 |
+| `scannedTo` | `DateTime` | 범위 전체를 훑었으면 `null` |
+
+`CaptureOrigin`은 `inputPort`(`String!`), `channelVlan`(`Int`), 그리고 그 쌍이
+마지막으로 나타난 저장 키 시각인 `lastSeen`(`DateTime!`)을 가집니다.
+
+- 가장 최근 레코드부터 역방향으로 훑으며, `origins`는 `lastSeen`이 최근인
+  순서입니다.
+- `scanLimit`은 디코딩할 수 없는 레코드까지 세며 1 이상이어야 합니다. 범위에
+  레코드를 남기고 제한에서 멈추면 `scannedTo`는 마지막으로 훑은 레코드의
+  시각입니다. 그 시각 이전에만 나타난 쌍은 목록에 없습니다.
+- 값은 빈 `inputPort`와 모든 태그 번호를 포함해 저장된 그대로 반환합니다.
+  `channelVlan`이 `null`이면 채널 태그가 없음을 뜻하며, 별개의 쌍입니다.
+- 담당하는 노드가 없는 센서의 목록은 비어 있습니다.
+
 ### 레코드별 필드
 
 | 이벤트 | 필드 | 타입 |

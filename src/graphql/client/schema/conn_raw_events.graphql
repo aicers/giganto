@@ -4,6 +4,7 @@ query ConnRawEvents(
   $before: String
   $first: Int
   $last: Int
+  $scanLimit: Int
 ) {
   connRawEvents(
     filter: $filter
@@ -11,7 +12,10 @@ query ConnRawEvents(
     before: $before
     first: $first
     last: $last
+    scanLimit: $scanLimit
   ) {
+    scanCursor
+    scannedTo
     pageInfo {
       hasPreviousPage
       hasNextPage

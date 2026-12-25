@@ -4,6 +4,7 @@ query LdapRawEvents(
   $before: String
   $first: Int
   $last: Int
+  $scanLimit: Int
 ) {
   ldapRawEvents(
     filter: $filter
@@ -11,7 +12,10 @@ query LdapRawEvents(
     before: $before
     first: $first
     last: $last
+    scanLimit: $scanLimit
   ) {
+    scanCursor
+    scannedTo
     pageInfo {
       hasPreviousPage
       hasNextPage

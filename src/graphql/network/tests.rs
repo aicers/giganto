@@ -16,9 +16,11 @@ use crate::graphql::{
 };
 use crate::storage::RawEventStore;
 
+mod capture_origins;
 mod filter;
 pub(crate) mod ndp;
 pub(crate) mod record_format;
+mod scan;
 mod session;
 
 const FIXED_TIME1: &str = "2026-01-01T00:00:00Z";

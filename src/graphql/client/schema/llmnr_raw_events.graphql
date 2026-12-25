@@ -4,6 +4,7 @@ query LlmnrRawEvents(
   $before: String
   $first: Int
   $last: Int
+  $scanLimit: Int
 ) {
   llmnrRawEvents(
     filter: $filter
@@ -11,7 +12,10 @@ query LlmnrRawEvents(
     before: $before
     first: $first
     last: $last
+    scanLimit: $scanLimit
   ) {
+    scanCursor
+    scannedTo
     pageInfo {
       hasPreviousPage
       hasNextPage

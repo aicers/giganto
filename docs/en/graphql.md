@@ -237,6 +237,114 @@ a channel tag, that carried at least 1 GB:
 }
 ```
 
+### Limiting how many records a query scans
+
+A query reads every record of the sensor in the time range until its page is
+finished, so a narrow condition over a long range can take long. Every query
+that takes a `NetworkFilter`, including `networkRawEvents`, accepts `scanLimit`
+(`Int`), the largest number of records one query may scan. The limit is at least
+1, and a smaller one is an error. Without it, or with `null`, there is no limit.
+
+The limit counts records before any condition other than the sensor, the time
+range and the cursor. Records that miss a condition count, and so do records
+that cannot be decoded. `networkRawEvents` counts the records of all kinds
+together, in its merged order.
+
+A page is finished when it is full and one more match is found. The records read
+while looking for that match count too. A query stops at the limit when it has
+scanned `scanLimit` records, its page is not finished, and at least one record
+is left in the range. The connection then says where it stopped, next to
+`pageInfo`:
+
+| Field | Type | Stopped at the limit | Otherwise |
+| --- | --- | --- | --- |
+| `scanCursor` | `String` | cursor of the last record scanned | `null` |
+| `scannedTo` | `DateTime` | storage-key time of that record | `null` |
+
+**A page of a stopped query may hold fewer records than asked for, or none,
+although more records follow.** `hasNextPage` is then `true`, or
+`hasPreviousPage` when scanning backward. Do not read an empty page as the end
+of the data; only a page flag that is `false` says that no match is left.
+
+To continue while the page flag of the scan direction is `true`, repeat the
+query with a cursor, unchanged:
+
+| Direction | Page flag | Pass to | `scanCursor` set | It is `null` |
+| --- | --- | --- | --- | --- |
+| Forward | `hasNextPage` | `after` | `scanCursor` | `endCursor` |
+| Backward | `hasPreviousPage` | `before` | `scanCursor` | `startCursor` |
+
+The scan goes on with the record after the cursor, which is not counted again.
+Following the cursors to the end returns the same records as one query without a
+limit. Queries forwarded to a cluster peer work in the same way.
+
+This query scans at most 100,000 records:
+
+```graphql
+{
+  networkRawEvents(
+    filter: { sensor: "sensor1", vlans: [100] }
+    first: 100
+    scanLimit: 100000
+  ) {
+    scanCursor
+    scannedTo
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    edges {
+      node {
+        __typename
+      }
+    }
+  }
+}
+```
+
+### Listing recent capture origins
+
+`captureOrigins` lists the capture points a sensor has recently reported in its
+`Conn` records. It takes `sensor` (`String!`), `time` (`TimeRange!`) and
+`scanLimit` (`Int!`). The `start` of the time range is inclusive, its `end` is
+exclusive, and either may be left out.
+
+```graphql
+{
+  captureOrigins(
+    sensor: "sensor1"
+    time: { start: "2026-01-01T00:00:00Z" }
+    scanLimit: 100000
+  ) {
+    origins {
+      inputPort
+      channelVlan
+      lastSeen
+    }
+    scannedTo
+  }
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `origins` | `[CaptureOrigin!]!` | each distinct pair of port and tag, once |
+| `scannedTo` | `DateTime` | `null` when the whole range was scanned |
+
+A `CaptureOrigin` has `inputPort` (`String!`), `channelVlan` (`Int`) and
+`lastSeen` (`DateTime!`), the latest storage-key time the pair was seen at.
+
+- The scan goes from the latest record backward, and `origins` is ordered by
+  `lastSeen`, latest first.
+- `scanLimit` counts records, those that cannot be decoded included, and is at
+  least 1. If the scan stops at the limit with records left in the range,
+  `scannedTo` is the time of the last record scanned. Pairs seen only before
+  that time are missing from the list.
+- Values are returned as stored, including an empty `inputPort` and any tag
+  number. A `channelVlan` of `null` means no channel tag, and is a pair of its
+  own.
+- The list is empty for a sensor that no node is in charge of.
+
 ### Fields of single records
 
 | Event | Field | Type |

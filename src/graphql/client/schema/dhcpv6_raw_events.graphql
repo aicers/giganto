@@ -4,6 +4,7 @@ query Dhcpv6RawEvents(
   $before: String
   $first: Int
   $last: Int
+  $scanLimit: Int
 ) {
   dhcpv6RawEvents(
     filter: $filter
@@ -11,7 +12,10 @@ query Dhcpv6RawEvents(
     before: $before
     first: $first
     last: $last
+    scanLimit: $scanLimit
   ) {
+    scanCursor
+    scannedTo
     pageInfo {
       hasPreviousPage
       hasNextPage
