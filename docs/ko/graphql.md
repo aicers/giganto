@@ -39,6 +39,24 @@ GraphQL 서버는 `https://<HOST>:<PORT>/graphql/playground`로 접속 가능합
 JSON 내보내기에서 `input_port`, `channel_vlan`, `vlan`은 모든 네트워크 레코드의
 마지막 최상위 키 세 개입니다. CSV에서는 마지막 세 열입니다.
 
+### Community ID와 단방향 표시
+
+다음 두 값은 요청할 때 레코드에서 계산합니다. 저장하지 않으며 내보내기에는
+포함되지 않습니다.
+
+| 이벤트 | 필드 | 타입 |
+| --- | --- | --- |
+| 모든 네트워크 이벤트 | `communityId(seed: Int! = 0)` | `String` |
+| `ConnRawEvent` | `oneWay` | `Boolean!` |
+
+- `communityId`는 레코드의 Community ID v1이며, 같은 `seed`를 쓰는 도구들 사이에서
+  세션을 식별합니다. `ArpRawEvent`에서는 `null`입니다. 별칭을 사용하면 한 조회에서
+  여러 `seed`의 값을 요청할 수 있습니다.
+- `seed`가 0~65535를 벗어나면 조회 전체가 실패합니다.
+- `oneWay`는 `origPkts`와 `respPkts` 중 정확히 하나가 0이면 `true`입니다. 둘 다
+  0이면 양을 알 수 없으므로 `false`입니다. `continued`인 레코드에서는 그 레코드만을
+  나타냅니다. 연결의 앞부분에서 양쪽이 모두 보였을 수 있기 때문입니다.
+
 ### 네트워크 레코드 필터
 
 `networkRawEvents`를 포함해 `NetworkFilter`를 받는 모든 조회는 센서, 시간, 주소,
@@ -53,11 +71,15 @@ JSON 내보내기에서 `input_port`, `channel_vlan`, `vlan`은 모든 네트워
 | `origL2Bytes` | `ByteRange` | `origL2Bytes`가 범위 안인 레코드 |
 | `respL2Bytes` | `ByteRange` | `respL2Bytes`가 범위 안인 레코드 |
 | `totalL2Bytes` | `ByteRange` | 두 값의 합이 범위 안인 레코드 |
+| `communityId` | `String` | Community ID가 값과 같은 레코드 |
+| `detections` | `[Detection!]` | 한 항목을 만족하는 레코드. `EXCLUDE`이면 만족하는 항목이 없는 레코드 |
+| `direction` | `TrafficDirection` | 주소가 해당 방향인 레코드 |
 
 - 레코드는 지정한 모든 조건을 만족해야 합니다. 한 목록 안에서는 어느 한 값과
   일치하면 됩니다.
 - `null`이거나 생략한 조건은 조건이 없는 것입니다. 빈 목록은 어떤 레코드와도
-  일치하지 않습니다.
+  일치하지 않습니다. 다만 모드가 `EXCLUDE`인 `detections`는 빈 목록일 때 모든
+  레코드와 일치합니다.
 - `CaptureChannel`은 `inputPort`(`String!`)와 `channelVlan`(`Int`)을 가지며, 둘 다
   레코드의 값과 같아야 일치합니다. `channelVlan`이 `null`이거나 생략되면 모든
   채널이 아니라 채널 태그가 없음을 뜻합니다. 빈 `inputPort`는 입력 포트가 없는
@@ -79,6 +101,108 @@ JSON 내보내기에서 `input_port`, `channel_vlan`, `vlan`은 모든 네트워
   바이트 수가 없는 종류와 일치하지 않습니다. `ArpRawEvent`, `NdpRawEvent`,
   `TcpSynRawEvent`, `MdnsRawEvent`, `LlmnrRawEvent`, `NbnsRawEvent`,
   `SsdpRawEvent`, `Dhcpv6RawEvent`가 그렇습니다.
+
+#### Community ID와 탐지 목록
+
+`communityId`와 `detections`는 `communityIdSeed`(`Int`, 0~65535)로 계산한 Community
+ID를 비교합니다. `communityIdSeed`가 `null`이거나 생략되면 0입니다. `ArpRawEvent`는
+Community ID가 없으므로 `communityId`와 일치하지 않고 어떤 탐지도 만족하지
+않습니다.
+
+`Detection`은 한 세션에서 탐지가 일어난 시각을 나타냅니다.
+
+| 필드 | 타입 | 의미 |
+| --- | --- | --- |
+| `communityId` | `String!` | `communityIdSeed`로 계산한 Community ID |
+| `inputPort` | `String!` | 입력 포트. 없으면 빈 문자열 |
+| `channelVlan` | `Int` | 채널 VLAN. `null`이거나 생략하면 채널 태그 없음 |
+| `times` | `[DateTime!]!` | 탐지 시각 |
+
+- 레코드의 Community ID, `inputPort`, `channelVlan`이 항목의 값과 같고, `times` 중
+  하나 이상이 레코드의 `startTime`과 `time` 사이에 있으면 그 항목을 만족합니다. 양
+  끝을 모두 포함하며, 시각은 나노초 단위로 비교합니다.
+- `startTime`이 0(`1970-01-01T00:00:00Z`)인 레코드는 시작 시각을 알 수 없으므로
+  레코드의 `time`과 같은 시각만 인정합니다.
+- Zeek에서 가져온 레코드는 시작 시각으로 저장되므로, 그 연결에서 나중에 일어난
+  탐지는 레코드와 일치하지 않습니다.
+- `detectionsMode`는 `INCLUDE` 또는 `EXCLUDE`이며, `null`이거나 생략하면
+  `INCLUDE`입니다. `INCLUDE`는 하나 이상의 항목을 만족하는 레코드를, `EXCLUDE`는 그
+  밖의 모든 레코드를 반환합니다. 빈 목록이면 `INCLUDE`는 아무것도 반환하지 않고
+  `EXCLUDE`는 모두 반환합니다. `detections`가 없으면 모드는 효과가 없습니다.
+- 항목과 시각의 순서나 중복은 결과에 영향을 주지 않습니다.
+- 항목이 10,000개를 넘거나 모든 항목의 시각이 합쳐서 50,000개를 넘으면
+  `extensions.code`가 `TOO_MANY_DETECTIONS`인 오류로 거부합니다. 중복된 항목과
+  시각도 셉니다.
+
+#### 방향
+
+`direction`은 `origAddr`와 `respAddr`가 적용되는 주소를 `internalNetworks`의 범위와
+비교합니다. 하나 이상의 범위에 속하는 주소가 내부 주소입니다.
+
+| 값 | 출발지 | 목적지 |
+| --- | --- | --- |
+| `OUTBOUND` | 내부 | 외부 |
+| `INBOUND` | 외부 | 내부 |
+| `INTERNAL` | 내부 | 내부 |
+
+- 두 주소가 모두 외부인 레코드는 어떤 방향과도 일치하지 않습니다.
+- `internalNetworks`는 `InternalNetwork`의 목록이며, 각 항목은 `start`와 `end`
+  주소(`String!`)를 가집니다. `origAddr`, `respAddr`의 `end`와 달리 **둘 다 범위에
+  포함됩니다**. 한 목록에 IPv4 범위와 IPv6 범위를 함께 넣을 수 있습니다.
+- 빈 목록이면 모든 주소가 외부이므로 일치하는 레코드가 없습니다. `direction`을
+  지정하고 목록이 `null`이거나 생략되면 거부합니다.
+- `direction` 없이 지정한 `internalNetworks`는 효과가 없습니다.
+
+#### 거부하는 조건
+
+다음 경우에는 레코드를 반환하지 않고 조회 전체가 실패합니다.
+
+- `communityIdSeed`가 0~65535를 벗어난 경우
+- `direction`을 지정했는데 `internalNetworks`가 `null`이거나 생략된 경우
+- `internalNetworks`의 범위에 잘못된 주소가 있거나, 시작이 끝보다 뒤이거나, 시작과
+  끝의 IP 버전이 다른 경우. `direction`이 없어도 거부합니다.
+- `detections`가 제한을 넘은 경우
+
+다음 조회는 한 세션의 외부로 나가는 레코드 중 지정한 시각에 탐지가 일어난 레코드를
+제외하고 반환합니다.
+
+```graphql
+{
+  networkRawEvents(
+    filter: {
+      sensor: "sensor1"
+      communityId: "1:LQU9qZlK+B5F3KDmev6m5PMibrg="
+      detections: [
+        {
+          communityId: "1:LQU9qZlK+B5F3KDmev6m5PMibrg="
+          inputPort: "0000:3b:00.0"
+          channelVlan: 100
+          times: ["2026-01-01T00:00:00.000000001Z"]
+        }
+      ]
+      detectionsMode: EXCLUDE
+      direction: OUTBOUND
+      internalNetworks: [
+        { start: "10.0.0.0", end: "10.255.255.255" }
+        { start: "fd00::", end: "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" }
+      ]
+    }
+    first: 100
+  ) {
+    edges {
+      node {
+        ... on ConnRawEvent {
+          communityId
+          otherSeed: communityId(seed: 1)
+          oneWay
+        }
+      }
+    }
+  }
+}
+```
+
+#### 그 밖의 조건 예시
 
 다음 조회는 두 채널(하나는 채널 태그 없음)에서 1GB 이상을 전송한 TCP와 UDP
 레코드를 반환합니다.

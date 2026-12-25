@@ -2239,7 +2239,7 @@ where
                 continue;
             };
             let elem = (key, value);
-            if self.filter.matches(&elem.1) {
+            if self.filter.matches(&elem.0, &elem.1) {
                 #[cfg(test)]
                 {
                     self.returned_record = true;

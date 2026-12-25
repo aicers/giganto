@@ -39,6 +39,13 @@ type ArpRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	Always `null`, because ARP is not carried over IP. `seed` is 0 to 65535
+	as for the other events.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type ArpRawEventConnection {
@@ -197,6 +204,13 @@ type BootpRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type BootpRawEventConnection {
@@ -420,6 +434,21 @@ type ConnRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to 65535.
+	"""
+	communityId(seed: Int! = 0): String
+	"""
+	One-Way
+	
+	Whether exactly one of `origPkts` and `respPkts` is 0. When both are 0
+	the amounts are unknown, and it is `false`. For a `continued` record it
+	speaks only of that record, since both sides may have been seen earlier
+	in the connection.
+	"""
+	oneWay: Boolean!
 }
 
 type ConnRawEventConnection {
@@ -691,6 +720,13 @@ type DceRpcRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type DceRpcRawEventConnection {
@@ -720,6 +756,48 @@ type DceRpcRawEventEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+Detections in one session.
+
+A record satisfies it when its Community ID for `communityIdSeed`, its input
+port and its channel VLAN equal the given ones, and at least one of the times
+lies between its start time and its event time, both inclusive. A record
+whose start time is 0 has no known start, so only its event time counts.
+"""
+input Detection {
+	"""
+	Community ID v1 for `communityIdSeed`.
+	"""
+	communityId: String!
+	"""
+	Device name of the input port. An empty string stands for no input port.
+	"""
+	inputPort: String!
+	"""
+	VLAN ID of the channel tag. `null` stands for no channel tag, not for
+	any.
+	"""
+	channelVlan: Int
+	"""
+	Times of the detections, in any order.
+	"""
+	times: [DateTime!]!
+}
+
+"""
+Whether the records that satisfy a detection are returned.
+"""
+enum DetectionsMode {
+	"""
+	Returns the records that satisfy at least one detection.
+	"""
+	INCLUDE
+	"""
+	Returns the records that satisfy no detection.
+	"""
+	EXCLUDE
 }
 
 """
@@ -957,6 +1035,13 @@ type DhcpRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type DhcpRawEventConnection {
@@ -1230,6 +1315,13 @@ type Dhcpv6RawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type Dhcpv6RawEventConnection {
@@ -1554,6 +1646,13 @@ type DnsRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type DnsRawEventConnection {
@@ -2939,6 +3038,13 @@ type FtpRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type FtpRawEventConnection {
@@ -3180,6 +3286,13 @@ type HttpRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type HttpRawEventConnection {
@@ -3308,6 +3421,13 @@ type IcmpRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type IcmpRawEventConnection {
@@ -3392,6 +3512,23 @@ type ImageLoadedEventEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+A range of internal IP addresses.
+
+`start` and `end` are both inclusive, unlike the `end` of `IpRange`, and must
+be of the same IP version.
+"""
+input InternalNetwork {
+	"""
+	First address of the range.
+	"""
+	start: String!
+	"""
+	Last address of the range.
+	"""
+	end: String!
 }
 
 """
@@ -3568,6 +3705,13 @@ type KerberosRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type KerberosRawEventConnection {
@@ -3717,6 +3861,13 @@ type LdapRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type LdapRawEventConnection {
@@ -3832,6 +3983,13 @@ type LlmnrRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type LlmnrRawEventConnection {
@@ -4034,6 +4192,13 @@ type MalformedDnsRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type MalformedDnsRawEventConnection {
@@ -4149,6 +4314,13 @@ type MdnsRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type MdnsRawEventConnection {
@@ -4287,6 +4459,13 @@ type MqttRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type MqttRawEventConnection {
@@ -4531,6 +4710,13 @@ type NbnsRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type NbnsRawEventConnection {
@@ -4747,6 +4933,13 @@ type NdpRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type NdpRawEventConnection {
@@ -4947,7 +5140,8 @@ type NetworkConnectionEventEdge {
 Filter options for network queries.
 
 A record matches when it meets every condition. A condition that is `null`
-or left out is no condition, whereas an empty list matches no record.
+or left out is no condition, whereas an empty list matches no record unless
+the field says otherwise.
 """
 input NetworkFilter {
 	time: TimeRange
@@ -4986,6 +5180,37 @@ input NetworkFilter {
 	`origL2Bytes`.
 	"""
 	totalL2Bytes: ByteRange
+	"""
+	Community ID v1 for `communityIdSeed`. ARP never matches.
+	"""
+	communityId: String
+	"""
+	Seed of the Community IDs in `communityId` and `detections`, 0 to 65535.
+	0 when `null` or left out.
+	"""
+	communityIdSeed: Int
+	"""
+	Detections, any of which a record may satisfy. An empty list is
+	satisfied by no record. More than 10,000 entries, or more than 50,000
+	times over all entries, are refused with the `code` extension
+	`TOO_MANY_DETECTIONS`.
+	"""
+	detections: [Detection!]
+	"""
+	Whether the records that satisfy `detections` are returned or left out.
+	`INCLUDE` when `null` or left out.
+	"""
+	detectionsMode: DetectionsMode
+	"""
+	Direction between internal and external addresses. It requires
+	`internalNetworks`.
+	"""
+	direction: TrafficDirection
+	"""
+	The internal addresses that `direction` refers to, without which it has
+	no effect. With an empty list every address is external.
+	"""
+	internalNetworks: [InternalNetwork!]
 }
 
 union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent | ArpRawEvent | TcpSynRawEvent | Dhcpv6RawEvent | MdnsRawEvent | LlmnrRawEvent | NbnsRawEvent | SsdpRawEvent | NdpRawEvent
@@ -5110,6 +5335,13 @@ type NfsRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type NfsRawEventConnection {
@@ -5244,6 +5476,13 @@ type NtlmRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type NtlmRawEventConnection {
@@ -6122,6 +6361,13 @@ type RadiusRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type RadiusRawEventConnection {
@@ -6286,6 +6532,13 @@ type RdpRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type RdpRawEventConnection {
@@ -6777,6 +7030,13 @@ type SmbRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type SmbRawEventConnection {
@@ -6926,6 +7186,13 @@ type SmtpRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type SmtpRawEventConnection {
@@ -7035,6 +7302,13 @@ type SsdpRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type SsdpRawEventConnection {
@@ -7201,6 +7475,13 @@ type SshRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type SshRawEventConnection {
@@ -7512,6 +7793,13 @@ type TcpSynRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type TcpSynRawEventConnection {
@@ -7770,6 +8058,13 @@ type TlsRawEvent {
 	the channel tag, which is `channelVlan`.
 	"""
 	vlan: Int
+	"""
+	Community ID
+	
+	The Community ID v1 of the record for `seed`, which is 0 to
+	65535.
+	"""
+	communityId(seed: Int! = 0): String
 }
 
 type TlsRawEventConnection {
@@ -7799,6 +8094,26 @@ type TlsRawEventEdge {
 	A cursor for use in pagination
 	"""
 	cursor: String!
+}
+
+"""
+Direction of a record between internal and external addresses.
+
+A record between two external addresses has none of them.
+"""
+enum TrafficDirection {
+	"""
+	From an internal originator to an external responder.
+	"""
+	OUTBOUND
+	"""
+	From an external originator to an internal responder.
+	"""
+	INBOUND
+	"""
+	Between two internal addresses.
+	"""
+	INTERNAL
 }
 
 """

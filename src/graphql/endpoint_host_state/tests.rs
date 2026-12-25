@@ -137,8 +137,8 @@ fn host_state_filter_round_trips_and_rejects_other_record_types() {
             .map_err(|error| error.into_server_error(Pos::default()))
             .unwrap();
         assert_eq!(round_trip.to_value(), value);
-        assert!(!filter.check_record(&journald()));
-        assert!(filter.check_record(&records()[0]));
+        assert!(!filter.check_record(&[], &journald()));
+        assert!(filter.check_record(&[], &records()[0]));
     }
 }
 

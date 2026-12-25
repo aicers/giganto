@@ -1,7 +1,7 @@
 //! The conditions of `NetworkFilter` on the protocol, the capture origin and
 //! the frame bytes, over a record of every kind.
 
-use giganto_client::ingest::network::{Dhcpv6, Llmnr, Mdns, Nbns, Ndp, Ssdp, TcpSyn};
+use giganto_client::ingest::network::{Dhcpv6, Llmnr, Mdns, Nbns, Ndp, Ssdp, TcpSyn, community_id};
 #[cfg(feature = "cluster")]
 use serde_json::{Value, json};
 
@@ -11,7 +11,7 @@ use super::{
 };
 use crate::storage::Database;
 
-const SENSOR: &str = "src 1";
+pub(super) const SENSOR: &str = "src 1";
 
 /// The values the conditions read from one record of every kind.
 struct Variant {
@@ -176,6 +176,43 @@ const CASES: &[Case] = &[
         r#"protos: [6], origL2Bytes: { min: "100" }, respL2Bytes: { max: "0" }, origAddr: { start: "10.0.0.1", end: "10.0.0.2" }"#,
         &[4],
     ),
+    // Settings of a condition that is not given.
+    same(
+        "communityId: null, communityIdSeed: 7, detections: null, detectionsMode: EXCLUDE, direction: null, internalNetworks: []",
+        ALL,
+    ),
+    // Community ID and detections.
+    same(r#"communityId: "1:none""#, &[]),
+    same("detections: []", &[]),
+    same("detections: [], detectionsMode: null", &[]),
+    same("detections: [], detectionsMode: EXCLUDE", ALL),
+    // Directions. The originators are 10.0.0.1 and 10.0.0.2, and every
+    // responder is above them.
+    same(
+        r#"direction: OUTBOUND, internalNetworks: [{ start: "10.0.0.1", end: "10.0.0.1" }]"#,
+        &[0, 2, 4, 6],
+    ),
+    same(
+        r#"direction: INBOUND, internalNetworks: [{ start: "10.0.0.3", end: "255.255.255.255" }, { start: "::", end: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" }]"#,
+        ALL,
+    ),
+    same(
+        r#"direction: INTERNAL, internalNetworks: [{ start: "::", end: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" }, { start: "10.0.0.2", end: "255.255.255.255" }]"#,
+        &[1, 3, 5],
+    ),
+    same("direction: OUTBOUND, internalNetworks: []", &[]),
+    same("direction: INBOUND, internalNetworks: []", &[]),
+    same("direction: INTERNAL, internalNetworks: []", &[]),
+    same(
+        r#"direction: OUTBOUND, internalNetworks: [{ start: "10.0.0.1", end: "10.0.0.1" }], channels: [{ inputPort: "eth0", channelVlan: 10 }, { inputPort: "" }], detections: [], detectionsMode: EXCLUDE"#,
+        &[4],
+    ),
+    protos(
+        r#"direction: OUTBOUND, internalNetworks: [{ start: "10.0.0.1", end: "10.0.0.1" }], protos: [6], origAddr: { start: "10.0.0.1" }"#,
+        &[0, 4],
+        &[],
+    )
+    .with_fixed(&[6], &[0, 2, 4, 6]),
 ];
 
 const fn same(filter: &'static str, variants: &'static [usize]) -> Case {
@@ -252,12 +289,12 @@ fn time(index: usize) -> i64 {
     FIXED_TIME1_NANOS + i64::try_from(index).unwrap()
 }
 
-fn cursor(sensor: &str, index: usize) -> String {
+pub(super) fn cursor(sensor: &str, index: usize) -> String {
     base64_engine.encode(key(sensor, time(index)))
 }
 
 /// Returns the query of a kind, `connRawEvents` for `ConnRawEvent`.
-fn root(kind: &str) -> String {
+pub(super) fn root(kind: &str) -> String {
     let (first, rest) = kind.split_at(1);
     format!("{}{rest}s", first.to_lowercase())
 }
@@ -332,7 +369,7 @@ fn store_variants(db: &Database, sensor: &str) {
     }
 }
 
-fn page_query(root: &str, sensor: &str, filter: &str, arguments: &str) -> String {
+pub(super) fn page_query(root: &str, sensor: &str, filter: &str, arguments: &str) -> String {
     format!(
         r#"{{ {root}(filter: {{ sensor: "{sensor}", {filter} }}, {arguments}) {{ pageInfo {{ hasNextPage hasPreviousPage }} edges {{ cursor }} }} }}"#
     )
@@ -340,7 +377,7 @@ fn page_query(root: &str, sensor: &str, filter: &str, arguments: &str) -> String
 
 /// Returns the cursors of one page and its `hasNextPage` and
 /// `hasPreviousPage`.
-async fn page(
+pub(super) async fn page(
     schema: &TestSchema,
     root: &str,
     sensor: &str,
@@ -361,9 +398,10 @@ async fn page(
 
 /// Asserts that pages of `size` records return exactly `expected` in both
 /// directions, and that only the last page says that there is no other.
-async fn assert_pages(
+pub(super) async fn assert_pages(
     schema: &TestSchema,
     root: &str,
+    sensor: &str,
     filter: &str,
     size: usize,
     expected: &[String],
@@ -378,7 +416,7 @@ async fn assert_pages(
         let mut returned = Vec::new();
         loop {
             let (mut cursors, next, previous) =
-                page(schema, root, SENSOR, filter, &arguments).await;
+                page(schema, root, sensor, filter, &arguments).await;
             if !forward {
                 cursors.reverse();
             }
@@ -429,7 +467,15 @@ async fn conditions_return_the_matching_records_of_every_kind() {
             );
         }
         let mut expected = case.union_cursors(SENSOR);
-        assert_pages(&schema, "networkRawEvents", case.filter, 100, &expected).await;
+        assert_pages(
+            &schema,
+            "networkRawEvents",
+            SENSOR,
+            case.filter,
+            100,
+            &expected,
+        )
+        .await;
         returned.sort_unstable();
         expected.sort_unstable();
         assert_eq!(returned, expected, "{}", case.filter);
@@ -456,9 +502,134 @@ async fn conditions_combine_with_port_ranges() {
     }
     let filter = "vlans: [10], respPort: { start: 80, end: 82 }";
     let expected = [0, 3].map(|index| cursor(SENSOR, index));
-    assert_pages(&schema, "connRawEvents", filter, 1, &expected).await;
+    assert_pages(&schema, "connRawEvents", SENSOR, filter, 1, &expected).await;
     let expected = expected.map(|cursor| format!("{cursor}:0"));
-    assert_pages(&schema, "networkRawEvents", filter, 1, &expected).await;
+    assert_pages(&schema, "networkRawEvents", SENSOR, filter, 1, &expected).await;
+}
+
+/// Asserts that `condition` together with an address range, and with a port
+/// range, returns only the records that meet both. `set` makes a record meet the
+/// condition or miss it.
+///
+/// A record that meets the condition alone and one that meets the range alone
+/// lie before the first match and after the last one, so that a page fails that
+/// counts either of them as a further one.
+async fn assert_combines_with_ranges(condition: &str, set: impl Fn(&mut Conn, bool)) {
+    const RECORDS: [(bool, bool); 9] = [
+        (true, false),
+        (false, true),
+        (true, true),
+        (false, false),
+        (true, false),
+        (false, true),
+        (true, true),
+        (false, true),
+        (true, false),
+    ];
+
+    let schema = TestSchema::new();
+    let store = schema.db.conn_store().unwrap();
+    for (index, (meets_condition, in_range)) in RECORDS.into_iter().enumerate() {
+        let (addr, port) = if in_range {
+            ("10.0.0.1", 80)
+        } else {
+            ("10.0.0.2", 443)
+        };
+        let mut conn = create_conn_body(Some(addr.parse().unwrap()), None, None, Some(port));
+        set(&mut conn, meets_condition);
+        let value = bincode::serialize(&conn).unwrap();
+        store.append(&key(SENSOR, time(index)), &value).unwrap();
+    }
+    let expected = [2, 6].map(|index| cursor(SENSOR, index));
+    let union_expected = expected.clone().map(|cursor| format!("{cursor}:0"));
+    for range in [
+        r#"origAddr: { start: "10.0.0.1", end: "10.0.0.2" }"#,
+        "respPort: { start: 80, end: 81 }",
+    ] {
+        let filter = format!("{condition}, {range}");
+        for size in [1, 2, 100] {
+            for (root, expected) in [
+                ("connRawEvents", &expected),
+                ("networkRawEvents", &union_expected),
+            ] {
+                assert_pages(&schema, root, SENSOR, &filter, size, expected).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn channels_combine_with_address_and_port_ranges() {
+    assert_combines_with_ranges(
+        r#"channels: [{ inputPort: "eth0", channelVlan: 100 }]"#,
+        |conn, meets| {
+            conn.origin.input_port = "eth0".to_string();
+            conn.origin.channel_vlan = Some(if meets { 100 } else { 10 });
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn total_bytes_combine_with_address_and_port_ranges() {
+    assert_combines_with_ranges(
+        r#"totalL2Bytes: { min: "300", max: "300" }"#,
+        |conn, meets| {
+            conn.orig_l2_bytes = 100;
+            conn.resp_l2_bytes = if meets { 200 } else { 201 };
+        },
+    )
+    .await;
+}
+
+/// Makes `conn`, a record of `assert_combines_with_ranges`, one side of a flow
+/// between 10.0.0.1:443 and 10.0.0.2:80 when `in_flow`. The record in the range
+/// and the one out of it are the two directions of that flow, which have one
+/// Community ID.
+fn set_flow(conn: &mut Conn, in_flow: bool) {
+    let (resp_addr, orig_port) = if conn.resp_port == 80 {
+        ("10.0.0.2", 443)
+    } else {
+        ("10.0.0.1", 80)
+    };
+    conn.resp_addr = resp_addr.parse().unwrap();
+    conn.orig_port = if in_flow { orig_port } else { 1 };
+    conn.start_time = time(0);
+}
+
+/// Returns the Community ID of the flow of `set_flow`.
+fn flow_id() -> String {
+    let [first, second] = ["10.0.0.1", "10.0.0.2"].map(|addr| addr.parse().unwrap());
+    community_id(first, 443, second, 80, 6, 0)
+}
+
+#[tokio::test]
+async fn community_id_combines_with_address_and_port_ranges() {
+    let condition = format!(r#"communityId: "{}""#, flow_id());
+    assert_combines_with_ranges(&condition, set_flow).await;
+}
+
+#[tokio::test]
+async fn detections_combine_with_address_and_port_ranges() {
+    let detections = format!(
+        r#"detections: [{{ communityId: "{}", inputPort: "", times: ["{FIXED_TIME1}"] }}]"#,
+        flow_id()
+    );
+    assert_combines_with_ranges(&detections, set_flow).await;
+    let condition = format!("{detections}, detectionsMode: EXCLUDE");
+    assert_combines_with_ranges(&condition, |conn, meets| set_flow(conn, !meets)).await;
+}
+
+#[tokio::test]
+async fn direction_combines_with_address_and_port_ranges() {
+    assert_combines_with_ranges(
+        r#"direction: OUTBOUND, internalNetworks: [{ start: "10.0.0.1", end: "10.0.0.2" }]"#,
+        |conn, meets| {
+            let resp_addr = if meets { "192.0.2.1" } else { "10.0.0.1" };
+            conn.resp_addr = resp_addr.parse().unwrap();
+        },
+    )
+    .await;
 }
 
 /// Pages of one record skip the records between matching ones, and the last
@@ -489,10 +660,18 @@ async fn pages_return_every_matching_record_once() {
     ] {
         for (kind, _) in KIND_NUMBERS {
             let expected = case.cursors(SENSOR, kind);
-            assert_pages(&schema, &root(kind), case.filter, 1, &expected).await;
+            assert_pages(&schema, &root(kind), SENSOR, case.filter, 1, &expected).await;
         }
         let expected = case.union_cursors(SENSOR);
-        assert_pages(&schema, "networkRawEvents", case.filter, 1, &expected).await;
+        assert_pages(
+            &schema,
+            "networkRawEvents",
+            SENSOR,
+            case.filter,
+            1,
+            &expected,
+        )
+        .await;
     }
 }
 
@@ -507,7 +686,7 @@ async fn unreadable_records_are_not_a_further_page() {
         .append(&key(SENSOR, time(VARIANTS.len())), &[0xff])
         .unwrap();
     let expected = [cursor(SENSOR, 6)];
-    assert_pages(&schema, "connRawEvents", "vlans: [0]", 1, &expected).await;
+    assert_pages(&schema, "connRawEvents", SENSOR, "vlans: [0]", 1, &expected).await;
     // Without a new condition it still counts as one, as it always has.
     let (cursors, next, _) = page(&schema, "connRawEvents", SENSOR, "", "first: 7").await;
     assert_eq!((cursors.len(), next), (7, true));
@@ -523,6 +702,9 @@ async fn queries_without_new_conditions_keep_their_page_information() {
     for filter in [
         address.to_string(),
         format!("{address}, protos: null, vlans: null, channels: null, totalL2Bytes: null"),
+        format!("{address}, communityId: null, detections: null, direction: null"),
+        // These say how other conditions apply, and are none themselves.
+        format!("{address}, communityIdSeed: 1, detectionsMode: EXCLUDE, internalNetworks: []"),
     ] {
         let expected = [1, 3, 5].map(|index| cursor(SENSOR, index)).to_vec();
         let returned = page(&schema, "connRawEvents", SENSOR, &filter, "first: 3").await;
@@ -568,12 +750,28 @@ fn conditions_have_the_documented_types() {
                 "origL2Bytes: ByteRange",
                 "respL2Bytes: ByteRange",
                 "totalL2Bytes: ByteRange",
+                "communityId: String",
+                "communityIdSeed: Int",
+                "detections: [Detection!]",
+                "detectionsMode: DetectionsMode",
+                "direction: TrafficDirection",
+                "internalNetworks: [InternalNetwork!]",
             ][..],
         ),
         (
             "CaptureChannel",
             &["inputPort: String!", "channelVlan: Int"][..],
         ),
+        (
+            "Detection",
+            &[
+                "communityId: String!",
+                "inputPort: String!",
+                "channelVlan: Int",
+                "times: [DateTime!]!",
+            ][..],
+        ),
+        ("InternalNetwork", &["start: String!", "end: String!"][..]),
         (
             "ByteRange",
             &["min: StringNumberU64", "max: StringNumberU64"][..],
@@ -593,10 +791,10 @@ fn conditions_have_the_documented_types() {
 
 /// A peer that answers forwarded queries from its own store.
 #[cfg(feature = "cluster")]
-struct Peer {
-    local: TestSchema,
+pub(super) struct Peer {
+    pub(super) local: TestSchema,
     /// The node that forwards to `local`.
-    relay: TestSchema,
+    pub(super) relay: TestSchema,
     _server: mockito::ServerGuard,
     /// The filter of the last forwarded query.
     forwarded: std::sync::Arc<std::sync::Mutex<Value>>,
@@ -604,11 +802,13 @@ struct Peer {
 
 #[cfg(feature = "cluster")]
 impl Peer {
-    const SENSOR: &str = "src 2";
+    pub(super) const SENSOR: &str = "src 2";
 
-    async fn new() -> Self {
+    /// Creates a peer whose store `store` fills for the given sensor, which is
+    /// `Self::SENSOR`.
+    pub(super) async fn new(store: impl FnOnce(&Database, &str)) -> Self {
         let local = TestSchema::new_with_ingest_sensors(&[Self::SENSOR]);
-        store_variants(&local.db, Self::SENSOR);
+        store(&local.db, Self::SENSOR);
         let forwarded = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
         let mut server = mockito::Server::new_async().await;
         let relay = TestSchema::new_with_graphql_peer(server.socket_address().port());
@@ -647,7 +847,12 @@ impl Peer {
     /// Asserts that `root` returns `expected`, both when the peer is asked
     /// itself and when it answers a forwarded query, and returns the filter
     /// that was forwarded.
-    async fn assert_forwarded(&self, root: &str, filter: &str, expected: &[String]) -> Value {
+    pub(super) async fn assert_forwarded(
+        &self,
+        root: &str,
+        filter: &str,
+        expected: &[String],
+    ) -> Value {
         let expected = &expected[..expected.len().min(100)];
         let answered = page(&self.local, root, Self::SENSOR, filter, "first: 100").await;
         assert_eq!(answered.0, expected, "{root} {filter}");
@@ -665,7 +870,7 @@ impl Peer {
 #[cfg(feature = "cluster")]
 #[tokio::test]
 async fn forwarded_conditions_match_the_same_records() {
-    let peer = Peer::new().await;
+    let peer = Peer::new(store_variants).await;
     for case in CASES {
         for kind in ["ConnRawEvent", "NdpRawEvent"] {
             let expected = case.cursors(Peer::SENSOR, kind);
@@ -684,7 +889,7 @@ async fn forwarded_conditions_match_the_same_records() {
 async fn every_query_forwards_every_condition() {
     const MAX: &str = "18446744073709551615";
 
-    let peer = Peer::new().await;
+    let peer = Peer::new(store_variants).await;
     let filter = r#"
         protos: [0, 6, 17, 58, 255], vlans: [0, 10, 65535],
         channels: [{ inputPort: "eth0", channelVlan: 100 }, { inputPort: "eth0" }, { inputPort: "", channelVlan: 100 }],

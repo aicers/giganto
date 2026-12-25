@@ -63,6 +63,9 @@ use crate::{
         ingest::implement::EventFilter,
         peer::Peers,
     },
+    graphql::network::conditions::{
+        Detections, DetectionsMode, InternalNetworks, TrafficDirection, validate_direction,
+    },
     settings::{ConfigVisible, Settings},
     storage::{
         Database, Direction, FilteredIter, KeyExtractor, KeyValue, RawEventStore, StorageKey,
@@ -208,9 +211,11 @@ pub struct CaptureChannel {
 /// Filter options for network queries.
 ///
 /// A record matches when it meets every condition. A condition that is `null`
-/// or left out is no condition, whereas an empty list matches no record.
+/// or left out is no condition, whereas an empty list matches no record unless
+/// the field says otherwise.
 #[allow(clippy::module_name_repetitions)]
 #[derive(InputObject, Serialize)]
+#[graphql(validator = "validate_direction")]
 pub struct NetworkFilter {
     pub time: Option<TimeRange>,
     #[serde(skip)]
@@ -237,6 +242,25 @@ pub struct NetworkFilter {
     /// Sum of the frame bytes both sides sent, for the same kinds as
     /// `origL2Bytes`.
     total_l2_bytes: Option<ByteRange>,
+    /// Community ID v1 for `communityIdSeed`. ARP never matches.
+    community_id: Option<String>,
+    /// Seed of the Community IDs in `communityId` and `detections`, 0 to 65535.
+    /// 0 when `null` or left out.
+    community_id_seed: Option<u16>,
+    /// Detections, any of which a record may satisfy. An empty list is
+    /// satisfied by no record. More than 10,000 entries, or more than 50,000
+    /// times over all entries, are refused with the `code` extension
+    /// `TOO_MANY_DETECTIONS`.
+    detections: Option<Detections>,
+    /// Whether the records that satisfy `detections` are returned or left out.
+    /// `INCLUDE` when `null` or left out.
+    detections_mode: Option<DetectionsMode>,
+    /// Direction between internal and external addresses. It requires
+    /// `internalNetworks`.
+    direction: Option<TrafficDirection>,
+    /// The internal addresses that `direction` refers to, without which it has
+    /// no effect. With an empty list every address is external.
+    internal_networks: Option<InternalNetworks>,
 }
 
 /// Filter options for Sysmon event queries.
@@ -266,9 +290,10 @@ pub struct SearchFilter {
 }
 
 pub trait RawEventFilter {
-    /// Checks record-specific fields before pagination.
+    /// Checks record-specific fields, and the storage key of the record, before
+    /// pagination.
     #[must_use]
-    fn check_record<T: EventFilter>(&self, _record: &T) -> bool {
+    fn check_record<T: EventFilter>(&self, _key: &[u8], _record: &T) -> bool {
         true
     }
 
@@ -287,15 +312,16 @@ pub trait RawEventFilter {
         service_name: Option<String>,
     ) -> Result<bool>;
 
-    /// Returns whether the record meets every condition of the filter.
+    /// Returns whether the record stored under `key` meets every condition of
+    /// the filter.
     ///
     /// The paged queries, of one kind and merged alike, decide through this
     /// whether they return a record, so a condition added to `check_record` or
     /// `check` applies to all of them. A record that `check` fails on does not
     /// match.
     #[must_use]
-    fn matches<T: EventFilter>(&self, record: &T) -> bool {
-        self.check_record(record)
+    fn matches<T: EventFilter>(&self, key: &[u8], record: &T) -> bool {
+        self.check_record(key, record)
             && matches!(
                 self.check(
                     record.orig_addr(),
@@ -764,7 +790,7 @@ where
         let item = item.expect("not error value");
         let data_type = item.1.data_type();
 
-        if filter.matches(&item.1) {
+        if filter.matches(&item.0, &item.1) {
             if size == 0 {
                 return (records, true);
             }
@@ -778,9 +804,11 @@ where
                 );
             }
             has_more = if filter.has_exact_page_info() {
-                iter.any(|item| item.is_ok_and(|(_, record)| filter.matches(&record)))
+                iter.any(|item| item.is_ok_and(|(key, record)| filter.matches(&key, &record)))
             } else {
-                iter.any(|item| item.map_or(true, |(_, record)| filter.check_record(&record)))
+                iter.any(|item| {
+                    item.map_or(true, |(key, record)| filter.check_record(&key, &record))
+                })
             };
             break;
         }

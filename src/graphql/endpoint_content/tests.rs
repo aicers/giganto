@@ -162,17 +162,17 @@ fn content_filters_round_trip_and_reject_other_record_types() {
             .map_err(|error| error.into_server_error(Pos::default()))
             .unwrap();
         assert_eq!(amsi_filter.to_value(), amsi_value);
-        assert!(amsi_filter.check_record(&amsi_records()[0]));
-        assert!(!amsi_filter.check_record(&etw_records()[0]));
-        assert!(!amsi_filter.check_record(&journald()));
+        assert!(amsi_filter.check_record(&[], &amsi_records()[0]));
+        assert!(!amsi_filter.check_record(&[], &etw_records()[0]));
+        assert!(!amsi_filter.check_record(&[], &journald()));
 
         let etw_filter = EndpointEtwFilter::parse(Some(etw_value.clone()))
             .map_err(|error| error.into_server_error(Pos::default()))
             .unwrap();
         assert_eq!(etw_filter.to_value(), etw_value);
-        assert!(etw_filter.check_record(&etw_records()[0]));
-        assert!(!etw_filter.check_record(&amsi_records()[0]));
-        assert!(!etw_filter.check_record(&journald()));
+        assert!(etw_filter.check_record(&[], &etw_records()[0]));
+        assert!(!etw_filter.check_record(&[], &amsi_records()[0]));
+        assert!(!etw_filter.check_record(&[], &journald()));
     }
 }
 
