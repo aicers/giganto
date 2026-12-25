@@ -19,6 +19,7 @@ use crate::storage::RawEventStore;
 mod capture_origins;
 mod filter;
 pub(crate) mod ndp;
+mod network_session;
 pub(crate) mod record_format;
 mod scan;
 mod session;

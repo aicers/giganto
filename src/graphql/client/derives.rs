@@ -45,6 +45,15 @@ pub struct ConnRawEvents;
 )]
 pub struct CaptureOrigins;
 
+/// A cluster query for the session of a record.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/network_session.graphql",
+    response_derives = "Clone, PartialEq"
+)]
+pub struct NetworkSession;
+
 #[derive(GraphQLQuery)]
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",

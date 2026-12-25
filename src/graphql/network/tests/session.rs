@@ -19,7 +19,7 @@ use crate::{comm::ingest::implement::EventFilter, datetime::DateTime, storage::D
 
 /// The time every record of the tests is relative to.
 const BASE: i64 = FIXED_TIME1_NANOS;
-const SEEDS: [u16; 3] = [0, 1, u16::MAX];
+pub(super) const SEEDS: [u16; 3] = [0, 1, u16::MAX];
 
 /// A node with the records of a test, and one that forwards queries for the
 /// same records to a cluster peer.
@@ -57,7 +57,7 @@ fn append<T: serde::Serialize>(store: &RawEventStore<T>, sensor: &str, time: i64
         .unwrap();
 }
 
-fn kind_number(kind: &str) -> u8 {
+pub(super) fn kind_number(kind: &str) -> u8 {
     let found = KIND_NUMBERS.iter().find(|(name, _)| *name == kind);
     found.expect("a network event").1
 }
@@ -109,7 +109,10 @@ async fn assert_returned(
 /// Stores a record of every kind with a capture origin at `BASE + 100`, which
 /// started at `BASE`, and returns the Community IDs `giganto-client` computes
 /// for each, by the seeds in `SEEDS`.
-fn store_kinds(db: &Database, sensor: &str) -> [(&'static str, [Option<String>; 3]); 28] {
+pub(super) fn store_kinds(
+    db: &Database,
+    sensor: &str,
+) -> [(&'static str, [Option<String>; 3]); 28] {
     macro_rules! store {
         ($($record:ident $store:ident: $body:expr;)+) => {[$({
             let record = $record { start_time: BASE, origin: capture_origin(), ..$body };
