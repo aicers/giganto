@@ -333,6 +333,141 @@ Community ID가 없으므로 `communityId`와 일치하지 않고 어떤 탐지�
   `channelVlan`이 `null`이면 채널 태그가 없음을 뜻하며, 별개의 쌍입니다.
 - 담당하는 노드가 없는 센서의 목록은 비어 있습니다.
 
+### 레코드가 속한 세션 전체 찾기
+
+연결 하나가 여러 `Conn` 레코드를 남길 수 있습니다. 센서는 15초 동안 유휴 상태인
+연결을 닫고, 트래픽이 다시 흐르면 새 레코드를 씁니다. 여기서는 이 `Conn` 레코드를
+**조각**이라고 부릅니다. `Http`나 `Dns` 같은 다른 종류의 레코드는 같은 연결의
+일부를 설명합니다. `networkSession`은 한 레코드가 속한 세션의 조각과 그 밖의
+레코드를 반환합니다. 세션은 조회할 때 조합하며 저장하지 않습니다.
+
+| 인자 | 타입 | 의미 |
+| --- | --- | --- |
+| `sensor` | `String!` | 레코드의 센서 |
+| `communityId` | `String!` | `communityIdSeed`에 대한 레코드의 Community ID |
+| `communityIdSeed` | `Int! = 0` | 시드. 0~65535 |
+| `time` | `DateTime!` | 레코드의 `time` |
+| `origin` | `CaptureChannel!` | 레코드의 `inputPort`와 `channelVlan` |
+| `range` | `Int! = 86400` | 방향마다 훑을 범위(초). 1~604800 |
+| `scanLimit` | `Int!` | 방향마다 훑을 최대 레코드 수. 1 이상 |
+| `resumeBack` | `String` | 이전 레코드 쪽으로 이어 가는 토큰 |
+| `resumeForward` | `String` | 이후 레코드 쪽으로 이어 가는 토큰 |
+
+센서, Community ID, `inputPort`, `channelVlan`이 모두 인자와 같은 레코드가
+일치합니다. `channelVlan`이 `null`이거나 생략되면 아무 태그나가 아니라 채널 태그가
+없음을 뜻합니다. `vlan`은 비교하지 않습니다. `ArpRawEvent`는 Community ID가 없어
+일치하지 않습니다.
+
+```graphql
+{
+  networkSession(
+    sensor: "sensor1"
+    communityId: "1:LQU9qZlK+B5F3KDmev6m5PMibrg="
+    time: "2026-01-01T00:00:00.000000001Z"
+    origin: { inputPort: "0000:3b:00.0", channelVlan: 100 }
+    scanLimit: 100000
+  ) {
+    connFound
+    conns {
+      time
+      startTime
+      connState
+    }
+    records {
+      __typename
+      ... on HttpRawEvent {
+        time
+        uri
+      }
+    }
+    resumeBack
+    resumeForward
+    scanLimitReached
+  }
+}
+```
+
+| 필드 | 타입 | 의미 |
+| --- | --- | --- |
+| `connFound` | `Boolean!` | `time`을 덮는 조각을 찾았는지 여부 |
+| `conns` | `[ConnRawEvent!]!` | 세션의 조각. 시간 순서 |
+| `records` | `[NetworkRawEvents!]!` | 일치하는 다른 종류의 레코드 |
+| `resumeBack` | `String` | 이전 레코드 쪽 토큰 또는 `null` |
+| `resumeForward` | `String` | 이후 레코드 쪽 토큰 또는 `null` |
+| `scanLimitReached` | `Boolean!` | 어느 방향이 `scanLimit`에서 멈췄는지 여부 |
+
+이 요청이 이어받은 이전 요청에서 조각을 찾았어도 `connFound`는 `true`입니다.
+`records`는 시간 순서이며, 시각이 같으면 `networkRawEvents`와 같은 종류
+순서입니다.
+
+#### 조각을 잇는 규칙
+
+`Conn`은 끝난 시각으로 저장됩니다. 따라서 `time`을 덮는 조각은 `time` 이후(같은
+시각 포함)의 일치하는 `Conn` 중 `startTime`이 `time`보다 늦지 않은 첫 레코드입니다.
+더 늦게 시작한 `Conn`은 건너뜁니다. 세션은 그 조각에서 양방향으로 다음 일치하는
+`Conn`을 하나씩 이어 가며, 이웃한 두 조각이 이어지는 동안 늘어납니다.
+
+| 프로토콜 | 이웃한 두 조각이 이어지는 조건 |
+| --- | --- |
+| TCP | 앞 조각을 유휴 타이머가 닫았고, 뒤 조각이 `continued`이거나 SYN이 없음. 둘 사이의 시간은 상관없음 |
+| UDP | 뒤 조각이 앞 조각의 `time`부터 300초 이내에 시작함 |
+| 그 밖 | 이어지지 않음 |
+
+`connState`에서 `T`는 유휴 타이머가 연결을 닫았음을, `S`와 `h`는 각각 출발지와
+목적지의 SYN을 보았음을 뜻합니다. 대소문자를 구분합니다.
+
+세션의 구간은 첫 조각의 `startTime`부터 마지막 조각의 `time`까지이며 양 끝을
+포함합니다. `time`이 이 구간에 있는 다른 종류의 레코드가 세션에 속합니다.
+
+#### 이어서 조회하고 세션 조합하기
+
+`scanLimit`에서 멈췄든 `range`의 끝에서 멈췄든, 완료되지 않은 방향마다 토큰을
+반환합니다. 그 방향에서 더 이어질 조각이 없고 세션의 레코드를 모두 읽었으면
+완료된 것이며, 토큰은 `null`입니다.
+
+1. `scanLimitReached`가 `true`인 동안 응답의 토큰으로 요청을 반복합니다. `false`인데
+   토큰이 남아 있으면, 더 큰 `range`를 주거나 그 뒤에 저장된 레코드가 있어야만 더
+   찾을 수 있습니다. `range`와 `scanLimit`은 요청마다 바꿀 수 있지만 나머지 인자는
+   바꿀 수 없습니다.
+2. `connFound`가 `false`인 동안에는 두 토큰을 모두 전달합니다. 그 뒤에는 한 방향만
+   이어 갈 수 있습니다. 토큰을 생략한 방향은 훑지 않으며 응답의 토큰도 `null`이므로,
+   가지고 있던 토큰을 보관하십시오.
+3. 모든 응답의 `conns`와 `records`를 보관합니다. 같은 레코드를 두 번 반환하지 않으며,
+   응답에는 그 요청이 찾은 것만 있습니다.
+4. `connFound`가 `true`가 되면, 지금까지의 모든 `conns`와 그 구간에 있는 `records`가
+   세션입니다. 나중에 찾은 조각이 구간을 넓힐 수 있으므로, 구간 밖의 레코드도 그
+   방향이 완료될 때까지 보관합니다.
+
+결과는 조회를 어떻게 나누었는지와 무관합니다. `connFound`가 `false`인 동안 `conns`는
+비어 있고, `records`에는 지금까지 훑은 일치하는 레코드가 있습니다. 이때 역방향
+조회는 가장 가까운 이전의 일치하는 `Conn` 앞에서 기다리며, 그 `Conn`은 세션에 속하는
+것으로 밝혀지면 나중에 반환됩니다.
+
+토큰의 내용은 공개된 형식이 아니며, Giganto는 토큰을 위해 아무것도 저장하지
+않습니다. `scanLimit`은 `networkRawEvents`처럼 비교하기 전의 레코드를 세며 방향마다
+따로 적용됩니다. 응답의 크기를 제한하는 것은 `scanLimit`뿐입니다.
+
+다음 경우 조회가 실패합니다.
+
+- `communityIdSeed`, `scanLimit`, `range`가 허용 범위를 벗어난 경우. 최댓값보다 큰
+  `range`를 최댓값으로 줄이지 않습니다.
+- 토큰의 형식이 잘못되었거나, 다른 방향 또는 다른 `sensor`, `communityId`,
+  `communityIdSeed`, `time`, `origin`에 대해 발급된 경우
+- 토큰을 하나만 주었는데 `connFound`가 `false`인 응답의 토큰인 경우, 또는 두 토큰이
+  `connFound`가 서로 다른 응답에서 온 경우
+
+#### 세션 조회의 한계
+
+- 아직 끝나지 않은 연결에는 `Conn`이 없으므로 `connFound`가 `false`입니다.
+- `time`이 두 조각 사이에 있는 레코드는 어느 조각도 덮지 않으므로 `connFound`가
+  `false`입니다. 조각 안에 있는 레코드의 `time`으로 조회하십시오.
+- Zeek에서 가져온 `Conn` 레코드는 시작 시각으로 저장되며 `connState` 글자의 의미도
+  다릅니다. 세션을 찾지 못하거나 잘못 이을 수 있습니다.
+- `Icmp`에는 `Conn`이 없습니다. `Icmp` 레코드는 각각 하나의 세션이므로 이 조회를
+  호출할 필요가 없습니다.
+- 클러스터 피어가 담당하는 센서도 같은 방식으로 조회합니다. 담당하는 노드가 없는
+  센서는 `connFound`가 `false`이고 목록이 비어 있으며 토큰이 없습니다.
+
 ### 레코드별 필드
 
 | 이벤트 | 필드 | 타입 |

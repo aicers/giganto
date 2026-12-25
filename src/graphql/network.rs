@@ -2,6 +2,7 @@ mod capture_origins;
 mod computed;
 pub(super) mod conditions;
 mod scan;
+mod session;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -36,12 +37,14 @@ use self::{
         NetworkScanSources, ScanFields, handle_paged_network_events, parse_scan_limit,
         without_scan_limit,
     },
+    session::{DEFAULT_RANGE, NetworkSession, SessionArguments, handle_network_session},
 };
 use super::{
-    FromKeyValue, NetworkFilter, RawEventFilter, SearchFilter, StringNumberI64, StringNumberU32,
-    StringNumberU64, StringNumberUsize, TimeRange, base64_engine, check_address, check_agent_id,
-    check_port, collect_exist_times, endpoint_header::to_hex, events_vec_in_cluster,
-    get_filtered_iter, get_time_from_key, min_max_time, paged_events_in_cluster,
+    CaptureChannel, FromKeyValue, NetworkFilter, RawEventFilter, SearchFilter, StringNumberI64,
+    StringNumberU32, StringNumberU64, StringNumberUsize, TimeRange, base64_engine, check_address,
+    check_agent_id, check_port, collect_exist_times, endpoint_header::to_hex,
+    events_vec_in_cluster, get_filtered_iter, get_time_from_key, min_max_time,
+    paged_events_in_cluster,
 };
 use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
@@ -68,8 +71,8 @@ use crate::graphql::client::{
         bootp_raw_events, conn_raw_events, dce_rpc_raw_events, dhcp_raw_events, dhcpv6_raw_events,
         dns_raw_events, ftp_raw_events, http_raw_events, icmp_raw_events, kerberos_raw_events,
         ldap_raw_events, llmnr_raw_events, malformed_dns_raw_events, mdns_raw_events,
-        mqtt_raw_events, nbns_raw_events, ndp_raw_events, network_raw_events, nfs_raw_events,
-        ntlm_raw_events, radius_raw_events, rdp_raw_events, search_arp_raw_events,
+        mqtt_raw_events, nbns_raw_events, ndp_raw_events, network_raw_events, network_session,
+        nfs_raw_events, ntlm_raw_events, radius_raw_events, rdp_raw_events, search_arp_raw_events,
         search_bootp_raw_events, search_conn_raw_events, search_dce_rpc_raw_events,
         search_dhcp_raw_events, search_dhcpv6_raw_events, search_dns_raw_events,
         search_ftp_raw_events, search_http_raw_events, search_icmp_raw_events,
@@ -265,6 +268,8 @@ impl RawEventFilter for SearchFilter {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     conn_raw_events::ConnRawEventsConnRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionConns,
+    network_session::NetworkSessionNetworkSessionRecordsOnConnRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnConnRawEvent
 ]))]
 #[graphql(complex)]
@@ -369,6 +374,7 @@ struct ConnRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dns_raw_events::DnsRawEventsDnsRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnDnsRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEvent
 ]))]
 #[graphql(complex)]
@@ -467,20 +473,29 @@ struct DnsRawEvent {
     dns_raw_events::DnsRawEventsDnsRawEventsEdgesNodeAnswers,
     dns_raw_events::DnsRawEventsDnsRawEventsEdgesNodeAuthorities,
     dns_raw_events::DnsRawEventsDnsRawEventsEdgesNodeAdditionals,
+    network_session::NetworkSessionNetworkSessionRecordsOnDnsRawEventAnswers,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEventAnswers,
+    network_session::NetworkSessionNetworkSessionRecordsOnDnsRawEventAuthorities,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEventAuthorities,
+    network_session::NetworkSessionNetworkSessionRecordsOnDnsRawEventAdditionals,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEventAdditionals,
     mdns_raw_events::MdnsRawEventsMdnsRawEventsEdgesNodeAnswers,
+    network_session::NetworkSessionNetworkSessionRecordsOnMdnsRawEventAnswers,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMdnsRawEventAnswers,
     mdns_raw_events::MdnsRawEventsMdnsRawEventsEdgesNodeAuthorities,
+    network_session::NetworkSessionNetworkSessionRecordsOnMdnsRawEventAuthorities,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMdnsRawEventAuthorities,
     mdns_raw_events::MdnsRawEventsMdnsRawEventsEdgesNodeAdditionals,
+    network_session::NetworkSessionNetworkSessionRecordsOnMdnsRawEventAdditionals,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMdnsRawEventAdditionals,
     llmnr_raw_events::LlmnrRawEventsLlmnrRawEventsEdgesNodeAnswers,
+    network_session::NetworkSessionNetworkSessionRecordsOnLlmnrRawEventAnswers,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnLlmnrRawEventAnswers,
     llmnr_raw_events::LlmnrRawEventsLlmnrRawEventsEdgesNodeAuthorities,
+    network_session::NetworkSessionNetworkSessionRecordsOnLlmnrRawEventAuthorities,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnLlmnrRawEventAuthorities,
     llmnr_raw_events::LlmnrRawEventsLlmnrRawEventsEdgesNodeAdditionals,
+    network_session::NetworkSessionNetworkSessionRecordsOnLlmnrRawEventAdditionals,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnLlmnrRawEventAdditionals
 ]))]
 struct DnsResourceRecord {
@@ -513,10 +528,13 @@ impl From<giganto_client::ingest::network::DnsResourceRecord> for DnsResourceRec
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dns_raw_events::DnsRawEventsDnsRawEventsEdgesNodeEdns,
+    network_session::NetworkSessionNetworkSessionRecordsOnDnsRawEventEdns,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEventEdns,
     mdns_raw_events::MdnsRawEventsMdnsRawEventsEdgesNodeEdns,
+    network_session::NetworkSessionNetworkSessionRecordsOnMdnsRawEventEdns,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMdnsRawEventEdns,
     llmnr_raw_events::LlmnrRawEventsLlmnrRawEventsEdgesNodeEdns,
+    network_session::NetworkSessionNetworkSessionRecordsOnLlmnrRawEventEdns,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnLlmnrRawEventEdns
 ]))]
 struct DnsEdns {
@@ -550,10 +568,13 @@ impl From<giganto_client::ingest::network::DnsEdns> for DnsEdns {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dns_raw_events::DnsRawEventsDnsRawEventsEdgesNodeEdnsOptions,
+    network_session::NetworkSessionNetworkSessionRecordsOnDnsRawEventEdnsOptions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDnsRawEventEdnsOptions,
     mdns_raw_events::MdnsRawEventsMdnsRawEventsEdgesNodeEdnsOptions,
+    network_session::NetworkSessionNetworkSessionRecordsOnMdnsRawEventEdnsOptions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMdnsRawEventEdnsOptions,
     llmnr_raw_events::LlmnrRawEventsLlmnrRawEventsEdgesNodeEdnsOptions,
+    network_session::NetworkSessionNetworkSessionRecordsOnLlmnrRawEventEdnsOptions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnLlmnrRawEventEdnsOptions
 ]))]
 struct DnsEdnsOption {
@@ -577,6 +598,7 @@ impl From<giganto_client::ingest::network::DnsEdnsOption> for DnsEdnsOption {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     malformed_dns_raw_events::MalformedDnsRawEventsMalformedDnsRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnMalformedDnsRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMalformedDnsRawEvent
 ]))]
 #[graphql(complex)]
@@ -661,6 +683,7 @@ struct MalformedDnsRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     http_raw_events::HttpRawEventsHttpRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnHttpRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnHttpRawEvent
 ]))]
 #[graphql(complex)]
@@ -794,6 +817,7 @@ struct HttpRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     rdp_raw_events::RdpRawEventsRdpRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnRdpRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnRdpRawEvent
 ]))]
 #[graphql(complex)]
@@ -856,6 +880,7 @@ struct RdpRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     smtp_raw_events::SmtpRawEventsSmtpRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnSmtpRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSmtpRawEvent
 ]))]
 #[graphql(complex)]
@@ -935,6 +960,7 @@ struct SmtpRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     ntlm_raw_events::NtlmRawEventsNtlmRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnNtlmRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNtlmRawEvent
 ]))]
 #[graphql(complex)]
@@ -1005,6 +1031,7 @@ struct NtlmRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     kerberos_raw_events::KerberosRawEventsKerberosRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnKerberosRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnKerberosRawEvent
 ]))]
 #[graphql(complex)]
@@ -1114,6 +1141,7 @@ struct KerberosRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     ssh_raw_events::SshRawEventsSshRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnSshRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSshRawEvent
 ]))]
 #[graphql(complex)]
@@ -1200,6 +1228,7 @@ struct SshRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dce_rpc_raw_events::DceRpcRawEventsDceRpcRawEventsEdgesNodeContext,
+    network_session::NetworkSessionNetworkSessionRecordsOnDceRpcRawEventContext,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDceRpcRawEventContext
 ]))]
 struct DceRpcContextRawEvent {
@@ -1228,6 +1257,7 @@ struct DceRpcContextRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dce_rpc_raw_events::DceRpcRawEventsDceRpcRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnDceRpcRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDceRpcRawEvent
 ]))]
 #[graphql(complex)]
@@ -1293,6 +1323,7 @@ struct DceRpcRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     ftp_raw_events::FtpRawEventsFtpRawEventsEdgesNodeCommands,
+    network_session::NetworkSessionNetworkSessionRecordsOnFtpRawEventCommands,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnFtpRawEventCommands
 ]))]
 struct FtpCommandRawEvent {
@@ -1336,6 +1367,7 @@ struct FtpCommandRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     ftp_raw_events::FtpRawEventsFtpRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnFtpRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnFtpRawEvent
 ]))]
 #[graphql(complex)]
@@ -1403,6 +1435,7 @@ struct FtpRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     mqtt_raw_events::MqttRawEventsMqttRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnMqttRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMqttRawEvent
 ]))]
 #[graphql(complex)]
@@ -1475,6 +1508,7 @@ struct MqttRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     ldap_raw_events::LdapRawEventsLdapRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnLdapRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnLdapRawEvent
 ]))]
 #[graphql(complex)]
@@ -1554,6 +1588,7 @@ struct LdapRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     tls_raw_events::TlsRawEventsTlsRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnTlsRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnTlsRawEvent
 ]))]
 #[graphql(complex)]
@@ -1661,6 +1696,7 @@ struct TlsRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     smb_raw_events::SmbRawEventsSmbRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnSmbRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSmbRawEvent
 ]))]
 #[graphql(complex)]
@@ -1829,6 +1865,7 @@ struct SmbRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     nfs_raw_events::NfsRawEventsNfsRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnNfsRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNfsRawEvent
 ]))]
 #[graphql(complex)]
@@ -1893,6 +1930,7 @@ struct NfsRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     bootp_raw_events::BootpRawEventsBootpRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnBootpRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnBootpRawEvent
 ]))]
 #[graphql(complex)]
@@ -1999,6 +2037,7 @@ impl From<usize> for StringNumberUsize {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dhcp_raw_events::DhcpRawEventsDhcpRawEventsEdgesNodeOptions,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpRawEventOptions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpRawEventOptions
 ]))]
 struct DhcpOptionRawEvent {
@@ -2013,6 +2052,7 @@ struct DhcpOptionRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dhcp_raw_events::DhcpRawEventsDhcpRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpRawEvent
 ]))]
 #[graphql(complex)]
@@ -2154,6 +2194,7 @@ struct DhcpRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     tcp_syn_raw_events::TcpSynRawEventsTcpSynRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnTcpSynRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnTcpSynRawEvent
 ]))]
 #[graphql(complex)]
@@ -2213,6 +2254,7 @@ struct TcpSynRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     mdns_raw_events::MdnsRawEventsMdnsRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnMdnsRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMdnsRawEvent
 ]))]
 #[graphql(complex)]
@@ -2299,6 +2341,7 @@ impl FromKeyValue<Mdns> for MdnsRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     llmnr_raw_events::LlmnrRawEventsLlmnrRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnLlmnrRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnLlmnrRawEvent
 ]))]
 #[graphql(complex)]
@@ -2385,6 +2428,7 @@ impl FromKeyValue<Llmnr> for LlmnrRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEvent
 ]))]
 #[graphql(complex)]
@@ -2441,6 +2485,7 @@ struct NbnsRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeQuestions,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventQuestions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventQuestions
 ]))]
 struct NbnsQuestion {
@@ -2467,8 +2512,11 @@ struct NbnsQuestion {
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswers,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthorities,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionals,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAnswers,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswers,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAuthorities,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthorities,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAdditionals,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionals
 ]))]
 struct NbnsResourceRecord {
@@ -2508,8 +2556,11 @@ enum NbnsRecordData {
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersDataOnNbnsNbData,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesDataOnNbnsNbData,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsDataOnNbnsNbData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAnswersDataOnNbnsNbData,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersDataOnNbnsNbData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAuthoritiesDataOnNbnsNbData,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesDataOnNbnsNbData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAdditionalsDataOnNbnsNbData,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsDataOnNbnsNbData
 ]))]
 struct NbnsNbData {
@@ -2525,8 +2576,11 @@ struct NbnsNbData {
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersDataOnNbnsNbDataAddresses,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesDataOnNbnsNbDataAddresses,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsDataOnNbnsNbDataAddresses,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAnswersDataOnNbnsNbDataAddresses,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersDataOnNbnsNbDataAddresses,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAuthoritiesDataOnNbnsNbDataAddresses,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesDataOnNbnsNbDataAddresses,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAdditionalsDataOnNbnsNbDataAddresses,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsDataOnNbnsNbDataAddresses
 ]))]
 struct NbAddress {
@@ -2543,8 +2597,11 @@ struct NbAddress {
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersDataOnNbnsNbstatData,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesDataOnNbnsNbstatData,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsDataOnNbnsNbstatData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAnswersDataOnNbnsNbstatData,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersDataOnNbnsNbstatData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAuthoritiesDataOnNbnsNbstatData,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesDataOnNbnsNbstatData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAdditionalsDataOnNbnsNbstatData,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsDataOnNbnsNbstatData
 ]))]
 struct NbnsNbstatData {
@@ -2564,8 +2621,11 @@ struct NbnsNbstatData {
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersDataOnNbnsNbstatDataNames,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesDataOnNbnsNbstatDataNames,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsDataOnNbnsNbstatDataNames,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAnswersDataOnNbnsNbstatDataNames,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersDataOnNbnsNbstatDataNames,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAuthoritiesDataOnNbnsNbstatDataNames,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesDataOnNbnsNbstatDataNames,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAdditionalsDataOnNbnsNbstatDataNames,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsDataOnNbnsNbstatDataNames
 ]))]
 struct NbstatName {
@@ -2588,8 +2648,11 @@ struct NbstatName {
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersDataOnNbnsRawData,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesDataOnNbnsRawData,
     nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsDataOnNbnsRawData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAnswersDataOnNbnsRawData,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersDataOnNbnsRawData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAuthoritiesDataOnNbnsRawData,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesDataOnNbnsRawData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAdditionalsDataOnNbnsRawData,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsDataOnNbnsRawData
 ]))]
 struct NbnsRawData {
@@ -2752,103 +2815,36 @@ impl From<giganto_client::ingest::network::NbnsRecordData> for NbnsRecordData {
     }
 }
 
+/// Converts the record data in a peer's answer, which every query and section has
+/// a type of its own for.
 #[cfg(feature = "cluster")]
-impl From<nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersData> for NbnsRecordData {
-    fn from(value: nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersData) -> Self {
-        match value {
-            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersData::NbnsNbData(data) => {
-                Self::Nb(data.into())
+macro_rules! impl_nbns_record_data_from_peer {
+    ($($data:ty),+ $(,)?) => {$(
+        impl From<$data> for NbnsRecordData {
+            fn from(value: $data) -> Self {
+                type Data = $data;
+                match value {
+                    Data::NbnsNbData(data) => Self::Nb(data.into()),
+                    Data::NbnsNbstatData(data) => Self::Nbstat(data.into()),
+                    Data::NbnsRawData(data) => Self::Raw(data.into()),
+                }
             }
-            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersData::NbnsNbstatData(
-                data,
-            ) => Self::Nbstat(data.into()),
-            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersData::NbnsRawData(data) => {
-                Self::Raw(data.into())
-            }
         }
-    }
+    )+};
 }
 
 #[cfg(feature = "cluster")]
-impl From<nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesData> for NbnsRecordData {
-    fn from(value: nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesData) -> Self {
-        match value {
-            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesData::NbnsNbData(
-                data,
-            ) => Self::Nb(data.into()),
-            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesData::NbnsNbstatData(
-                data,
-            ) => Self::Nbstat(data.into()),
-            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesData::NbnsRawData(
-                data,
-            ) => Self::Raw(data.into()),
-        }
-    }
-}
-
-#[cfg(feature = "cluster")]
-impl From<nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsData> for NbnsRecordData {
-    fn from(value: nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsData) -> Self {
-        match value {
-            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsData::NbnsNbData(
-                data,
-            ) => Self::Nb(data.into()),
-            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsData::NbnsNbstatData(
-                data,
-            ) => Self::Nbstat(data.into()),
-            nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsData::NbnsRawData(
-                data,
-            ) => Self::Raw(data.into()),
-        }
-    }
-}
-
-#[cfg(feature = "cluster")]
-impl From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersData>
-    for NbnsRecordData
-{
-    fn from(
-        value: network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersData,
-    ) -> Self {
-        match value {
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersData::NbnsNbData(data) => Self::Nb(data.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersData::NbnsNbstatData(data) => Self::Nbstat(data.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersData::NbnsRawData(data) => Self::Raw(data.into()),
-        }
-    }
-}
-
-#[cfg(feature = "cluster")]
-impl
-    From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesData>
-    for NbnsRecordData
-{
-    fn from(
-        value: network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesData,
-    ) -> Self {
-        match value {
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesData::NbnsNbData(data) => Self::Nb(data.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesData::NbnsNbstatData(data) => Self::Nbstat(data.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesData::NbnsRawData(data) => Self::Raw(data.into()),
-        }
-    }
-}
-
-#[cfg(feature = "cluster")]
-impl
-    From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsData>
-    for NbnsRecordData
-{
-    fn from(
-        value: network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsData,
-    ) -> Self {
-        match value {
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsData::NbnsNbData(data) => Self::Nb(data.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsData::NbnsNbstatData(data) => Self::Nbstat(data.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsData::NbnsRawData(data) => Self::Raw(data.into()),
-        }
-    }
-}
+impl_nbns_record_data_from_peer!(
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAnswersData,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAuthoritiesData,
+    nbns_raw_events::NbnsRawEventsNbnsRawEventsEdgesNodeAdditionalsData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAnswersData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAuthoritiesData,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNbnsRawEventAdditionalsData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAnswersData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAuthoritiesData,
+    network_session::NetworkSessionNetworkSessionRecordsOnNbnsRawEventAdditionalsData,
+);
 
 /// A single SSDP message: NOTIFY, M-SEARCH or an HTTP/1.1 200 OK response.
 ///
@@ -2858,6 +2854,7 @@ impl
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     ssdp_raw_events::SsdpRawEventsSsdpRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnSsdpRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSsdpRawEvent
 ]))]
 #[graphql(complex)]
@@ -2903,6 +2900,7 @@ struct SsdpRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     ssdp_raw_events::SsdpRawEventsSsdpRawEventsEdgesNodeHeaders,
+    network_session::NetworkSessionNetworkSessionRecordsOnSsdpRawEventHeaders,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSsdpRawEventHeaders
 ]))]
 struct SsdpHeader {
@@ -2922,6 +2920,7 @@ struct SsdpHeader {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     ndp_raw_events::NdpRawEventsNdpRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnNdpRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNdpRawEvent
 ]))]
 #[graphql(complex)]
@@ -2985,6 +2984,7 @@ struct NdpRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     ndp_raw_events::NdpRawEventsNdpRawEventsEdgesNodePrefixes,
+    network_session::NetworkSessionNetworkSessionRecordsOnNdpRawEventPrefixes,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnNdpRawEventPrefixes
 ]))]
 struct NdpPrefix {
@@ -3006,7 +3006,9 @@ struct NdpPrefix {
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     mdns_raw_events::MdnsRawEventsMdnsRawEventsEdgesNodeQuestions,
     llmnr_raw_events::LlmnrRawEventsLlmnrRawEventsEdgesNodeQuestions,
+    network_session::NetworkSessionNetworkSessionRecordsOnMdnsRawEventQuestions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnMdnsRawEventQuestions,
+    network_session::NetworkSessionNetworkSessionRecordsOnLlmnrRawEventQuestions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnLlmnrRawEventQuestions
 ]))]
 struct DnsQuestion {
@@ -3043,6 +3045,7 @@ impl From<giganto_client::ingest::network::DnsQuestion> for DnsQuestion {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEvent
 ]))]
 #[graphql(complex)]
@@ -3109,6 +3112,7 @@ struct Dhcpv6RawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeRelays,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventRelays,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventRelays
 ]))]
 struct Dhcpv6Relay {
@@ -3130,6 +3134,7 @@ struct Dhcpv6Relay {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaNa,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaNa,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNa
 ]))]
 struct Dhcpv6Ia {
@@ -3158,6 +3163,7 @@ struct Dhcpv6Ia {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaNaAddresses,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaNaAddresses,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNaAddresses
 ]))]
 struct Dhcpv6Address {
@@ -3182,6 +3188,7 @@ struct Dhcpv6Address {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPd,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaPd,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPd
 ]))]
 struct Dhcpv6IaPd {
@@ -3210,6 +3217,7 @@ struct Dhcpv6IaPd {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPdPrefixes,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaPdPrefixes,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPdPrefixes
 ]))]
 struct Dhcpv6Prefix {
@@ -3240,10 +3248,15 @@ struct Dhcpv6Prefix {
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPdPrefixesStatus,
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPdStatus,
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeStatus,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaNaAddressesStatus,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNaAddressesStatus,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaNaStatus,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNaStatus,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaPdPrefixesStatus,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPdPrefixesStatus,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaPdStatus,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPdStatus,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventStatus,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventStatus
 ]))]
 struct Dhcpv6Status {
@@ -3263,11 +3276,17 @@ struct Dhcpv6Status {
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPdPrefixesOptions,
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeIaPdOptions,
     dhcpv6_raw_events::Dhcpv6RawEventsDhcpv6RawEventsEdgesNodeOptions,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventRelaysOptions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventRelaysOptions,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaNaAddressesOptions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNaAddressesOptions,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaNaOptions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaNaOptions,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaPdPrefixesOptions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPdPrefixesOptions,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventIaPdOptions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventIaPdOptions,
+    network_session::NetworkSessionNetworkSessionRecordsOnDhcpv6RawEventOptions,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnDhcpv6RawEventOptions
 ]))]
 struct Dhcpv6Option {
@@ -3282,6 +3301,7 @@ struct Dhcpv6Option {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     arp_raw_events::ArpRawEventsArpRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnArpRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnArpRawEvent
 ]))]
 #[graphql(complex)]
@@ -3320,6 +3340,7 @@ struct ArpRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     radius_raw_events::RadiusRawEventsRadiusRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnRadiusRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnRadiusRawEvent
 ]))]
 #[graphql(complex)]
@@ -3432,6 +3453,7 @@ struct RadiusRawEvent {
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
 #[cfg_attr(feature = "cluster", graphql_client_type(names = [
     icmp_raw_events::IcmpRawEventsIcmpRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecordsOnIcmpRawEvent,
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnIcmpRawEvent
 ]))]
 #[graphql(complex)]
@@ -3526,97 +3548,54 @@ enum NetworkRawEvents {
     NdpRawEvent(NdpRawEvent),
 }
 
+/// Converts the events of any kind in a peer's answer, which every query has a
+/// type of its own for.
 #[cfg(feature = "cluster")]
-impl From<network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode> for NetworkRawEvents {
-    fn from(node: network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode) -> Self {
-        match node {
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::ConnRawEvent(event) => {
-                NetworkRawEvents::ConnRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::DnsRawEvent(event) => {
-                NetworkRawEvents::DnsRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::MalformedDnsRawEvent(
-                event,
-            ) => NetworkRawEvents::MalformedDnsRawEvent(event.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::HttpRawEvent(event) => {
-                NetworkRawEvents::HttpRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::RdpRawEvent(event) => {
-                NetworkRawEvents::RdpRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::NtlmRawEvent(event) => {
-                NetworkRawEvents::NtlmRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::KerberosRawEvent(
-                event,
-            ) => NetworkRawEvents::KerberosRawEvent(event.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::SshRawEvent(event) => {
-                NetworkRawEvents::SshRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::DceRpcRawEvent(
-                event,
-            ) => NetworkRawEvents::DceRpcRawEvent(event.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::FtpRawEvent(event) => {
-                NetworkRawEvents::FtpRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::MqttRawEvent(event) => {
-                NetworkRawEvents::MqttRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::LdapRawEvent(event) => {
-                NetworkRawEvents::LdapRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::TlsRawEvent(event) => {
-                NetworkRawEvents::TlsRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::SmbRawEvent(event) => {
-                NetworkRawEvents::SmbRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::NfsRawEvent(event) => {
-                NetworkRawEvents::NfsRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::SmtpRawEvent(event) => {
-                NetworkRawEvents::SmtpRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::BootpRawEvent(event) => {
-                NetworkRawEvents::BootpRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::DhcpRawEvent(event) => {
-                NetworkRawEvents::DhcpRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::ArpRawEvent(event) => {
-                NetworkRawEvents::ArpRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::TcpSynRawEvent(
-                event,
-            ) => NetworkRawEvents::TcpSynRawEvent(event.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::LlmnrRawEvent(event) => {
-                NetworkRawEvents::LlmnrRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::MdnsRawEvent(event) => {
-                NetworkRawEvents::MdnsRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::NbnsRawEvent(event) => {
-                NetworkRawEvents::NbnsRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::SsdpRawEvent(event) => {
-                NetworkRawEvents::SsdpRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::NdpRawEvent(event) => {
-                NetworkRawEvents::NdpRawEvent(event.into())
-            }
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::Dhcpv6RawEvent(
-                event,
-            ) => NetworkRawEvents::Dhcpv6RawEvent(event.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::RadiusRawEvent(
-                event,
-            ) => NetworkRawEvents::RadiusRawEvent(event.into()),
-            network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode::IcmpRawEvent(event) => {
-                NetworkRawEvents::IcmpRawEvent(event.into())
+macro_rules! impl_network_raw_events_from_peer {
+    ($($node:ty),+ $(,)?) => {$(
+        impl From<$node> for NetworkRawEvents {
+            fn from(node: $node) -> Self {
+                type Node = $node;
+                match node {
+                    Node::ConnRawEvent(event) => Self::ConnRawEvent(event.into()),
+                    Node::DnsRawEvent(event) => Self::DnsRawEvent(event.into()),
+                    Node::MalformedDnsRawEvent(event) => Self::MalformedDnsRawEvent(event.into()),
+                    Node::HttpRawEvent(event) => Self::HttpRawEvent(event.into()),
+                    Node::RdpRawEvent(event) => Self::RdpRawEvent(event.into()),
+                    Node::NtlmRawEvent(event) => Self::NtlmRawEvent(event.into()),
+                    Node::KerberosRawEvent(event) => Self::KerberosRawEvent(event.into()),
+                    Node::SshRawEvent(event) => Self::SshRawEvent(event.into()),
+                    Node::DceRpcRawEvent(event) => Self::DceRpcRawEvent(event.into()),
+                    Node::FtpRawEvent(event) => Self::FtpRawEvent(event.into()),
+                    Node::MqttRawEvent(event) => Self::MqttRawEvent(event.into()),
+                    Node::LdapRawEvent(event) => Self::LdapRawEvent(event.into()),
+                    Node::TlsRawEvent(event) => Self::TlsRawEvent(event.into()),
+                    Node::SmbRawEvent(event) => Self::SmbRawEvent(event.into()),
+                    Node::NfsRawEvent(event) => Self::NfsRawEvent(event.into()),
+                    Node::SmtpRawEvent(event) => Self::SmtpRawEvent(event.into()),
+                    Node::BootpRawEvent(event) => Self::BootpRawEvent(event.into()),
+                    Node::DhcpRawEvent(event) => Self::DhcpRawEvent(event.into()),
+                    Node::RadiusRawEvent(event) => Self::RadiusRawEvent(event.into()),
+                    Node::IcmpRawEvent(event) => Self::IcmpRawEvent(event.into()),
+                    Node::ArpRawEvent(event) => Self::ArpRawEvent(event.into()),
+                    Node::TcpSynRawEvent(event) => Self::TcpSynRawEvent(event.into()),
+                    Node::Dhcpv6RawEvent(event) => Self::Dhcpv6RawEvent(event.into()),
+                    Node::MdnsRawEvent(event) => Self::MdnsRawEvent(event.into()),
+                    Node::LlmnrRawEvent(event) => Self::LlmnrRawEvent(event.into()),
+                    Node::NbnsRawEvent(event) => Self::NbnsRawEvent(event.into()),
+                    Node::SsdpRawEvent(event) => Self::SsdpRawEvent(event.into()),
+                    Node::NdpRawEvent(event) => Self::NdpRawEvent(event.into()),
+                }
             }
         }
-    }
+    )+};
 }
+
+#[cfg(feature = "cluster")]
+impl_network_raw_events_from_peer!(
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNode,
+    network_session::NetworkSessionNetworkSessionRecords,
+);
 
 /// Implements `FromKeyValue` for a record that has the common session fields.
 ///
@@ -6103,6 +6082,41 @@ impl NetworkQuery {
         scan_limit: i32,
     ) -> Result<CaptureOrigins> {
         handle_capture_origins(ctx, sensor, time, scan_limit).await
+    }
+
+    /// Returns the session of the record stored at `time`: its `Conn` records,
+    /// the pieces, and its records of other kinds.
+    ///
+    /// Records match by their sensor, their Community ID for `communityIdSeed`,
+    /// and their input port and channel VLAN, which `origin` has. It scans up to
+    /// `range` seconds, 1 to 604800, from `time` in each direction, and at most
+    /// `scanLimit` records, which must be at least 1, in each. Pass the tokens of
+    /// a response to `resumeBack` and `resumeForward` to go on where it stopped.
+    async fn network_session(
+        &self,
+        ctx: &Context<'_>,
+        sensor: String,
+        community_id: String,
+        #[graphql(default)] community_id_seed: u16,
+        time: DateTime,
+        origin: CaptureChannel,
+        #[graphql(default_with = "DEFAULT_RANGE")] range: i32,
+        scan_limit: i32,
+        resume_back: Option<String>,
+        resume_forward: Option<String>,
+    ) -> Result<NetworkSession> {
+        let arguments = SessionArguments {
+            sensor,
+            community_id,
+            community_id_seed,
+            time,
+            origin,
+            range,
+            scan_limit,
+            resume_back,
+            resume_forward,
+        };
+        handle_network_session(ctx, arguments).await
     }
 
     async fn search_conn_raw_events(

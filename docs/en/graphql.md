@@ -345,6 +345,150 @@ A `CaptureOrigin` has `inputPort` (`String!`), `channelVlan` (`Int`) and
   own.
 - The list is empty for a sensor that no node is in charge of.
 
+### Finding the whole session of a record
+
+One connection can leave several `Conn` records, called **pieces** here: the
+sensor closes a connection that has been idle for 15 seconds, and writes a new
+record when traffic resumes. Records of other kinds, such as `Http` or `Dns`,
+describe parts of the same connection. `networkSession` returns the pieces and
+the other records of the session that one record belongs to. The session is put
+together when it is asked for and never stored.
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sensor` | `String!` | sensor of the record |
+| `communityId` | `String!` | its Community ID for `communityIdSeed` |
+| `communityIdSeed` | `Int! = 0` | seed, 0 to 65535 |
+| `time` | `DateTime!` | its `time` |
+| `origin` | `CaptureChannel!` | its `inputPort` and `channelVlan` |
+| `range` | `Int! = 86400` | seconds to scan in each direction, 1 to 604800 |
+| `scanLimit` | `Int!` | most records to scan in each direction, at least 1 |
+| `resumeBack` | `String` | token to go on toward earlier records |
+| `resumeForward` | `String` | token to go on toward later records |
+
+A record matches when its sensor, its Community ID, its `inputPort` and its
+`channelVlan` equal the arguments. A `channelVlan` that is `null` or left out
+means no channel tag, not any. The `vlan` is not compared. `ArpRawEvent` has no
+Community ID and never matches.
+
+```graphql
+{
+  networkSession(
+    sensor: "sensor1"
+    communityId: "1:LQU9qZlK+B5F3KDmev6m5PMibrg="
+    time: "2026-01-01T00:00:00.000000001Z"
+    origin: { inputPort: "0000:3b:00.0", channelVlan: 100 }
+    scanLimit: 100000
+  ) {
+    connFound
+    conns {
+      time
+      startTime
+      connState
+    }
+    records {
+      __typename
+      ... on HttpRawEvent {
+        time
+        uri
+      }
+    }
+    resumeBack
+    resumeForward
+    scanLimitReached
+  }
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `connFound` | `Boolean!` | whether the piece that covers `time` was found |
+| `conns` | `[ConnRawEvent!]!` | pieces of the session, in time order |
+| `records` | `[NetworkRawEvents!]!` | matching records of the other kinds |
+| `resumeBack` | `String` | token for earlier records, or `null` |
+| `resumeForward` | `String` | token for later records, or `null` |
+| `scanLimitReached` | `Boolean!` | whether a direction stopped at `scanLimit` |
+
+`connFound` is also `true` when an earlier request that this one resumes found
+the piece. `records` is in time order, then by kind as in `networkRawEvents`.
+
+#### Which pieces join
+
+A `Conn` is stored under the time it ended. The piece that covers `time` is
+therefore the first matching `Conn` at or after `time` whose `startTime` is not
+later than `time`. Matching `Conn` records that start later are passed over.
+From that piece, the session grows in both directions by the next matching
+`Conn`, for as long as two neighbors join:
+
+| Protocol | Two neighboring pieces join when |
+| --- | --- |
+| TCP | the idle timer closed the earlier, and the later continues it |
+| UDP | the later starts at most 300 seconds after the `time` of the earlier |
+| Other | never |
+
+A TCP piece continues an earlier one when it is `continued` or has no SYN,
+however long the time between them.
+
+In `connState`, `T` means that the idle timer closed the connection, and `S` or
+`h` that a SYN of the originator or the responder was seen. The letters are
+case-sensitive.
+
+The session spans from the `startTime` of its first piece to the `time` of its
+last one, both inclusive. The records of other kinds whose `time` is in that
+span belong to it.
+
+#### Going on and putting the session together
+
+A token is returned for each side that is not complete, whether it stopped at
+`scanLimit` or at the end of `range`. A side is complete, and its token `null`,
+when no further piece can join there and every record of the session on that side
+was read.
+
+1. Repeat the request with the tokens of the response while `scanLimitReached`
+   is `true`. When it is `false` and a token is left, only a larger `range` or
+   records stored since can bring more. `range` and `scanLimit` may change
+   between requests, the other arguments may not.
+2. Pass both tokens while `connFound` is `false`. After that, one side can be
+   resumed alone. The side whose token is left out is not scanned, and its token
+   in the response is `null`, so keep the one you have.
+3. Keep the `conns` and `records` of all responses. No record is returned twice,
+   and a response has only what its own request found.
+4. Once `connFound` is `true`, the session is all `conns` so far and the
+   `records` within their span. Keep the records outside the span until that
+   side is complete, because a piece found later can widen the span over them.
+
+The result does not depend on how the scan was divided. While `connFound` is
+`false`, `conns` is empty and `records` has the matching records scanned so far.
+The backward scan then waits in front of the nearest earlier matching `Conn`,
+which is returned later if it turns out to be of the session.
+
+Tokens are opaque, and Giganto stores nothing for them. `scanLimit` counts
+records as in `networkRawEvents`, before any comparison and for each direction
+by itself. It is the only bound on the size of a response.
+
+The query fails when:
+
+- `communityIdSeed`, `scanLimit` or `range` is out of its bounds. A `range`
+  above the maximum is not cut down to it;
+- a token is malformed, or was issued for the other direction or for a different
+  `sensor`, `communityId`, `communityIdSeed`, `time` or `origin`;
+- only one token is given, and it is from a response whose `connFound` is
+  `false`, or the two tokens are from responses whose `connFound` differs.
+
+#### Limits of a session
+
+- A connection that has not ended has no `Conn` yet, so `connFound` is `false`.
+- A record whose `time` lies between two pieces is covered by neither, so
+  `connFound` is `false`. Ask with the `time` of a record within a piece instead.
+- `Conn` records imported from Zeek are stored under their start time, and the
+  letters of their `connState` mean something else. Their session may not be
+  found, or may be joined wrongly.
+- `Icmp` has no `Conn`. Each `Icmp` record is a session of its own, and there is
+  no need to call this query for it.
+- Queries for a sensor of a cluster peer work in the same way. For a sensor that
+  no node is in charge of, `connFound` is `false`, the lists are empty and there
+  are no tokens.
+
 ### Fields of single records
 
 | Event | Field | Type |

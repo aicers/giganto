@@ -5489,6 +5489,46 @@ type NetworkRawEventsEdge {
 }
 
 """
+What was found of a session, and how to search on.
+"""
+type NetworkSession {
+	"""
+	Whether the piece that covers `time` was found, in this request or in an
+	earlier one that it resumes.
+	"""
+	connFound: Boolean!
+	"""
+	The pieces of the session that this request found, in time order. Empty
+	while `connFound` is `false`.
+	"""
+	conns: [ConnRawEvent!]!
+	"""
+	The matching records of kinds other than `Conn` that this request
+	scanned, in time order, then by kind number.
+	
+	Those outside the span of the pieces found so far are no part of the
+	session yet. A piece found later can widen the span over them, and they
+	are not returned again.
+	"""
+	records: [NetworkRawEvents!]!
+	"""
+	Token that continues the search toward earlier records, or `null` when
+	that side is complete or was not asked for.
+	"""
+	resumeBack: String
+	"""
+	Token that continues the search toward later records, or `null` when that
+	side is complete or was not asked for.
+	"""
+	resumeForward: String
+	"""
+	Whether a direction stopped at `scanLimit` in this request. If not, a
+	remaining token needs a larger `range`.
+	"""
+	scanLimitReached: Boolean!
+}
+
+"""
 Represents an event extracted from the NFS protocol.
 """
 type NfsRawEvent {
@@ -6242,6 +6282,17 @@ type Query {
 	latest one backward.
 	"""
 	captureOrigins(sensor: String!, time: TimeRange!, scanLimit: Int!): CaptureOrigins!
+	"""
+	Returns the session of the record stored at `time`: its `Conn` records,
+	the pieces, and its records of other kinds.
+	
+	Records match by their sensor, their Community ID for `communityIdSeed`,
+	and their input port and channel VLAN, which `origin` has. It scans up to
+	`range` seconds, 1 to 604800, from `time` in each direction, and at most
+	`scanLimit` records, which must be at least 1, in each. Pass the tokens of
+	a response to `resumeBack` and `resumeForward` to go on where it stopped.
+	"""
+	networkSession(sensor: String!, communityId: String!, communityIdSeed: Int! = 0, time: DateTime!, origin: CaptureChannel!, range: Int! = 86400, scanLimit: Int!, resumeBack: String, resumeForward: String): NetworkSession!
 	searchConnRawEvents(filter: SearchFilter!): [DateTime!]!
 	searchDnsRawEvents(filter: SearchFilter!): [DateTime!]!
 	searchMalformedDnsRawEvents(filter: SearchFilter!): [DateTime!]!

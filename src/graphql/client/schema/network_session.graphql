@@ -1,0 +1,1068 @@
+query NetworkSession(
+  $sensor: String!
+  $communityId: String!
+  $communityIdSeed: Int!
+  $time: DateTime!
+  $origin: CaptureChannel!
+  $range: Int!
+  $scanLimit: Int!
+  $resumeBack: String
+  $resumeForward: String
+) {
+  networkSession(
+    sensor: $sensor
+    communityId: $communityId
+    communityIdSeed: $communityIdSeed
+    time: $time
+    origin: $origin
+    range: $range
+    scanLimit: $scanLimit
+    resumeBack: $resumeBack
+    resumeForward: $resumeForward
+  ) {
+    connFound
+    resumeBack
+    resumeForward
+    scanLimitReached
+    conns {
+      time
+      origAddr
+      respAddr
+      origPort
+      respPort
+      proto
+      connState
+      service
+      startTime
+      duration
+      origBytes
+      respBytes
+      origPkts
+      respPkts
+      origL2Bytes
+      respL2Bytes
+      continued
+      origMissedBytes
+      respMissedBytes
+      inputPort
+      channelVlan
+      vlan
+    }
+    records {
+      ... on LlmnrRawEvent {
+        time
+        origAddr
+        origPort
+        respAddr
+        respPort
+        startTime
+        ethSrcMac
+        transId
+        flags
+        questions {
+          name
+          qtype
+          qclass
+        }
+        answers {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        authorities {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        additionals {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        edns {
+          udpPayloadSize
+          extendedRcode
+          version
+          dnssecOk
+          options {
+            code
+            data
+          }
+        }
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on MdnsRawEvent {
+        time
+        origAddr
+        origPort
+        respAddr
+        respPort
+        startTime
+        ethSrcMac
+        transId
+        flags
+        questions {
+          name
+          qtype
+          qclass
+        }
+        answers {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        authorities {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        additionals {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        edns {
+          udpPayloadSize
+          extendedRcode
+          version
+          dnssecOk
+          options {
+            code
+            data
+          }
+        }
+        inputPort
+        channelVlan
+        vlan
+      }
+      __typename
+      ... on ConnRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        connState
+        service
+        startTime
+        duration
+        origBytes
+        respBytes
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        continued
+        origMissedBytes
+        respMissedBytes
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on DnsRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        proto
+        query
+        transId
+        rtt
+        qclass
+        qtype
+        rcode
+        aaFlag
+        tcFlag
+        rdFlag
+        raFlag
+        adFlag
+        cdFlag
+        answers {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        authorities {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        additionals {
+          name
+          rtype
+          class
+          ttl
+          data
+        }
+        edns {
+          udpPayloadSize
+          extendedRcode
+          version
+          dnssecOk
+          options {
+            code
+            data
+          }
+        }
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on MalformedDnsRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        transId
+        flags
+        questionCount
+        answerCount
+        authorityCount
+        additionalCount
+        queryCount
+        respCount
+        queryBytes
+        respBytes
+        queryBody
+        respBody
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on HttpRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        method
+        host
+        uri
+        referer
+        version
+        userAgent
+        requestLen
+        responseLen
+        statusCode
+        statusMsg
+        username
+        password
+        cookie
+        contentEncoding
+        contentType
+        cacheControl
+        filenames
+        mimeTypes
+        body
+        state
+        requestHeaderNames
+        accept
+        connection
+        acceptEncoding
+        acceptLanguage
+        pragma
+        fileSha256
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on RdpRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        cookie
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on NtlmRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        username
+        hostname
+        domainname
+        success
+        protocol
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on KerberosRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        clientTime
+        serverTime
+        errorCode
+        clientRealm
+        cnameType
+        cname
+        realm
+        snameType
+        sname
+        msgType
+        preauth
+        reqEtypes
+        encPartEtype
+        ticketEtype
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on SshRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        client
+        server
+        cipherAlg
+        macAlg
+        compressionAlg
+        kexAlg
+        hostKeyAlg
+        hasshAlgorithms
+        hassh
+        hasshServerAlgorithms
+        hasshServer
+        clientShka
+        serverShka
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on DceRpcRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        context {
+          id
+          abstractSyntax
+          abstractMajor
+          abstractMinor
+          transferSyntax
+          transferMajor
+          transferMinor
+          acceptance
+          reason
+        }
+        request
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on FtpRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        user
+        password
+        commands {
+          command
+          replyCode
+          replyMsg
+          dataPassive
+          dataOrigAddr
+          dataRespAddr
+          dataRespPort
+          file
+          fileSize
+          fileId
+          time
+          fileSha256
+          user
+        }
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on MqttRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        protocol
+        version
+        clientId
+        connackReason
+        subscribe
+        subackReason
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on LdapRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        messageId
+        version
+        opcode
+        result
+        diagnosticMessage
+        object
+        argument
+        times
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on TlsRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        serverName
+        alpnProtocol
+        ja3
+        version
+        clientCipherSuites
+        clientExtensions
+        cipher
+        extensions
+        ja3S
+        serial
+        subjectCountry
+        subjectOrgName
+        subjectCommonName
+        validityNotBefore
+        validityNotAfter
+        subjectAltName
+        issuerCountry
+        issuerOrgName
+        issuerOrgUnitName
+        issuerCommonName
+        lastAlert
+        ja4
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on SmbRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        command
+        path
+        service
+        fileName
+        fileSize
+        resourceType
+        fid
+        createTime
+        accessTime
+        writeTime
+        changeTime
+        dialect
+        status
+        sessionId
+        treeId
+        user
+        domain
+        desiredAccess
+        createDisposition
+        createAction
+        readBytes
+        writeBytes
+        newFileName
+        deleted
+        encrypted
+        continued
+        previousSessionId
+        serverGuid
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on NfsRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        readFiles
+        writeFiles
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on SmtpRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        mailfrom
+        date
+        from
+        to
+        subject
+        agent
+        state
+        messageSha256
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on BootpRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        op
+        htype
+        hops
+        xid
+        ciaddr
+        yiaddr
+        siaddr
+        giaddr
+        chaddr
+        sname
+        file
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on TcpSynRawEvent {
+        time
+        origAddr
+        origPort
+        respAddr
+        respPort
+        startTime
+        ethSrcMac
+        ethDstMac
+        ipTtl
+        df
+        tcpFlags
+        window
+        windowScale
+        mss
+        options
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on Dhcpv6RawEvent {
+        time
+        origAddr
+        origPort
+        respAddr
+        respPort
+        startTime
+        ethSrcMac
+        relays {
+          msgType
+          hopCount
+          linkAddr
+          peerAddr
+          options {
+            code
+            data
+          }
+        }
+        msgType
+        transactionId
+        clientDuid
+        serverDuid
+        iaNa {
+          iaid
+          t1
+          t2
+          addresses {
+            addr
+            preferredLifetime
+            validLifetime
+            status {
+              code
+              message
+            }
+            options {
+              code
+              data
+            }
+          }
+          status {
+            code
+            message
+          }
+          options {
+            code
+            data
+          }
+        }
+        iaPd {
+          iaid
+          t1
+          t2
+          prefixes {
+            prefix
+            prefixLen
+            preferredLifetime
+            validLifetime
+            status {
+              code
+              message
+            }
+            options {
+              code
+              data
+            }
+          }
+          status {
+            code
+            message
+          }
+          options {
+            code
+            data
+          }
+        }
+        status {
+          code
+          message
+        }
+        options {
+          code
+          data
+        }
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on ArpRawEvent {
+        time
+        startTime
+        op
+        senderMac
+        senderIp
+        targetMac
+        targetIp
+        ethSrcMac
+        ethDstMac
+        gratuitous
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on DhcpRawEvent {
+        time
+        origAddr
+        respAddr
+        origPort
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        msgType
+        ciaddr
+        yiaddr
+        siaddr
+        giaddr
+        subnetMask
+        router
+        domainNameServer
+        reqIpAddr
+        leaseTime
+        serverId
+        paramReqList
+        message
+        renewalTime
+        rebindingTime
+        classId
+        clientIdType
+        clientId
+        options {
+          code
+          value
+        }
+        xid
+        chaddr
+        srcMac
+        op
+        htype
+        hops
+        flags
+        sname
+        file
+        ipTtl
+        optionCodes
+        maxMsgSize
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on RadiusRawEvent {
+        time
+        origAddr
+        origPort
+        respAddr
+        respPort
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        id
+        code
+        respCode
+        auth
+        respAuth
+        userName
+        userPasswd
+        chapPasswd
+        nasIp
+        nasPort
+        state
+        nasId
+        nasPortType
+        message
+        acctStatusType
+        framedIp
+        callingStationId
+        calledStationId
+        nasPortId
+        acctSessionId
+        acctSessionTime
+        acctTerminateCause
+        framedIpv6Addrs
+        framedIpv6Prefixes
+        framedInterfaceId
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on IcmpRawEvent {
+        time
+        origAddr
+        respAddr
+        proto
+        startTime
+        duration
+        origPkts
+        respPkts
+        origL2Bytes
+        respL2Bytes
+        icmpType
+        icmpCode
+        id
+        seqNum
+        dataLen
+        payload
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on NbnsRawEvent {
+        time
+        origAddr
+        origPort
+        respAddr
+        respPort
+        startTime
+        ethSrcMac
+        transId
+        flags
+        questions {
+          name
+          suffix
+          scope
+          qtype
+          qclass
+        }
+        answers {
+          name
+          suffix
+          scope
+          rtype
+          class
+          ttl
+          data {
+            __typename
+            ... on NbnsNbData {
+              addresses {
+                flags
+                addr
+              }
+            }
+            ... on NbnsNbstatData {
+              names {
+                name
+                suffix
+                flags
+              }
+              unitId
+              statistics
+            }
+            ... on NbnsRawData {
+              data
+            }
+          }
+        }
+        authorities {
+          name
+          suffix
+          scope
+          rtype
+          class
+          ttl
+          data {
+            __typename
+            ... on NbnsNbData {
+              addresses {
+                flags
+                addr
+              }
+            }
+            ... on NbnsNbstatData {
+              names {
+                name
+                suffix
+                flags
+              }
+              unitId
+              statistics
+            }
+            ... on NbnsRawData {
+              data
+            }
+          }
+        }
+        additionals {
+          name
+          suffix
+          scope
+          rtype
+          class
+          ttl
+          data {
+            __typename
+            ... on NbnsNbData {
+              addresses {
+                flags
+                addr
+              }
+            }
+            ... on NbnsNbstatData {
+              names {
+                name
+                suffix
+                flags
+              }
+              unitId
+              statistics
+            }
+            ... on NbnsRawData {
+              data
+            }
+          }
+        }
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on SsdpRawEvent {
+        time
+        origAddr
+        origPort
+        respAddr
+        respPort
+        startTime
+        ethSrcMac
+        startLine
+        headers {
+          name
+          value
+        }
+        inputPort
+        channelVlan
+        vlan
+      }
+      ... on NdpRawEvent {
+        time
+        origAddr
+        respAddr
+        startTime
+        ethSrcMac
+        ethDstMac
+        icmpType
+        icmpCode
+        hopLimit
+        targetAddr
+        linkAddr
+        flags
+        routerLifetime
+        prefixes {
+          prefix
+          length
+          flags
+          validLifetime
+          preferredLifetime
+        }
+        dnsServers
+        mtu
+        inputPort
+        channelVlan
+        vlan
+      }
+    }
+  }
+}

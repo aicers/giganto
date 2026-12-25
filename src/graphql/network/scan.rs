@@ -114,11 +114,11 @@ where
 }
 
 /// The place of a record in the scan order of a query.
-struct Position {
+pub(super) struct Position {
     key: Box<[u8]>,
-    time: DateTime,
+    pub(super) time: DateTime,
     /// The kind, in the query that merges all kinds.
-    kind: Option<NetworkEventKind>,
+    pub(super) kind: Option<NetworkEventKind>,
 }
 
 impl Position {
@@ -132,7 +132,7 @@ impl Position {
 }
 
 /// The records of one kind in scan order, whatever type they are stored as.
-trait ScanSource<N> {
+pub(super) trait ScanSource<N> {
     /// Returns the position of the next record, which is read but neither
     /// decoded nor checked.
     fn peek(&mut self) -> Result<Option<&Position>>;
@@ -205,7 +205,7 @@ where
 
 /// The records of all `sources` in the order of the query: by time, then by
 /// kind number, or the reverse of that.
-struct MergedScan<'db, N> {
+pub(super) struct MergedScan<'db, N> {
     sources: Vec<Box<dyn ScanSource<N> + 'db>>,
     is_forward: bool,
 }
@@ -217,7 +217,7 @@ impl<'db, N: OutputType> MergedScan<'db, N> {
     ///
     /// Returns an error if any source cannot be read, as it is then unknown
     /// which record comes next.
-    fn next_source(&mut self) -> Result<Option<&mut (dyn ScanSource<N> + 'db)>> {
+    pub(super) fn next_source(&mut self) -> Result<Option<&mut (dyn ScanSource<N> + 'db)>> {
         let mut selected = None;
         for source in &mut self.sources {
             let Some(position) = source.peek()? else {
@@ -313,6 +313,23 @@ impl<'a> NetworkScanSources<'a> {
         db: &'a Database,
         scan_limit: NonZeroUsize,
     ) -> Result<Connection<String, NetworkRawEvents, ScanFields>> {
+        // Merging the sources refuses the arguments that cannot be combined.
+        let scan = self.merged(db)?;
+        let size = self
+            .first
+            .or(self.last)
+            .unwrap_or(MAXIMUM_PAGE_SIZE)
+            .min(MAXIMUM_PAGE_SIZE);
+        scan.connection(size, scan_limit)
+    }
+
+    /// Returns the records of all kinds in scan order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a cursor or the time range is invalid, or if a store
+    /// cannot be opened.
+    pub(super) fn merged(&self, db: &'a Database) -> Result<MergedScan<'a, NetworkRawEvents>> {
         use NetworkEventKind as Kind;
         use NetworkRawEvents as Event;
 
@@ -352,18 +369,10 @@ impl<'a> NetworkScanSources<'a> {
             ssdp_store, Ssdp, SsdpRawEvent;
             ndp_store, Ndp, NdpRawEvent;
         );
-        // The sources have refused the arguments that cannot be combined.
-        let size = self
-            .first
-            .or(self.last)
-            .unwrap_or(MAXIMUM_PAGE_SIZE)
-            .min(MAXIMUM_PAGE_SIZE);
-        let is_forward = self.before.is_none() && self.last.is_none();
-        MergedScan {
+        Ok(MergedScan {
             sources,
-            is_forward,
-        }
-        .connection(size, scan_limit)
+            is_forward: self.before.is_none() && self.last.is_none(),
+        })
     }
 
     /// Returns the records of one kind in scan order.

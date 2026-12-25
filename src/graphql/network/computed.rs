@@ -120,10 +120,12 @@ pub(super) struct CommunityIdSeeds;
 
 impl CommunityIdSeeds {
     fn check_selection(ctx: &Context<'_>) -> Result<()> {
-        let connection = ctx.look_ahead();
+        let query = ctx.look_ahead();
         for events in [
-            connection.field("edges").field("node"),
-            connection.field("nodes"),
+            query.field("edges").field("node"),
+            query.field("nodes"),
+            query.field("conns"),
+            query.field("records"),
         ] {
             for field in events.field("communityId").selection_fields() {
                 for (name, value) in field.arguments()? {
