@@ -685,17 +685,18 @@ async fn recover_inprogress_deletions(
                 break;
             }
         };
-        let sensor_periods = match database.sensor_deletion_periods(customer_id) {
-            Ok(sensor_periods) => sensor_periods,
-            Err(error) => {
-                error!(
-                    customer_id,
-                    "Could not read the sensor periods of the recovered customer data deletion: \
-                     {error:#}"
-                );
-                break;
-            }
-        };
+        let sensor_periods =
+            match database.resume_sensor_deletion_periods(customer_id, job.requested_at) {
+                Ok(sensor_periods) => sensor_periods,
+                Err(error) => {
+                    error!(
+                        customer_id,
+                        "Could not resume the sensor periods of the recovered customer data \
+                         deletion: {error:#}"
+                    );
+                    break;
+                }
+            };
         info!(
             customer_id,
             target_count = job.service_fqdn_list.len(),
@@ -3045,7 +3046,7 @@ mod tests {
                 }
             }
             database
-                .set_sensor_deletion_periods(CUSTOMER_ID, &periods)
+                .set_sensor_deletion_periods(CUSTOMER_ID, &periods.to_vec().into())
                 .expect("seed the job's periods");
             database
                 .customer_deletion_job_store()
@@ -3089,7 +3090,8 @@ mod tests {
             assert_eq!(
                 database
                     .sensor_deletion_periods(CUSTOMER_ID)
-                    .expect("read the periods"),
+                    .expect("read the periods")
+                    .requested(),
                 periods,
                 "the stored periods stay as requested"
             );
@@ -3504,6 +3506,152 @@ mod tests {
             storage::sensor_periods::SENSOR_DELETION_PERIODS_CF,
         ] {
             assert_left_in_progress_when_unreadable(unreadable).await;
+        }
+    }
+
+    /// The time at which a restart made a period without an end stop outlasts
+    /// the recovery that followed: a retry that names the periods first
+    /// requested, and a later restart, keep the records and the connection of
+    /// the name's next owner.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_retry_after_a_failed_recovery_stops_where_the_recovery_did() {
+        use uuid::Uuid;
+
+        use crate::{
+            datetime::DateTime,
+            graphql::{caller::REVIEW_SERVICE, tests::TestSchema},
+            storage::{
+                CustomerDataDeletionStatus,
+                sensor_periods::{DeletionPeriod, SensorDeletionPeriods},
+            },
+        };
+
+        const CUSTOMER_ID: u32 = 46;
+        const REQUESTED_AT: i64 = 1_000;
+        let sensor = "piglet.recovery.example.test";
+        let endpoint = Uuid::from_u128(0xde3);
+        let record_key = |time: i64| [sensor.as_bytes(), &[0], &time.to_be_bytes()].concat();
+        let schema = TestSchema::new_with_ingest_sensors(&[sensor]);
+        let db = &schema.db;
+        db.sensors_store()
+            .expect("open sensor store")
+            .insert(sensor, DateTime::now())
+            .expect("register the sensor");
+        // The name's next owner is connected already.
+        schema
+            .runtime_ingest_sensors
+            .write()
+            .await
+            .insert(sensor.to_string(), DateTime::now());
+        for time in [10, REQUESTED_AT - 1, REQUESTED_AT, REQUESTED_AT + 1] {
+            db.put_cf_for_test("conn", &record_key(time), b"record")
+                .expect("seed a record");
+        }
+        let requested = [SensorDeletionPeriods::new(
+            sensor.to_string(),
+            vec![DeletionPeriod {
+                start: 20,
+                end: None,
+            }],
+        )];
+        db.set_sensor_deletion_periods(CUSTOMER_ID, &requested.to_vec().into())
+            .expect("seed the job's periods");
+        // An endpoint, because the deletion of its streams can be made to fail.
+        db.put_endpoint_deletion_job(CUSTOMER_ID, &[endpoint])
+            .expect("seed the job's endpoint IDs");
+        let mut job = in_progress_job(sensor, REQUESTED_AT);
+        job.service_fqdn_list.clear();
+        let store = db.customer_deletion_job_store().expect("open job store");
+        store.create(CUSTOMER_ID, &job).expect("seed the job");
+
+        let state = (
+            schema.ingest_sensors.clone(),
+            schema.runtime_ingest_sensors.clone(),
+            new_pcap_sensors(),
+            new_stream_direct_channels(),
+        );
+        let retry = format!(
+            r#"mutation {{
+                deleteCustomerData(
+                    serviceFqdnList: []
+                    customerId: "{CUSTOMER_ID}"
+                    endpointIds: ["{endpoint}"]
+                    sensorPeriods: [{{ sensor: "{sensor}" periods: [{{ start: "20" }}] }}]
+                )
+            }}"#
+        );
+        // The recovery fails, a retry completes the job, and a restart that
+        // interrupted that retry resumes it.
+        for (restarted, fails) in [(true, true), (false, false), (true, false)] {
+            let step = format!("restarted: {restarted}, fails: {fails}");
+            if fails {
+                schema.endpoint_flows.controls().panic_next_lock();
+            }
+            if restarted {
+                let mut job = store.get(CUSTOMER_ID).expect("read").expect("the job");
+                job.status = CustomerDataDeletionStatus::InProgress;
+                store.update(CUSTOMER_ID, &job).expect("interrupt it");
+                recover_inprogress_deletions(
+                    db,
+                    &schema.top_level_tracker,
+                    &schema.deletion_coordination,
+                    &schema.endpoint_flows,
+                    &state.0,
+                    &state.1,
+                    &state.2,
+                    &state.3,
+                    None,
+                )
+                .await
+                .expect("recover the interrupted deletion");
+            } else {
+                let response = schema.execute_as(Some(REVIEW_SERVICE), &retry).await;
+                assert!(response.errors.is_empty(), "{step}: {:?}", response.errors);
+                assert_eq!(
+                    response.data.to_string(),
+                    "{deleteCustomerData: ACCEPTED}",
+                    "{step}"
+                );
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    while !schema.deletion_coordination.is_idle() {
+                        sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("the retry finishes");
+            }
+
+            let job = store.get(CUSTOMER_ID).expect("read").expect("the job");
+            let status = if fails {
+                CustomerDataDeletionStatus::Failed
+            } else {
+                CustomerDataDeletionStatus::Succeeded
+            };
+            assert_eq!(job.status, status, "{step}");
+            assert_eq!(
+                db.sensor_deletion_periods(CUSTOMER_ID)
+                    .expect("read the periods")
+                    .requested(),
+                requested,
+                "{step}"
+            );
+            let stored: Vec<_> = db
+                .entries_for_test("conn")
+                .expect("read the records")
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect();
+            assert_eq!(
+                stored,
+                [10, REQUESTED_AT, REQUESTED_AT + 1].map(record_key),
+                "{step}"
+            );
+            assert!(
+                state.1.read().await.contains_key(sensor),
+                "{step}: the next owner's connection is kept"
+            );
+            assert!(state.0.read().await.contains(sensor), "{step}");
         }
     }
 

@@ -1057,7 +1057,8 @@ mutation {
 - A deletion interrupted by a restart is resumed with the same periods, but a
   period without an end then ends at the time of the request.
 - A retry of a failed deletion must name every sensor of the failed one with
-  the same periods.
+  the same periods. If a restart interrupted that deletion, a period without an
+  end still ends at the time of the interrupted request.
 
 The request is refused as a whole, and nothing is deleted, if a sensor is in
 both lists or twice in `sensorPeriods`, if its name is invalid or does not begin

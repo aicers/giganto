@@ -39,7 +39,7 @@ use crate::{
     storage::{
         CustomerDataDeletion, CustomerDataDeletionStatus, CustomerDeletionJobStore, Database,
         deletion_coordination::{CustomerDeletionCoordinator, DeletionBlocked, DeletionGuard},
-        sensor_periods::{DeletionPeriod, STATISTICS_CF, SensorDeletionPeriods},
+        sensor_periods::{DeletionPeriod, JobSensorPeriods, STATISTICS_CF, SensorDeletionPeriods},
     },
 };
 #[cfg(feature = "cluster")]
@@ -522,6 +522,7 @@ fn local_customer_data_deletion_result(
     let mut service_fqdn_list = job.service_fqdn_list;
     service_fqdn_list.extend(
         db.sensor_deletion_periods(customer_id)?
+            .requested()
             .iter()
             .map(|target| target.sensor().to_string()),
     );
@@ -1059,7 +1060,7 @@ async fn delete_customer_data_locally(
                 targets,
                 provided_series_ids,
                 provided_endpoint_ids,
-                sensor_periods,
+                sensor_periods.into(),
             )
         };
 
@@ -1104,7 +1105,7 @@ async fn delete_customer_data_locally(
         in_progress.service_fqdn_list,
         in_progress.periodic_time_series_ids,
         endpoint_ids,
-        sensor_periods,
+        sensor_periods.to_delete(),
         endpoint_flows,
         ingest_sensors,
         runtime_ingest_sensors,
@@ -1135,7 +1136,7 @@ fn store_job(
     replaces_job: bool,
     job: &CustomerDataDeletion,
     endpoint_ids: &[Uuid],
-    sensor_periods: &[SensorDeletionPeriods],
+    sensor_periods: &JobSensorPeriods,
 ) -> AnyhowResult<()> {
     if endpoint_ids.is_empty() {
         db.delete_endpoint_deletion_job(customer_id)?;
@@ -1153,18 +1154,20 @@ fn store_job(
 /// The sensors and periods a `Failed` retry deletes: those stored with the
 /// failed job.
 ///
-/// The retry must name every one of those sensors with the same periods,
-/// however they are split. Whatever other sensors it names are ignored.
+/// The retry must name every one of those sensors with the periods first
+/// requested, however they are split. Whatever other sensors it names are
+/// ignored. If a restart interrupted the job before it failed, the periods
+/// without an end go on stopping where that restart made them stop.
 ///
 /// # Errors
 ///
 /// Returns an error if the request leaves out a sensor of the failed job or
 /// gives it other periods.
 fn retry_sensor_periods(
-    stored: &[SensorDeletionPeriods],
+    stored: &JobSensorPeriods,
     provided: &[SensorDeletionPeriods],
-) -> Result<Vec<SensorDeletionPeriods>> {
-    for target in stored {
+) -> Result<JobSensorPeriods> {
+    for target in stored.requested() {
         let sensor = target.sensor();
         match provided.iter().find(|other| other.sensor() == sensor) {
             None => {
@@ -1182,7 +1185,7 @@ fn retry_sensor_periods(
             Some(_) => {}
         }
     }
-    Ok(stored.to_vec())
+    Ok(stored.clone())
 }
 
 /// The endpoint IDs a `Failed` retry deletes: those stored with the failed
@@ -1828,13 +1831,12 @@ fn start_customer_deletion_worker(
 /// Recovery uses the stored targets, the endpoint IDs stored with the job
 /// among them, and does not relay the deletion request to peers. Those
 /// endpoints were blocked before the job was written, and the blocks are
-/// stored, so none of them can write again. A sensor period without an end
-/// ends at the job's `requested_at` instead, because the name can have been
-/// given to another customer's sensor since. After successful local cleanup,
-/// the optional notifier propagates the updated local sensor list. The
-/// returned tracked handle lets the recovery loop await this customer's
-/// terminal outcome before starting the next recovered customer under the
-/// batch's exclusive claim.
+/// stored, so none of them can write again. `sensor_periods` are those that
+/// [`Database::resume_sensor_deletion_periods`] returns, in which no period
+/// is left without an end. After successful local cleanup, the optional
+/// notifier propagates the updated local sensor list. The returned tracked
+/// handle lets the recovery loop await this customer's terminal outcome before
+/// starting the next recovered customer under the batch's exclusive claim.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start_customer_deletion_worker_from_stored_job(
     tracker: &TaskTracker,
@@ -1843,7 +1845,7 @@ pub(crate) fn start_customer_deletion_worker_from_stored_job(
     customer_id: u32,
     job: CustomerDataDeletion,
     endpoint_ids: Vec<Uuid>,
-    mut sensor_periods: Vec<SensorDeletionPeriods>,
+    sensor_periods: Vec<SensorDeletionPeriods>,
     endpoint_flows: Arc<EndpointFlows>,
     ingest_sensors: IngestSensors,
     runtime_ingest_sensors: RunTimeIngestSensors,
@@ -1851,9 +1853,6 @@ pub(crate) fn start_customer_deletion_worker_from_stored_job(
     stream_direct_channels: StreamDirectChannels,
     peer_notify: Option<Arc<Notify>>,
 ) -> Result<tokio::task::JoinHandle<DeletionOutcome>, SpawnError> {
-    for target in &mut sensor_periods {
-        target.end_at(job.requested_at);
-    }
     register_customer_deletion_worker(
         tracker,
         deletion_guard,
@@ -2140,7 +2139,7 @@ mod tests {
 
     use super::{
         CustomerDataDeletionRequestStatus, DeletionOutcome, ENDPOINT_RECORD_COLUMN_FAMILIES,
-        PIGLET_COLUMN_FAMILIES, REPRODUCE_COLUMN_FAMILIES, SensorDeletionPeriods,
+        JobSensorPeriods, PIGLET_COLUMN_FAMILIES, REPRODUCE_COLUMN_FAMILIES, SensorDeletionPeriods,
         SensorPeriodsInput, StringNumberI64, TimePeriodInput, WorkerOutcome,
         cleanup_runtime_for_targets, delete_customer_data_from_db, delete_customer_data_with,
         piglet_column_families_and_statistics, refuse_registration, restore_previous_job,
@@ -4971,7 +4970,11 @@ mod tests {
         assert_eq!(refused.errors.len(), 1);
         assert_eq!(job_status(&schema.db, NAMING_PERIODS), None);
         assert_eq!(
-            schema.db.sensor_deletion_periods(NAMING_PERIODS).unwrap(),
+            schema
+                .db
+                .sensor_deletion_periods(NAMING_PERIODS)
+                .unwrap()
+                .requested(),
             [],
             "the periods the refused request wrote must be undone"
         );
@@ -5997,7 +6000,10 @@ mod tests {
                 .await;
             assert_eq!(response.errors.len(), 1, "{named:?}");
             assert_eq!(job_status(&schema.db, 1), None);
-            assert_eq!(schema.db.sensor_deletion_periods(1).unwrap(), []);
+            assert_eq!(
+                schema.db.sensor_deletion_periods(1).unwrap().requested(),
+                []
+            );
         }
         no_relay.assert_async().await;
     }
@@ -6099,7 +6105,10 @@ mod tests {
             "{deleteCustomerData: NO_LOCAL_TARGET_ON_THIS_NODE}"
         );
         assert_eq!(job_status(&schema.db, 60), None);
-        assert_eq!(schema.db.sensor_deletion_periods(60).unwrap(), []);
+        assert_eq!(
+            schema.db.sensor_deletion_periods(60).unwrap().requested(),
+            []
+        );
 
         put_sensor_records(&schema.db, whole, &[10, 30]);
         put_sensor_records(&schema.db, by_period, &[30]);
@@ -6115,7 +6124,7 @@ mod tests {
         assert_eq!(completed.status, CustomerDataDeletionStatus::Succeeded);
         assert_eq!(completed.service_fqdn_list, [whole]);
         assert_eq!(
-            schema.db.sensor_deletion_periods(60).unwrap(),
+            schema.db.sensor_deletion_periods(60).unwrap().requested(),
             sensor_periods(&[(by_period, ends)])
         );
         assert_sensor_records(&schema.db, &[(by_period, &[30])]);
@@ -6142,7 +6151,7 @@ mod tests {
         };
         let store = schema.db.customer_deletion_job_store().unwrap();
         store.create(CUSTOMER, &failed).unwrap();
-        let periods = sensor_periods(&[(stored, &[(Some(10), Some(30))])]);
+        let periods = JobSensorPeriods::from(sensor_periods(&[(stored, &[(Some(10), Some(30))])]));
         schema
             .db
             .set_sensor_deletion_periods(CUSTOMER, &periods)
@@ -6203,14 +6212,17 @@ mod tests {
         let other = "piglet.node2.example.test";
         let schema = TestSchema::new_with_ingest_sensors(&[target, other]);
         put_sensor_records(&schema.db, other, &[10]);
-        let left = sensor_periods(&[(other, &[(None, None)])]);
+        let left = sensor_periods(&[(other, &[(None, None)])]).into();
         schema.db.set_sensor_deletion_periods(62, &left).unwrap();
 
         let response = schema
             .execute(&delete_customer_data_mutation(&[target], 62))
             .await;
         assert_eq!(response.data.to_string(), "{deleteCustomerData: ACCEPTED}");
-        assert_eq!(schema.db.sensor_deletion_periods(62).unwrap(), []);
+        assert_eq!(
+            schema.db.sensor_deletion_periods(62).unwrap().requested(),
+            []
+        );
         wait_for_terminal_job(&schema.db, 62).await;
         assert_sensor_records(&schema.db, &[(other, &[10])]);
     }
@@ -6321,7 +6333,7 @@ mod tests {
             assert_eq!(completed.status, CustomerDataDeletionStatus::Succeeded);
             assert_sensor_records(&node.db, &[(sensor, &[10, 30])]);
             assert_eq!(
-                node.db.sensor_deletion_periods(64).unwrap(),
+                node.db.sensor_deletion_periods(64).unwrap().requested(),
                 sensor_periods(&[(sensor, periods)])
             );
         }

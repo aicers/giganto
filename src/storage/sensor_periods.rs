@@ -89,6 +89,47 @@ impl SensorDeletionPeriods {
     }
 }
 
+/// The sensors and periods stored with a customer data deletion job.
+///
+/// The periods stay as requested, because a retry has to name the same ones.
+/// Where a restart made those without an end stop is kept beside them, so
+/// that no later attempt at the job deletes beyond it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct JobSensorPeriods {
+    requested: Vec<SensorDeletionPeriods>,
+    /// The time at which periods without an end stop, once a restart has
+    /// interrupted the job.
+    open_end: Option<i64>,
+}
+
+impl From<Vec<SensorDeletionPeriods>> for JobSensorPeriods {
+    fn from(requested: Vec<SensorDeletionPeriods>) -> Self {
+        Self {
+            requested,
+            open_end: None,
+        }
+    }
+}
+
+impl JobSensorPeriods {
+    /// Returns the sensors and periods as they were requested.
+    pub(crate) fn requested(&self) -> &[SensorDeletionPeriods] {
+        &self.requested
+    }
+
+    /// Returns the sensors and periods to delete: those requested, with the
+    /// periods without an end stopped where a restart made them stop.
+    pub(crate) fn to_delete(&self) -> Vec<SensorDeletionPeriods> {
+        let mut targets = self.requested.clone();
+        if let Some(time) = self.open_end {
+            for target in &mut targets {
+                target.end_at(time);
+            }
+        }
+        targets
+    }
+}
+
 impl Database {
     /// Deletes the records of `target`'s sensor in its periods from
     /// `cf_names`, by the time that follows the name in the key, and from the
@@ -167,16 +208,13 @@ impl Database {
     ///
     /// Returns an error if the column family cannot be read or the value
     /// cannot be decoded.
-    pub(crate) fn sensor_deletion_periods(
-        &self,
-        customer_id: u32,
-    ) -> Result<Vec<SensorDeletionPeriods>> {
+    pub(crate) fn sensor_deletion_periods(&self, customer_id: u32) -> Result<JobSensorPeriods> {
         let cf = self.get_cf_handle(SENSOR_DELETION_PERIODS_CF)?;
         self.db
             .get_pinned_cf(cf, customer_id.to_be_bytes())
             .context("cannot read the sensor periods of the customer deletion jobs")?
             .map_or_else(
-                || Ok(Vec::new()),
+                || Ok(JobSensorPeriods::default()),
                 |value| {
                     bincode::deserialize(&value).with_context(|| {
                         format!("invalid sensor periods of customer {customer_id}'s deletion job")
@@ -185,9 +223,9 @@ impl Database {
             )
     }
 
-    /// Stores `targets` as the sensors and periods of customer
-    /// `customer_id`'s data deletion job, replacing any stored; an empty list
-    /// leaves none stored.
+    /// Stores `periods` as the sensors and periods of customer
+    /// `customer_id`'s data deletion job, replacing any stored; naming no
+    /// sensor leaves none stored.
     ///
     /// # Errors
     ///
@@ -195,18 +233,46 @@ impl Database {
     pub(crate) fn set_sensor_deletion_periods(
         &self,
         customer_id: u32,
-        targets: &[SensorDeletionPeriods],
+        periods: &JobSensorPeriods,
     ) -> Result<()> {
         let cf = self.get_cf_handle(SENSOR_DELETION_PERIODS_CF)?;
         let key = customer_id.to_be_bytes();
-        if targets.is_empty() {
+        if periods.requested.is_empty() {
             self.db.delete_cf(cf, key)
         } else {
-            let value = bincode::serialize(targets)
+            let value = bincode::serialize(periods)
                 .context("cannot serialize the sensor periods of a customer deletion job")?;
             self.db.put_cf(cf, key, value)
         }
         .context("cannot write the sensor periods of a customer deletion job")
+    }
+
+    /// Returns the sensors and periods that customer `customer_id`'s data
+    /// deletion job, interrupted by a restart, still has to delete.
+    ///
+    /// A period without an end stops at the job's `requested_at`, because the
+    /// name can have been given to another customer's sensor since. That time
+    /// is stored before this returns, so a retry of the job, whose own
+    /// `requested_at` is later, stops there too; one stored by an earlier
+    /// restart is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the periods cannot be read or the time cannot be
+    /// stored.
+    pub(crate) fn resume_sensor_deletion_periods(
+        &self,
+        customer_id: u32,
+        requested_at: i64,
+    ) -> Result<Vec<SensorDeletionPeriods>> {
+        let mut periods = self.sensor_deletion_periods(customer_id)?;
+        if periods.open_end.is_none()
+            && periods.requested.iter().any(SensorDeletionPeriods::goes_on)
+        {
+            periods.open_end = Some(requested_at);
+            self.set_sensor_deletion_periods(customer_id, &periods)?;
+        }
+        Ok(periods.to_delete())
     }
 }
 
@@ -340,26 +406,65 @@ mod tests {
     #[test]
     fn a_jobs_periods_are_stored_replaced_and_forgotten() {
         let (dir, db) = open();
-        let targets = [
-            target("s1", &[(i64::MIN, Some(-1)), (3, None)]),
-            target("s2", &[(1, Some(2))]),
-        ];
-        assert_eq!(db.sensor_deletion_periods(7).unwrap(), []);
-        db.set_sensor_deletion_periods(7, &targets).unwrap();
+        let first = target("s1", &[(i64::MIN, Some(-1)), (3, None)]);
+        let second = target("s2", &[(1, Some(2))]);
+        let both = JobSensorPeriods::from(vec![first, second.clone()]);
+        let one = JobSensorPeriods::from(vec![second]);
+        let none = JobSensorPeriods::default();
+        assert_eq!(db.sensor_deletion_periods(7).unwrap(), none);
+        db.set_sensor_deletion_periods(7, &both).unwrap();
         db.shutdown().unwrap();
         drop(db);
 
         let db = Database::open(dir.path(), &DbOptions::default()).expect("reopen");
-        assert_eq!(db.sensor_deletion_periods(7).unwrap(), targets);
-        assert_eq!(db.sensor_deletion_periods(8).unwrap(), []);
-        db.set_sensor_deletion_periods(7, &targets[1..]).unwrap();
-        assert_eq!(db.sensor_deletion_periods(7).unwrap(), targets[1..]);
-        db.set_sensor_deletion_periods(7, &[]).unwrap();
-        assert_eq!(db.sensor_deletion_periods(7).unwrap(), []);
+        assert_eq!(db.sensor_deletion_periods(7).unwrap(), both);
+        assert_eq!(db.sensor_deletion_periods(8).unwrap(), none);
+        db.set_sensor_deletion_periods(7, &one).unwrap();
+        assert_eq!(db.sensor_deletion_periods(7).unwrap(), one);
+        db.set_sensor_deletion_periods(7, &none).unwrap();
+        assert_eq!(db.sensor_deletion_periods(7).unwrap(), none);
 
         db.put_cf_for_test(SENSOR_DELETION_PERIODS_CF, &9_u32.to_be_bytes(), &[1])
             .unwrap();
         assert!(db.sensor_deletion_periods(9).is_err());
+        assert!(db.resume_sensor_deletion_periods(9, 1).is_err());
+    }
+
+    #[test]
+    fn the_first_restart_decides_where_open_periods_stop() {
+        let (_dir, db) = open();
+        let requested = vec![target("s1", &[(3, None)]), target("s2", &[(1, Some(20))])];
+        let stopped = [
+            target("s1", &[(3, Some(9))]),
+            target("s2", &[(1, Some(20))]),
+        ];
+        let periods = JobSensorPeriods::from(requested.clone());
+        assert_eq!(periods.to_delete(), requested);
+        db.set_sensor_deletion_periods(7, &periods).unwrap();
+        // A retry in between has moved the job's request time on.
+        for requested_at in [9, 15] {
+            assert_eq!(
+                db.resume_sensor_deletion_periods(7, requested_at).unwrap(),
+                stopped
+            );
+            let stored = db.sensor_deletion_periods(7).unwrap();
+            assert_eq!(stored.requested(), requested);
+            assert_eq!(stored.to_delete(), stopped);
+        }
+
+        // Nothing is stored for a job without a period to stop.
+        let ended = JobSensorPeriods::from(requested[1..].to_vec());
+        db.set_sensor_deletion_periods(8, &ended).unwrap();
+        assert_eq!(
+            db.resume_sensor_deletion_periods(8, 9).unwrap(),
+            requested[1..]
+        );
+        assert_eq!(db.sensor_deletion_periods(8).unwrap(), ended);
+        assert_eq!(db.resume_sensor_deletion_periods(9, 9).unwrap(), []);
+        assert_eq!(
+            db.sensor_deletion_periods(9).unwrap(),
+            JobSensorPeriods::default()
+        );
     }
 
     #[test]
