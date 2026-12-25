@@ -4,6 +4,23 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.43.0](https://github.com/aicers/giganto/compare/0.42.0...0.43.0) - 2026-12-25
+
+### Added
+
+- limit how many records a network query scans, resume it where it stopped, and list a sensor's recent capture origins ([#2177](https://github.com/aicers/giganto/pull/2177))
+- return the Community ID and a one-way mark of network records, and filter by Community ID, detections and direction ([#2178](https://github.com/aicers/giganto/pull/2178))
+- [**breaking**] refuse cluster nodes of an earlier release ([#2175](https://github.com/aicers/giganto/pull/2175))
+- filter network queries by protocol, VLAN, capture channel and frame bytes ([#2167](https://github.com/aicers/giganto/pull/2167))
+
+### Fixed
+
+- deliver PCAP extraction requests to sensors connected to another node of the cluster ([#2166](https://github.com/aicers/giganto/pull/2166))
+
+### Other
+
+- *(deps)* update Cargo.lock ([#2186](https://github.com/aicers/giganto/pull/2186))
+
 ## [0.42.0](https://github.com/aicers/giganto/compare/0.41.0...0.42.0) - 2026-12-24
 
 ### Added
