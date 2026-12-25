@@ -4,6 +4,7 @@ query BootpRawEvents(
   $before: String
   $first: Int
   $last: Int
+  $scanLimit: Int
 ) {
   bootpRawEvents(
     filter: $filter
@@ -11,7 +12,10 @@ query BootpRawEvents(
     before: $before
     first: $first
     last: $last
+    scanLimit: $scanLimit
   ) {
+    scanCursor
+    scannedTo
     pageInfo {
       hasPreviousPage
       hasNextPage

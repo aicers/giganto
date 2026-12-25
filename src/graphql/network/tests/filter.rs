@@ -71,8 +71,8 @@ const FIXED_PROTOS: [(&str, Option<u8>); 8] = [
 ];
 
 /// The variants a filter returns.
-struct Case {
-    filter: &'static str,
+pub(super) struct Case {
+    pub(super) filter: &'static str,
     /// Those of the kinds that store a protocol number and frame byte counts.
     counted: &'static [usize],
     /// Those of the kinds in `FIXED_PROTOS`.
@@ -87,7 +87,7 @@ enum Fixed {
     Protos(&'static [u8], &'static [usize]),
 }
 
-const ALL: &[usize] = &[0, 1, 2, 3, 4, 5, 6];
+pub(super) const ALL: &[usize] = &[0, 1, 2, 3, 4, 5, 6];
 
 const CASES: &[Case] = &[
     // No condition, spelled in both ways.
@@ -215,7 +215,7 @@ const CASES: &[Case] = &[
     .with_fixed(&[6], &[0, 2, 4, 6]),
 ];
 
-const fn same(filter: &'static str, variants: &'static [usize]) -> Case {
+pub(super) const fn same(filter: &'static str, variants: &'static [usize]) -> Case {
     Case {
         filter,
         counted: variants,
@@ -223,7 +223,7 @@ const fn same(filter: &'static str, variants: &'static [usize]) -> Case {
     }
 }
 
-const fn bytes(filter: &'static str, counted: &'static [usize]) -> Case {
+pub(super) const fn bytes(filter: &'static str, counted: &'static [usize]) -> Case {
     Case {
         filter,
         counted,
@@ -231,7 +231,11 @@ const fn bytes(filter: &'static str, counted: &'static [usize]) -> Case {
     }
 }
 
-const fn protos(filter: &'static str, counted: &'static [usize], fixed: &'static [u8]) -> Case {
+pub(super) const fn protos(
+    filter: &'static str,
+    counted: &'static [usize],
+    fixed: &'static [u8],
+) -> Case {
     Case {
         filter,
         counted,
@@ -265,7 +269,7 @@ impl Case {
     }
 
     /// Returns the cursors `kind`'s own query returns for the filter.
-    fn cursors(&self, sensor: &str, kind: &str) -> Vec<String> {
+    pub(super) fn cursors(&self, sensor: &str, kind: &str) -> Vec<String> {
         self.variants(kind)
             .iter()
             .map(|index| cursor(sensor, *index))
@@ -273,7 +277,7 @@ impl Case {
     }
 
     /// Returns the cursors `networkRawEvents` returns for the filter.
-    fn union_cursors(&self, sensor: &str) -> Vec<String> {
+    pub(super) fn union_cursors(&self, sensor: &str) -> Vec<String> {
         ALL.iter()
             .flat_map(|index| {
                 KIND_NUMBERS
@@ -285,7 +289,7 @@ impl Case {
     }
 }
 
-fn time(index: usize) -> i64 {
+pub(super) fn time(index: usize) -> i64 {
     FIXED_TIME1_NANOS + i64::try_from(index).unwrap()
 }
 
@@ -300,7 +304,7 @@ pub(super) fn root(kind: &str) -> String {
 }
 
 /// Stores every variant of every kind.
-fn store_variants(db: &Database, sensor: &str) {
+pub(super) fn store_variants(db: &Database, sensor: &str) {
     for (index, variant) in VARIANTS.iter().enumerate() {
         let key = key(sensor, time(index));
         let addr: IpAddr = variant.addr.parse().unwrap();

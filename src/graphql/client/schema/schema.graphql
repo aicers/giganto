@@ -61,6 +61,17 @@ type ArpRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [ArpRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -226,6 +237,17 @@ type BootpRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [BootpRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -272,6 +294,41 @@ input CaptureChannel {
 	channel tag, not those with any.
 	"""
 	channelVlan: Int
+}
+
+"""
+A point where a sensor captured traffic.
+"""
+type CaptureOrigin {
+	"""
+	Device name of the input port, empty when none.
+	"""
+	inputPort: String!
+	"""
+	VLAN ID the sensor reads as a channel tag, or `null` when there is no
+	channel tag.
+	"""
+	channelVlan: Int
+	"""
+	Latest storage-key time of a record captured there.
+	"""
+	lastSeen: DateTime!
+}
+
+"""
+The capture points found in the `Conn` records of a sensor.
+"""
+type CaptureOrigins {
+	"""
+	Each distinct pair of input port and channel VLAN once, latest first.
+	"""
+	origins: [CaptureOrigin!]!
+	"""
+	`null` when the whole time range was scanned. Otherwise the scan stopped
+	at `scanLimit`, and this is the storage-key time of the last record
+	scanned.
+	"""
+	scannedTo: DateTime
 }
 
 type Config {
@@ -464,6 +521,17 @@ type ConnRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [ConnRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -742,6 +810,17 @@ type DceRpcRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [DceRpcRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -1057,6 +1136,17 @@ type DhcpRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [DhcpRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -1337,6 +1427,17 @@ type Dhcpv6RawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [Dhcpv6RawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -1668,6 +1769,17 @@ type DnsRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [DnsRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -3060,6 +3172,17 @@ type FtpRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [FtpRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -3308,6 +3431,17 @@ type HttpRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [HttpRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -3443,6 +3577,17 @@ type IcmpRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [IcmpRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -3727,6 +3872,17 @@ type KerberosRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [KerberosRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -3883,6 +4039,17 @@ type LdapRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [LdapRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -4005,6 +4172,17 @@ type LlmnrRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [LlmnrRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -4214,6 +4392,17 @@ type MalformedDnsRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [MalformedDnsRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -4336,6 +4525,17 @@ type MdnsRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [MdnsRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -4481,6 +4681,17 @@ type MqttRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [MqttRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -4732,6 +4943,17 @@ type NbnsRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [NbnsRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -4955,6 +5177,17 @@ type NdpRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [NdpRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -5228,6 +5461,17 @@ type NetworkRawEventsConnection {
 	A list of nodes.
 	"""
 	nodes: [NetworkRawEvents!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -5357,6 +5601,17 @@ type NfsRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [NfsRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -5498,6 +5753,17 @@ type NtlmRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [NtlmRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -5918,56 +6184,64 @@ type Query {
 	"""
 	logRawEvents(filter: LogFilter!, after: String, before: String, first: Int, last: Int): LogRawEventConnection!
 	opLogRawEvents(filter: OpLogFilter!, after: String, before: String, first: Int, last: Int): OpLogRawEventConnection!
-	connRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): ConnRawEventConnection!
-	dnsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): DnsRawEventConnection!
-	malformedDnsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): MalformedDnsRawEventConnection!
-	httpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): HttpRawEventConnection!
-	rdpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): RdpRawEventConnection!
-	smtpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): SmtpRawEventConnection!
-	ntlmRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): NtlmRawEventConnection!
-	kerberosRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): KerberosRawEventConnection!
-	sshRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): SshRawEventConnection!
-	dceRpcRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): DceRpcRawEventConnection!
-	ftpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): FtpRawEventConnection!
-	mqttRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): MqttRawEventConnection!
-	ldapRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): LdapRawEventConnection!
-	tlsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): TlsRawEventConnection!
-	smbRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): SmbRawEventConnection!
-	nfsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): NfsRawEventConnection!
-	bootpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): BootpRawEventConnection!
-	dhcpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): DhcpRawEventConnection!
-	arpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): ArpRawEventConnection!
+	connRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): ConnRawEventConnection!
+	dnsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): DnsRawEventConnection!
+	malformedDnsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): MalformedDnsRawEventConnection!
+	httpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): HttpRawEventConnection!
+	rdpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): RdpRawEventConnection!
+	smtpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): SmtpRawEventConnection!
+	ntlmRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): NtlmRawEventConnection!
+	kerberosRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): KerberosRawEventConnection!
+	sshRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): SshRawEventConnection!
+	dceRpcRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): DceRpcRawEventConnection!
+	ftpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): FtpRawEventConnection!
+	mqttRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): MqttRawEventConnection!
+	ldapRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): LdapRawEventConnection!
+	tlsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): TlsRawEventConnection!
+	smbRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): SmbRawEventConnection!
+	nfsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): NfsRawEventConnection!
+	bootpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): BootpRawEventConnection!
+	dhcpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): DhcpRawEventConnection!
+	arpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): ArpRawEventConnection!
 	"""
 	Returns paginated fingerprints of the first SYN without ACK in each TCP flow.
 	"""
-	tcpSynRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): TcpSynRawEventConnection!
+	tcpSynRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): TcpSynRawEventConnection!
 	"""
 	Returns paginated LLMNR messages matching the network filter.
 	"""
-	llmnrRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): LlmnrRawEventConnection!
+	llmnrRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): LlmnrRawEventConnection!
 	"""
 	Returns paginated mDNS messages matching the network filter.
 	"""
-	mdnsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): MdnsRawEventConnection!
+	mdnsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): MdnsRawEventConnection!
 	"""
 	Returns paginated NBNS messages matching the network filter.
 	"""
-	nbnsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): NbnsRawEventConnection!
+	nbnsRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): NbnsRawEventConnection!
 	"""
 	Returns paginated SSDP messages matching the network filter.
 	"""
-	ssdpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): SsdpRawEventConnection!
+	ssdpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): SsdpRawEventConnection!
 	"""
 	Returns paginated `IPv6` neighbor discovery packets matching the network filter.
 	"""
-	ndpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): NdpRawEventConnection!
+	ndpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): NdpRawEventConnection!
 	"""
 	Returns paginated `DHCPv6` messages, including their relay layers and scoped options.
 	"""
-	dhcpv6RawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): Dhcpv6RawEventConnection!
-	radiusRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): RadiusRawEventConnection!
-	icmpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): IcmpRawEventConnection!
-	networkRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int): NetworkRawEventsConnection!
+	dhcpv6RawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): Dhcpv6RawEventConnection!
+	radiusRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): RadiusRawEventConnection!
+	icmpRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): IcmpRawEventConnection!
+	networkRawEvents(filter: NetworkFilter!, after: String, before: String, first: Int, last: Int, scanLimit: Int): NetworkRawEventsConnection!
+	"""
+	Lists the capture points that the latest `Conn` records of a sensor
+	were captured at, by when each was last seen, latest first.
+	
+	It reads at most `scanLimit` records, which must be at least 1, from the
+	latest one backward.
+	"""
+	captureOrigins(sensor: String!, time: TimeRange!, scanLimit: Int!): CaptureOrigins!
 	searchConnRawEvents(filter: SearchFilter!): [DateTime!]!
 	searchDnsRawEvents(filter: SearchFilter!): [DateTime!]!
 	searchMalformedDnsRawEvents(filter: SearchFilter!): [DateTime!]!
@@ -6383,6 +6657,17 @@ type RadiusRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [RadiusRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -6554,6 +6839,17 @@ type RdpRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [RdpRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -7052,6 +7348,17 @@ type SmbRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [SmbRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -7208,6 +7515,17 @@ type SmtpRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [SmtpRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -7324,6 +7642,17 @@ type SsdpRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [SsdpRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -7497,6 +7826,17 @@ type SshRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [SshRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -7815,6 +8155,17 @@ type TcpSynRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [TcpSynRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """
@@ -8080,6 +8431,17 @@ type TlsRawEventConnection {
 	A list of nodes.
 	"""
 	nodes: [TlsRawEvent!]!
+	"""
+	Cursor of the last record scanned when the query stopped at `scanLimit`,
+	otherwise `null`. Pass it to `after`, or to `before` when scanning
+	backward, to go on with the next record.
+	"""
+	scanCursor: String
+	"""
+	Storage-key time of the last record scanned when the query stopped at
+	`scanLimit`, otherwise `null`.
+	"""
+	scannedTo: DateTime
 }
 
 """

@@ -1,0 +1,10 @@
+query CaptureOrigins($sensor: String!, $time: TimeRange!, $scanLimit: Int!) {
+  captureOrigins(sensor: $sensor, time: $time, scanLimit: $scanLimit) {
+    origins {
+      inputPort
+      channelVlan
+      lastSeen
+    }
+    scannedTo
+  }
+}

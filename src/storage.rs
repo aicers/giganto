@@ -2134,6 +2134,8 @@ pub type KeyValue<T> = (Box<[u8]>, T);
 /// The result of looking up one key: its value if stored, or the lookup error.
 pub type CheckedValue = Result<Option<Vec<u8>>, rocksdb::Error>;
 pub type RawValue = (Box<[u8]>, Box<[u8]>);
+/// The key of a record that was read, and the record if it matched.
+pub(crate) type ScannedValue<T> = (Box<[u8]>, Option<T>);
 
 #[cfg(test)]
 thread_local! {
@@ -2199,6 +2201,57 @@ impl<T, F: RawEventFilter> Drop for FilteredIter<'_, T, F> {
     }
 }
 
+impl<T, F: RawEventFilter> FilteredIter<'_, T, F>
+where
+    T: DeserializeOwned + EventFilter,
+{
+    /// Reads the next stored record, whether it matches the filter or not.
+    ///
+    /// Returns its key, and the record itself only if it can be decoded and
+    /// matches the filter, so that a caller can count every record read.
+    pub(crate) fn scan_next(&mut self) -> Option<Result<ScannedValue<T>, rocksdb::Error>> {
+        #[cfg(test)]
+        let injected = FILTERED_ITER_ERROR.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|(_, after_record, target)| {
+                target.is_none_or(|target| target == std::any::type_name::<T>())
+                    && (!after_record || self.returned_record)
+            }) {
+                slot.take().map(|(error, _, _)| error)
+            } else {
+                None
+            }
+        });
+        #[cfg(not(test))]
+        let injected: Option<rocksdb::Error> = None;
+        let item = if let Some(error) = injected {
+            Err(error)
+        } else {
+            self.inner.next()?
+        };
+        let (key, value) = match item {
+            Ok(item) => item,
+            Err(error) => return Some(Err(error)),
+        };
+        let Ok(value) = bincode::deserialize::<T>(&value) else {
+            self.skipped += 1;
+            if self.skipped_sensor.is_none() {
+                let sensor = key.split(|&byte| byte == 0).next().unwrap_or_default();
+                self.skipped_sensor = Some(String::from_utf8_lossy(sensor).into_owned());
+            }
+            return Some(Ok((key, None)));
+        };
+        if !self.filter.matches(&key, &value) {
+            return Some(Ok((key, None)));
+        }
+        #[cfg(test)]
+        {
+            self.returned_record = true;
+        }
+        Some(Ok((key, Some(value))))
+    }
+}
+
 impl<T, F: RawEventFilter> Iterator for FilteredIter<'_, T, F>
 where
     T: DeserializeOwned + EventFilter,
@@ -2207,44 +2260,10 @@ where
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            #[cfg(test)]
-            let injected = FILTERED_ITER_ERROR.with(|slot| {
-                let mut slot = slot.borrow_mut();
-                if slot.as_ref().is_some_and(|(_, after_record, target)| {
-                    target.is_none_or(|target| target == std::any::type_name::<T>())
-                        && (!after_record || self.returned_record)
-                }) {
-                    slot.take().map(|(error, _, _)| error)
-                } else {
-                    None
-                }
-            });
-            #[cfg(not(test))]
-            let injected: Option<rocksdb::Error> = None;
-            let item = if let Some(error) = injected {
-                Err(error)
-            } else {
-                self.inner.next()?
-            };
-            let (key, value) = match item {
-                Ok(item) => item,
+            match self.scan_next()? {
+                Ok((key, Some(value))) => return Some(Ok((key, value))),
+                Ok((_, None)) => {}
                 Err(error) => return Some(Err(error)),
-            };
-            let Ok(value) = bincode::deserialize::<T>(&value) else {
-                self.skipped += 1;
-                if self.skipped_sensor.is_none() {
-                    let sensor = key.split(|&byte| byte == 0).next().unwrap_or_default();
-                    self.skipped_sensor = Some(String::from_utf8_lossy(sensor).into_owned());
-                }
-                continue;
-            };
-            let elem = (key, value);
-            if self.filter.matches(&elem.0, &elem.1) {
-                #[cfg(test)]
-                {
-                    self.returned_record = true;
-                }
-                return Some(Ok(elem));
             }
         }
     }

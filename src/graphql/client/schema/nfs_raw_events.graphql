@@ -4,6 +4,7 @@ query NfsRawEvents(
   $before: String
   $first: Int
   $last: Int
+  $scanLimit: Int
 ) {
   nfsRawEvents(
     filter: $filter
@@ -11,7 +12,10 @@ query NfsRawEvents(
     before: $before
     first: $first
     last: $last
+    scanLimit: $scanLimit
   ) {
+    scanCursor
+    scannedTo
     pageInfo {
       hasPreviousPage
       hasNextPage

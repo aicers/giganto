@@ -4,6 +4,7 @@ query NdpRawEvents(
   $before: String
   $first: Int
   $last: Int
+  $scanLimit: Int
 ) {
   ndpRawEvents(
     filter: $filter
@@ -11,7 +12,10 @@ query NdpRawEvents(
     before: $before
     first: $first
     last: $last
+    scanLimit: $scanLimit
   ) {
+    scanCursor
+    scannedTo
     pageInfo {
       hasPreviousPage
       hasNextPage

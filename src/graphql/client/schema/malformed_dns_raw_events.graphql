@@ -4,6 +4,7 @@ query MalformedDnsRawEvents(
   $before: String
   $first: Int
   $last: Int
+  $scanLimit: Int
 ) {
   malformedDnsRawEvents(
     filter: $filter
@@ -11,7 +12,10 @@ query MalformedDnsRawEvents(
     before: $before
     first: $first
     last: $last
+    scanLimit: $scanLimit
   ) {
+    scanCursor
+    scannedTo
     pageInfo {
       hasPreviousPage
       hasNextPage

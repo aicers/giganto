@@ -36,6 +36,15 @@ pub struct SysmonEvents;
 )]
 pub struct ConnRawEvents;
 
+/// A cluster query for the capture points of a sensor.
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/capture_origins.graphql",
+    response_derives = "Clone, PartialEq"
+)]
+pub struct CaptureOrigins;
+
 #[derive(GraphQLQuery)]
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",

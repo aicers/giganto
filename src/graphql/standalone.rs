@@ -73,7 +73,8 @@ macro_rules! paged_events_in_cluster {
      $variables_type:ty,
      $response_data_type:path,
      $field_name:ident
-     $(, with_extra_query_args ($($query_arg:tt := $query_arg_from:expr),* ))? ) => {{ $handler($ctx, $filter, $after, $before, $first, $last).await }};
+     $(, with_extra_query_args ($($query_arg:tt := $query_arg_from:expr),* ))?
+     $(, with_scan_limit ($scan_limit:expr))? ) => {{ $handler($ctx, $filter, $after, $before, $first, $last $(, $scan_limit)?).await }};
 }
 pub(crate) use paged_events_in_cluster;
 
