@@ -541,3 +541,23 @@ async fn limits_without_a_node_in_charge_return_an_empty_page() {
         assert_eq!((page.flags, page.stop), ((false, false), None));
     }
 }
+
+/// An answer without data has no records and does not say that a scan stopped.
+#[cfg(feature = "cluster")]
+#[tokio::test]
+async fn a_peer_s_answer_without_data_is_an_empty_page() {
+    let mut server = mockito::Server::new_async().await;
+    let mock = server
+        .mock("POST", "/graphql")
+        .with_body(r#"{"data": null}"#)
+        .expect(2)
+        .create_async()
+        .await;
+    let schema = TestSchema::new_with_graphql_peer(server.socket_address().port());
+    for root in ["connRawEvents", "networkRawEvents"] {
+        let page = page(&schema, root, "src 2", "", "scanLimit: 1", true).await;
+        assert_eq!(page.cursors, [""; 0]);
+        assert_eq!((page.flags, page.stop), ((false, false), None));
+    }
+    mock.assert_async().await;
+}

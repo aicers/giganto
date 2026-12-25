@@ -195,3 +195,53 @@ async fn forwarded_capture_origins_are_the_peer_s() {
     let empty = json!({"captureOrigins": {"origins": [], "scannedTo": null}});
     assert_eq!(unknown, empty);
 }
+
+/// Asks a relay whose peer in charge of the sensor always answers `body`.
+#[cfg(feature = "cluster")]
+async fn relay_answer(body: &str) -> async_graphql::Response {
+    let mut server = mockito::Server::new_async().await;
+    let mock = server
+        .mock("POST", "/graphql")
+        .with_body(body)
+        .create_async()
+        .await;
+    let port = server.socket_address().port();
+    let schema = TestSchema::new_with_graphql_peer(port);
+    let response = schema.execute(&query("src 2", "", 1)).await;
+    mock.assert_async().await;
+    response
+}
+
+#[cfg(feature = "cluster")]
+#[tokio::test]
+async fn a_peer_s_answer_without_data_has_no_origins() {
+    let response = relay_answer(r#"{"data": null}"#).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert_eq!(
+        response.data.into_json().unwrap(),
+        json!({"captureOrigins": {"origins": [], "scannedTo": null}})
+    );
+}
+
+/// A tag that no record can hold is an error, not a pair with another tag.
+#[cfg(feature = "cluster")]
+#[tokio::test]
+async fn a_peer_s_tag_out_of_range_is_refused() {
+    let answer = |tag: i64| {
+        json!({"data": {"captureOrigins": {
+            "origins": [{
+                "inputPort": "eth0",
+                "channelVlan": tag,
+                "lastSeen": "2020-01-01T00:00:01Z",
+            }],
+            "scannedTo": null,
+        }}})
+        .to_string()
+    };
+    let accepted = relay_answer(&answer(u16::MAX.into())).await;
+    assert!(accepted.errors.is_empty(), "{:?}", accepted.errors);
+    for tag in [-1, i64::from(u16::MAX) + 1] {
+        let response = relay_answer(&answer(tag)).await;
+        assert_eq!(response.errors.len(), 1, "{tag}");
+    }
+}
