@@ -16,6 +16,7 @@ use crate::graphql::{
 };
 use crate::storage::RawEventStore;
 
+mod filter;
 pub(crate) mod ndp;
 pub(crate) mod record_format;
 
@@ -6659,6 +6660,12 @@ fn network_filter_matches_all_fields() {
             start: Some(1500),
             end: Some(2500),
         }),
+        protos: None,
+        vlans: None,
+        channels: None,
+        orig_l2_bytes: None,
+        resp_l2_bytes: None,
+        total_l2_bytes: None,
     };
 
     let ok = filter

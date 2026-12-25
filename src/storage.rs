@@ -2239,18 +2239,7 @@ where
                 continue;
             };
             let elem = (key, value);
-            if let Ok(true) = self.filter.check(
-                elem.1.orig_addr(),
-                elem.1.resp_addr(),
-                elem.1.orig_port(),
-                elem.1.resp_port(),
-                elem.1.log_level(),
-                elem.1.log_contents(),
-                elem.1.text(),
-                elem.1.sensor(),
-                elem.1.agent_id(),
-                elem.1.service_name(),
-            ) {
+            if self.filter.matches(&elem.1) {
                 #[cfg(test)]
                 {
                     self.returned_record = true;

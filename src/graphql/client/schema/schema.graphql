@@ -228,6 +228,38 @@ type BootpRawEventEdge {
 	cursor: String!
 }
 
+"""
+Byte count range filter.
+
+Range semantics:
+- `min` and `max` are both inclusive.
+- Omitting `min` means the range is unbounded below.
+- Omitting `max` means the range is unbounded above.
+"""
+input ByteRange {
+	min: StringNumberU64
+	max: StringNumberU64
+}
+
+"""
+Capture channel filter.
+
+It matches the records whose input port and channel VLAN both equal the
+given ones.
+"""
+input CaptureChannel {
+	"""
+	Device name of the input port. An empty string matches the records
+	without an input port.
+	"""
+	inputPort: String!
+	"""
+	VLAN ID of the channel tag. `null` matches the records without a
+	channel tag, not those with any.
+	"""
+	channelVlan: Int
+}
+
 type Config {
 	ingestSrvAddr: String!
 	publishSrvAddr: String!
@@ -4913,6 +4945,9 @@ type NetworkConnectionEventEdge {
 
 """
 Filter options for network queries.
+
+A record matches when it meets every condition. A condition that is `null`
+or left out is no condition, whereas an empty list matches no record.
 """
 input NetworkFilter {
 	time: TimeRange
@@ -4921,6 +4956,36 @@ input NetworkFilter {
 	respAddr: IpRange
 	origPort: PortRange
 	respPort: PortRange
+	"""
+	Transport protocol numbers, any of which may match. The kinds without a
+	`proto` field have a fixed number: 6 for TCP SYN, 17 for mDNS, LLMNR,
+	NBNS, SSDP and `DHCPv6`, and 58 for NDP. ARP never matches.
+	"""
+	protos: [Int!]
+	"""
+	VLAN IDs of the original network, any of which may match. A record
+	without a VLAN never matches.
+	"""
+	vlans: [Int!]
+	"""
+	Capture channels, any of which may match.
+	"""
+	channels: [CaptureChannel!]
+	"""
+	Frame bytes the source sent. ARP, NDP, TCP SYN, mDNS, LLMNR, NBNS, SSDP
+	and `DHCPv6` records have no frame byte counts and never match a byte
+	condition, even one without bounds.
+	"""
+	origL2Bytes: ByteRange
+	"""
+	Frame bytes the destination sent, for the same kinds as `origL2Bytes`.
+	"""
+	respL2Bytes: ByteRange
+	"""
+	Sum of the frame bytes both sides sent, for the same kinds as
+	`origL2Bytes`.
+	"""
+	totalL2Bytes: ByteRange
 }
 
 union NetworkRawEvents = ConnRawEvent | DnsRawEvent | MalformedDnsRawEvent | HttpRawEvent | RdpRawEvent | NtlmRawEvent | KerberosRawEvent | SshRawEvent | DceRpcRawEvent | FtpRawEvent | MqttRawEvent | LdapRawEvent | TlsRawEvent | SmbRawEvent | NfsRawEvent | SmtpRawEvent | BootpRawEvent | DhcpRawEvent | RadiusRawEvent | IcmpRawEvent | ArpRawEvent | TcpSynRawEvent | Dhcpv6RawEvent | MdnsRawEvent | LlmnrRawEvent | NbnsRawEvent | SsdpRawEvent | NdpRawEvent

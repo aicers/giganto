@@ -925,6 +925,22 @@ pub(crate) use impl_from_giganto_range_structs_for_graphql_client;
 macro_rules! impl_from_giganto_network_filter_for_graphql_client {
     ($($autogen_mod:ident),*) => {
         $(
+            impl From<crate::graphql::ByteRange> for $autogen_mod::ByteRange {
+                fn from(range: crate::graphql::ByteRange) -> Self {
+                    Self {
+                        min: range.min,
+                        max: range.max,
+                    }
+                }
+            }
+            impl From<crate::graphql::CaptureChannel> for $autogen_mod::CaptureChannel {
+                fn from(channel: crate::graphql::CaptureChannel) -> Self {
+                    Self {
+                        input_port: channel.input_port,
+                        channel_vlan: channel.channel_vlan.map(Into::into),
+                    }
+                }
+            }
             impl From<NetworkFilter> for $autogen_mod::NetworkFilter {
                 fn from(filter: NetworkFilter) -> Self {
                     Self {
@@ -934,6 +950,18 @@ macro_rules! impl_from_giganto_network_filter_for_graphql_client {
                         resp_addr: filter.resp_addr.map(Into::into),
                         orig_port: filter.orig_port.map(Into::into),
                         resp_port: filter.resp_port.map(Into::into),
+                        protos: filter
+                            .protos
+                            .map(|protos| protos.into_iter().map(Into::into).collect()),
+                        vlans: filter
+                            .vlans
+                            .map(|vlans| vlans.into_iter().map(Into::into).collect()),
+                        channels: filter
+                            .channels
+                            .map(|channels| channels.into_iter().map(Into::into).collect()),
+                        orig_l2_bytes: filter.orig_l2_bytes.map(Into::into),
+                        resp_l2_bytes: filter.resp_l2_bytes.map(Into::into),
+                        total_l2_bytes: filter.total_l2_bytes.map(Into::into),
                     }
                 }
             }

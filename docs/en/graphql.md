@@ -44,6 +44,73 @@ different tags, the values are those of the first packet.
 In JSON exports, `input_port`, `channel_vlan` and `vlan` are the last three
 top-level keys of every network record. In CSV they are the last three columns.
 
+### Filtering network records
+
+Every query that takes a `NetworkFilter`, including `networkRawEvents`, accepts
+these conditions besides the sensor, time, address and port ones. They apply in
+the same way when the query is forwarded to a cluster peer.
+
+| Field | Type | A record matches when |
+| --- | --- | --- |
+| `protos` | `[Int!]`, 0 to 255 | its transport protocol number is listed |
+| `vlans` | `[Int!]`, 0 to 65535 | its `vlan` is listed |
+| `channels` | `[CaptureChannel!]` | one entry equals its capture channel |
+| `origL2Bytes` | `ByteRange` | its `origL2Bytes` is in the range |
+| `respL2Bytes` | `ByteRange` | its `respL2Bytes` is in the range |
+| `totalL2Bytes` | `ByteRange` | the sum of the two is in the range |
+
+- A record must meet every condition given. Within one list, any value may
+  match.
+- A condition that is `null` or left out is no condition. An empty list matches
+  no record.
+- A `CaptureChannel` has `inputPort` (`String!`) and `channelVlan` (`Int`), and
+  matches when both equal the record's. A `channelVlan` that is `null` or left
+  out means no channel tag, not any. An empty `inputPort` matches records
+  without an input port.
+- A `ByteRange` has `min` and `max` (`StringNumberU64`). Both are inclusive,
+  unlike the `end` of the time, address and port ranges, and a bound left out is
+  open. A sum above the largest `StringNumberU64` value is within no `max`.
+- Values are compared as stored. Records imported from Zeek carry 0 as their
+  frame bytes, so any `min` above 0 leaves them out.
+
+Some records lack a value that a condition needs:
+
+- `protos` compares the kinds without a `proto` field by a fixed number:
+  `TcpSynRawEvent` by 6; `MdnsRawEvent`, `LlmnrRawEvent`, `NbnsRawEvent`,
+  `SsdpRawEvent` and `Dhcpv6RawEvent` by 17; and `NdpRawEvent` by 58.
+  `ArpRawEvent` never matches.
+- `vlans` never matches a record without a VLAN.
+- `origL2Bytes`, `respL2Bytes` and `totalL2Bytes` never match the kinds without
+  frame byte counts, even when both bounds are open: `ArpRawEvent`,
+  `NdpRawEvent`, `TcpSynRawEvent`, `MdnsRawEvent`, `LlmnrRawEvent`,
+  `NbnsRawEvent`, `SsdpRawEvent` and `Dhcpv6RawEvent`.
+
+This query returns the TCP and UDP records of two channels, one of them without
+a channel tag, that carried at least 1 GB:
+
+```graphql
+{
+  networkRawEvents(
+    filter: {
+      sensor: "sensor1"
+      protos: [6, 17]
+      channels: [
+        { inputPort: "0000:3b:00.0", channelVlan: 100 }
+        { inputPort: "0000:3b:00.1" }
+      ]
+      totalL2Bytes: { min: "1000000000" }
+    }
+    first: 100
+  ) {
+    edges {
+      node {
+        __typename
+      }
+    }
+  }
+}
+```
+
 ### Fields of single records
 
 | Event | Field | Type |
