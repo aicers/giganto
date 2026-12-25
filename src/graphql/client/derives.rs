@@ -7,13 +7,15 @@ type DateTime = crate::datetime::DateTime;
 use crate::graphql::{
     StringNumberI64, StringNumberU32, StringNumberU64, StringNumberUsize,
     endpoint_host_state::EndpointHostStateKind,
+    network::conditions::{DetectionsMode, TrafficDirection},
 };
 
 #[derive(GraphQLQuery)]
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/network_raw_events.graphql",
-    response_derives = "Clone, PartialEq"
+    response_derives = "Clone, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct NetworkRawEvents;
 
@@ -29,7 +31,8 @@ pub struct SysmonEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/conn_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct ConnRawEvents;
 
@@ -37,7 +40,8 @@ pub struct ConnRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/dns_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct DnsRawEvents;
 
@@ -45,7 +49,8 @@ pub struct DnsRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/malformed_dns_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct MalformedDnsRawEvents;
 
@@ -53,7 +58,8 @@ pub struct MalformedDnsRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/dce_rpc_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct DceRpcRawEvents;
 
@@ -61,7 +67,8 @@ pub struct DceRpcRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/http_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct HttpRawEvents;
 
@@ -69,7 +76,8 @@ pub struct HttpRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/rdp_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct RdpRawEvents;
 
@@ -77,7 +85,8 @@ pub struct RdpRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/bootp_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct BootpRawEvents;
 
@@ -85,7 +94,8 @@ pub struct BootpRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/dhcp_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct DhcpRawEvents;
 
@@ -93,7 +103,8 @@ pub struct DhcpRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/radius_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct RadiusRawEvents;
 
@@ -101,7 +112,8 @@ pub struct RadiusRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/icmp_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct IcmpRawEvents;
 
@@ -232,7 +244,8 @@ pub struct FileDeleteDetectedEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/ftp_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct FtpRawEvents;
 
@@ -240,7 +253,8 @@ pub struct FtpRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/kerberos_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct KerberosRawEvents;
 
@@ -248,7 +262,8 @@ pub struct KerberosRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/ldap_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct LdapRawEvents;
 
@@ -256,7 +271,8 @@ pub struct LdapRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/mqtt_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct MqttRawEvents;
 
@@ -264,7 +280,8 @@ pub struct MqttRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/nfs_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct NfsRawEvents;
 
@@ -272,7 +289,8 @@ pub struct NfsRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/ntlm_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct NtlmRawEvents;
 
@@ -280,7 +298,8 @@ pub struct NtlmRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/smb_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct SmbRawEvents;
 
@@ -288,7 +307,8 @@ pub struct SmbRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/smtp_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct SmtpRawEvents;
 
@@ -296,7 +316,8 @@ pub struct SmtpRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/ssh_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct SshRawEvents;
 
@@ -304,7 +325,8 @@ pub struct SshRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/tls_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct TlsRawEvents;
 
@@ -759,7 +781,8 @@ pub struct EndpointAuditdEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/arp_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct ArpRawEvents;
 
@@ -768,7 +791,8 @@ pub struct ArpRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/tcp_syn_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct TcpSynRawEvents;
 
@@ -777,7 +801,8 @@ pub struct TcpSynRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/llmnr_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct LlmnrRawEvents;
 
@@ -786,7 +811,8 @@ pub struct LlmnrRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/mdns_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct MdnsRawEvents;
 
@@ -795,7 +821,8 @@ pub struct MdnsRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/nbns_raw_events.graphql",
-    response_derives = "Clone, PartialEq"
+    response_derives = "Clone, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct NbnsRawEvents;
 
@@ -804,7 +831,8 @@ pub struct NbnsRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/ssdp_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct SsdpRawEvents;
 
@@ -813,7 +841,8 @@ pub struct SsdpRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/ndp_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct NdpRawEvents;
 
@@ -822,7 +851,8 @@ pub struct NdpRawEvents;
 #[graphql(
     schema_path = "src/graphql/client/schema/schema.graphql",
     query_path = "src/graphql/client/schema/dhcpv6_raw_events.graphql",
-    response_derives = "Clone, Default, PartialEq"
+    response_derives = "Clone, Default, PartialEq",
+    extern_enums("DetectionsMode", "TrafficDirection")
 )]
 pub struct Dhcpv6RawEvents;
 

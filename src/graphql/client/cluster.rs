@@ -960,29 +960,6 @@ macro_rules! impl_from_giganto_network_filter_for_graphql_client {
                     }
                 }
             }
-            impl From<crate::graphql::network::conditions::DetectionsMode>
-                for $autogen_mod::DetectionsMode
-            {
-                fn from(mode: crate::graphql::network::conditions::DetectionsMode) -> Self {
-                    use crate::graphql::network::conditions::DetectionsMode;
-                    match mode {
-                        DetectionsMode::Include => Self::INCLUDE,
-                        DetectionsMode::Exclude => Self::EXCLUDE,
-                    }
-                }
-            }
-            impl From<crate::graphql::network::conditions::TrafficDirection>
-                for $autogen_mod::TrafficDirection
-            {
-                fn from(direction: crate::graphql::network::conditions::TrafficDirection) -> Self {
-                    use crate::graphql::network::conditions::TrafficDirection;
-                    match direction {
-                        TrafficDirection::Outbound => Self::OUTBOUND,
-                        TrafficDirection::Inbound => Self::INBOUND,
-                        TrafficDirection::Internal => Self::INTERNAL,
-                    }
-                }
-            }
             impl From<crate::graphql::network::conditions::InternalNetwork>
                 for $autogen_mod::InternalNetwork
             {
@@ -1023,8 +1000,8 @@ macro_rules! impl_from_giganto_network_filter_for_graphql_client {
                                 .map(Into::into)
                                 .collect()
                         }),
-                        detections_mode: filter.detections_mode.map(Into::into),
-                        direction: filter.direction.map(Into::into),
+                        detections_mode: filter.detections_mode,
+                        direction: filter.direction,
                         internal_networks: filter.internal_networks.map(|networks| {
                             networks
                                 .to_entries()

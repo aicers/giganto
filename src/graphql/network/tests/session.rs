@@ -1,9 +1,10 @@
 //! The Community ID and the one-way mark of the network events, and the
 //! conditions of `NetworkFilter` on the session of a record.
 
-use async_graphql::{Request, Variables};
-use giganto_client::ingest::network::{
-    CommunityId, Dhcpv6, Llmnr, Mdns, Nbns, Ndp, Ssdp, TcpSyn, community_id,
+use async_graphql::{InputType, Request, Variables};
+use giganto_client::ingest::{
+    log::Log,
+    network::{CommunityId, Dhcpv6, Llmnr, Mdns, Nbns, Ndp, Ssdp, TcpSyn, community_id},
 };
 use serde_json::{Value, json};
 
@@ -14,7 +15,7 @@ use super::{
     ndp::{KIND_NUMBERS, key, ndp_body},
     *,
 };
-use crate::{datetime::DateTime, storage::Database};
+use crate::{comm::ingest::implement::EventFilter, datetime::DateTime, storage::Database};
 
 /// The time every record of the tests is relative to.
 const BASE: i64 = FIXED_TIME1_NANOS;
@@ -112,6 +113,7 @@ fn store_kinds(db: &Database, sensor: &str) -> [(&'static str, [Option<String>; 
     macro_rules! store {
         ($($record:ident $store:ident: $body:expr;)+) => {[$({
             let record = $record { start_time: BASE, origin: capture_origin(), ..$body };
+            assert_eq!(EventFilter::start_time(&record), Some(BASE));
             append(&db.$store().unwrap(), sensor, BASE + 100, &record);
             (
                 concat!(stringify!($record), "RawEvent"),
@@ -155,6 +157,40 @@ fn store_kinds(db: &Database, sensor: &str) -> [(&'static str, [Option<String>; 
 /// outlives the call.
 fn kind_ids() -> [(&'static str, [Option<String>; 3]); 28] {
     store_kinds(&TestSchema::new().db, SENSOR)
+}
+
+/// A record that is no session has no Community ID, start time and addresses,
+/// so only the conditions that leave sessions out return it.
+#[test]
+fn records_without_a_session_meet_no_session_condition() {
+    let log = Log {
+        kind: "kind".to_string(),
+        log: Vec::new(),
+    };
+    assert_eq!(log.start_time(), None);
+    assert_eq!(log.community_id(0), None);
+    let networks = json!([{ "start": "0.0.0.0", "end": "255.255.255.255" }]);
+    for (condition, matched) in [
+        (json!({}), true),
+        (json!({ "communityId": "1:" }), false),
+        (json!({ "detections": [] }), false),
+        (
+            json!({ "detections": [], "detectionsMode": "EXCLUDE" }),
+            true,
+        ),
+        (
+            json!({ "direction": "INTERNAL", "internalNetworks": networks }),
+            false,
+        ),
+    ] {
+        let mut filter = condition.clone();
+        filter["sensor"] = json!(SENSOR);
+        let Ok(filter) = NetworkFilter::parse(Some(filter.try_into().unwrap())) else {
+            panic!("a valid filter: {condition}");
+        };
+        let key = key(SENSOR, BASE);
+        assert_eq!(filter.check_record(&key, &log), matched, "{condition}");
+    }
 }
 
 /// One query returns the ID `giganto-client` computes for each of several seeds,

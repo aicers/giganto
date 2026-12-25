@@ -57,6 +57,7 @@ mod choices {
 
     /// Whether the records that satisfy a detection are returned.
     #[derive(Enum, Clone, Copy, Default, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
     pub(in crate::graphql) enum DetectionsMode {
         /// Returns the records that satisfy at least one detection.
         #[default]
@@ -69,6 +70,7 @@ mod choices {
     ///
     /// A record between two external addresses has none of them.
     #[derive(Enum, Clone, Copy, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
     pub(in crate::graphql) enum TrafficDirection {
         /// From an internal originator to an external responder.
         Outbound,
@@ -251,10 +253,6 @@ macro_rules! impl_list_input {
                 <Vec<$entry> as InputType>::type_name()
             }
 
-            fn qualified_type_name() -> String {
-                <Vec<$entry> as InputType>::qualified_type_name()
-            }
-
             fn create_type_info(registry: &mut Registry) -> String {
                 <Vec<$entry> as InputType>::create_type_info(registry)
             }
@@ -279,3 +277,62 @@ macro_rules! impl_list_input {
 
 impl_list_input!(Detections, Detection, |list| list.0);
 impl_list_input!(InternalNetworks, InternalNetwork, |list| list.to_entries());
+
+#[cfg(test)]
+mod tests {
+    use async_graphql::{InputType, Value};
+    use serde_json::json;
+
+    use super::{Detections, InternalNetworks};
+
+    /// Asserts that `sent` is parsed into a list whose value is `kept`, which is
+    /// parsed into the same list again.
+    fn assert_value<T: InputType<RawValueType = T>>(
+        sent: serde_json::Value,
+        kept: &serde_json::Value,
+    ) {
+        let mut value = Value::from_json(sent).unwrap();
+        for _ in 0..2 {
+            let list = T::parse(Some(value)).ok().expect("a valid list");
+            value = list.as_raw_value().unwrap().to_value();
+            assert_eq!(value.clone().into_json().unwrap(), *kept);
+        }
+    }
+
+    #[test]
+    fn detections_are_ordered_with_one_entry_for_each_session() {
+        let entry = |id: &str, channel: Option<u16>, times: &[&str]| {
+            json!({
+                "communityId": id, "inputPort": "eth0", "channelVlan": channel, "times": times
+            })
+        };
+        let [first, second, third] = [
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:00.000000001Z",
+            "2026-01-01T00:00:01Z",
+        ];
+        assert_value::<Detections>(
+            json!([
+                entry("b", None, &[third, first]),
+                entry("a", Some(1), &[second]),
+                entry("b", None, &[second, first]),
+                entry("a", None, &[]),
+            ]),
+            &json!([
+                entry("a", None, &[]),
+                entry("a", Some(1), &[second]),
+                entry("b", None, &[first, second, third]),
+            ]),
+        );
+        assert_value::<Detections>(json!([]), &json!([]));
+    }
+
+    #[test]
+    fn internal_networks_keep_their_ranges() {
+        let networks = json!([
+            { "start": "10.0.0.0", "end": "10.0.0.255" },
+            { "start": "2001:db8::", "end": "2001:db8::ffff" },
+        ]);
+        assert_value::<InternalNetworks>(networks.clone(), &networks);
+    }
+}
