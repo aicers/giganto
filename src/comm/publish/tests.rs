@@ -11678,7 +11678,7 @@ async fn host_state_time_series_stream_is_refused_without_subscribing_or_sending
 }
 
 /// The stream records only the endpoint entry forwards, other than
-/// `EndpointHostState`.
+/// `EndpointHostState` and [`MACOS_RECORDS`].
 const NEW_ENDPOINT_RECORDS: [RequestStreamRecord; 25] = [
     RequestStreamRecord::ProcessCreate,
     RequestStreamRecord::FileCreateTime,
@@ -11707,7 +11707,8 @@ const NEW_ENDPOINT_RECORDS: [RequestStreamRecord; 25] = [
     RequestStreamRecord::EndpointVerdict,
 ];
 
-/// The stream records of macOS endpoints, which no subscription is served.
+/// The stream records of macOS endpoints, which only semi-supervised
+/// subscriptions are served.
 const MACOS_RECORDS: [RequestStreamRecord; 5] = [
     RequestStreamRecord::MacosProcessExec,
     RequestStreamRecord::MacosProcessExit,
@@ -11782,68 +11783,52 @@ async fn endpoint_record_time_series_streams_are_refused_without_subscribing_or_
     endpoint.wait_idle().await;
 }
 
-/// A client that subscribes to a macOS record type gets a stream that fails
-/// with the refusal code before its start message. Nothing is subscribed, and
-/// the connection still serves other subscriptions.
+/// A client whose time series generator subscribes to a macOS record type gets
+/// a stream that fails with the refusal code before its start message. Nothing
+/// is subscribed, and the connection still serves other subscriptions.
 #[tokio::test]
-async fn macos_record_subscriptions_are_refused_with_an_error_the_client_receives() {
+async fn macos_record_time_series_streams_are_refused_with_an_error_the_client_receives() {
     const TIMEOUT: StdDuration = StdDuration::from_secs(10);
 
     with_test_harness(|harness| {
         Box::pin(async move {
             let client = &mut harness.publish;
             for record_type in MACOS_RECORDS {
-                let semi_supervised = StreamRequestPayload::SemiSupervised {
-                    record_type,
-                    request: RequestSemiSupervisedStream {
-                        start: 0,
-                        sensor: Some(vec!["endpoint".to_string(), "all".to_string()]),
+                send_stream_request(
+                    &mut client.send,
+                    StreamRequestPayload::TimeSeriesGenerator {
+                        record_type,
+                        request: RequestTimeSeriesGeneratorStream {
+                            start: 0,
+                            id: generator_stream_id(POLICY_ID),
+                            src_ip: None,
+                            dst_ip: None,
+                            sensor: Some("endpoint".to_string()),
+                        },
                     },
-                };
-                let time_series = StreamRequestPayload::TimeSeriesGenerator {
-                    record_type,
-                    request: RequestTimeSeriesGeneratorStream {
-                        start: 0,
-                        id: generator_stream_id(POLICY_ID),
-                        src_ip: None,
-                        dst_ip: None,
-                        sensor: Some("endpoint".to_string()),
-                    },
-                };
-                for payload in [semi_supervised, time_series] {
-                    let is_semi_supervised =
-                        matches!(payload, StreamRequestPayload::SemiSupervised { .. });
-                    send_stream_request(&mut client.send, payload)
-                        .await
-                        .unwrap();
-                    let mut stream = tokio::time::timeout(TIMEOUT, client.conn.accept_uni())
-                        .await
-                        .expect("the refusal must reach the client")
-                        .unwrap();
-                    let error = tokio::time::timeout(TIMEOUT, async {
-                        if is_semi_supervised {
-                            receive_semi_supervised_stream_start_message(&mut stream)
-                                .await
-                                .map(drop)
-                        } else {
-                            receive_time_series_generator_stream_start_message(&mut stream)
-                                .await
-                                .map(drop)
-                        }
-                    })
+                )
+                .await
+                .unwrap();
+                let mut stream = tokio::time::timeout(TIMEOUT, client.conn.accept_uni())
                     .await
-                    .expect("the refusal must end the stream")
-                    .expect_err("the subscription must be refused");
-                    assert!(
-                        matches!(
-                            error,
-                            PublishError::ReadError(ReadError::Reset(code))
-                                if code == super::STREAM_REFUSED
-                        ),
-                        "{record_type:?}: {error:?}"
-                    );
-                    assert!(harness.stream_direct_channels.read().await.is_empty());
-                }
+                    .expect("the refusal must reach the client")
+                    .unwrap();
+                let error = tokio::time::timeout(
+                    TIMEOUT,
+                    receive_time_series_generator_stream_start_message(&mut stream),
+                )
+                .await
+                .expect("the refusal must end the stream")
+                .expect_err("the subscription must be refused");
+                assert!(
+                    matches!(
+                        error,
+                        PublishError::ReadError(ReadError::Reset(code))
+                            if code == super::STREAM_REFUSED
+                    ),
+                    "{record_type:?}: {error:?}"
+                );
+                assert!(harness.stream_direct_channels.read().await.is_empty());
             }
 
             subscribe_conn_generator(client, conn_generator_request(POLICY_ID, 0)).await;
@@ -11897,8 +11882,12 @@ async fn endpoint_record_semi_supervised_streams_deliver_new_endpoint_entry_reco
             )
             .await;
 
+            let record_types: Vec<_> = NEW_ENDPOINT_RECORDS
+                .into_iter()
+                .chain(MACOS_RECORDS)
+                .collect();
             let targets = [sensor.clone(), "all".to_string()];
-            for record_type in NEW_ENDPOINT_RECORDS {
+            for &record_type in &record_types {
                 for target in &targets {
                     send_stream_request(
                         &mut client.send,
@@ -11915,7 +11904,7 @@ async fn endpoint_record_semi_supervised_streams_deliver_new_endpoint_entry_reco
                 }
             }
             let mut streams = Vec::new();
-            for _ in 0..NEW_ENDPOINT_RECORDS.len() * targets.len() {
+            for _ in 0..record_types.len() * targets.len() {
                 let mut stream =
                     tokio::time::timeout(StdDuration::from_secs(10), client.conn.accept_uni())
                         .await
@@ -11926,7 +11915,7 @@ async fn endpoint_record_semi_supervised_streams_deliver_new_endpoint_entry_reco
                     .unwrap();
                 streams.push((record_type, stream));
             }
-            for record_type in NEW_ENDPOINT_RECORDS {
+            for &record_type in &record_types {
                 assert_eq!(
                     streams.iter().filter(|(r, _)| *r == record_type).count(),
                     targets.len(),
@@ -11965,7 +11954,7 @@ async fn endpoint_record_semi_supervised_streams_deliver_new_endpoint_entry_reco
             }
             assert_eq!(
                 harness.stream_direct_channels.read().await.len(),
-                NEW_ENDPOINT_RECORDS.len() * targets.len()
+                record_types.len() * targets.len()
             );
         })
     })

@@ -674,6 +674,35 @@ async fn event_conditions_select_matching_records() {
     }
 }
 
+/// The records of kinds 1204 to 1211 the endpoint entry stores keep their
+/// kind, by which the query finds each.
+#[tokio::test]
+async fn events_the_endpoint_entry_stored_are_found_by_their_kind() {
+    let endpoint_id = uuid::Uuid::from_u128(1);
+    let schema = TestSchema::new_with_ingest_sensors(&[&endpoint_id.to_string()]);
+    crate::comm::endpoint::tests::deliver_one_record_per_macos_kind(
+        &schema.db,
+        endpoint_id,
+        uuid::Uuid::from_u128(0x5a),
+        BASE,
+    )
+    .await;
+    // The records of kinds 1200 to 1203 come before.
+    for (kind, at) in (1204..=1211).zip(BASE + 4..) {
+        let response = schema
+            .execute(&format!(
+                "{{ {EVENT_QUERY}(filter: {{ sensor: \"{endpoint_id}\", sentaKind: {kind} }}, \
+                 first: 10) {{ edges {{ node {{ time sentaKind event }} }} }} }}"
+            ))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            nodes(&response.data.into_json().unwrap()[EVENT_QUERY]),
+            [json!({ "time": time(at), "sentaKind": kind, "event": "od_group_set" })]
+        );
+    }
+}
+
 #[tokio::test]
 async fn invalid_paging_and_time_bounds_are_errors() {
     let schema = TestSchema::new();

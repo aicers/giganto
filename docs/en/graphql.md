@@ -1044,6 +1044,11 @@ Every record it stores is forwarded to semi-supervised subscribers under the
 | `endpoint journald` | `Journald` |
 | `endpoint auditd` | `Auditd` |
 | `endpoint amsi` | `Amsi` |
+| `endpoint macos process exec` | `MacosProcessExec` |
+| `endpoint macos process exit` | `MacosProcessExit` |
+| `endpoint macos file` | `MacosFile` |
+| `endpoint macos network` | `MacosNetwork` |
+| `endpoint macos event` | `MacosEvent` |
 | `endpoint verdict` | `EndpointVerdict` |
 | `endpoint host state` | `EndpointHostState` |
 
@@ -1175,11 +1180,31 @@ creations, renames and deletions; starts and ends of network flows; and all
 other events, which are mounts, logins, account changes, launch items,
 injections, libraries, security events and unified log entries.
 
-The endpoint entry does not accept these records yet, so the column families
-stay empty. Retention covers them. Stream subscriptions, sensor-port ingest and
-publish range reads refuse the five kinds. For a refused subscription, Giganto
-opens the stream and resets it with error code 1 before the start message. The
-connection and its other subscriptions are not affected.
+The endpoint entry accepts senta-protocol kinds 1200–1211 at schema version 1
+and stores each in one `giganto-client` struct:
+
+| Kinds | Struct | Column family |
+| --- | --- | --- |
+| 1200 | `MacosProcessExec` | `endpoint macos process exec` |
+| 1201 | `MacosProcessExit` | `endpoint macos process exit` |
+| 1202 | `MacosFile` | `endpoint macos file` |
+| 1203 | `MacosNetwork` | `endpoint macos network` |
+| 1204–1211 | `MacosEvent` | `endpoint macos event` |
+
+Values are stored as received, without enforcing sender content rules. Only
+`action`, the `flow_id` of a network flow and the `event` of kinds 1204–1211 are
+required. A body that lacks one of them, has a field of the wrong type or an
+`ended_at` outside the range of 64-bit nanoseconds since the Unix epoch becomes
+a conversion-failure loss, and the records around it are still stored. An
+endpoint verdict whose evidence is a macOS record is refused in the same way.
+
+Retention covers these records, and customer data deletion by endpoint ID
+removes them. Newly stored records are forwarded in real time to semi-supervised
+subscribers, as described under [Endpoint host state](#endpoint-host-state).
+Time series generator subscriptions, sensor-port ingest and publish range reads
+refuse the five kinds. For a refused subscription, Giganto opens the stream and
+resets it with error code 1 before the start message. The connection and its
+other subscriptions are not affected.
 
 Every query takes the required `sensor` (the endpoint ID) and an optional `time`
 range on the storage key. Some take further optional conditions:
