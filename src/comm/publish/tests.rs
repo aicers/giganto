@@ -11853,6 +11853,31 @@ async fn macos_record_subscriptions_are_refused_with_an_error_the_client_receive
     .await;
 }
 
+/// A refusal that cannot reach the client ends: quietly when Giganto is
+/// shutting down, and with an error when the connection is gone.
+#[tokio::test]
+async fn macos_record_refusal_ends_on_cancellation_and_on_a_closed_connection() {
+    init_crypto();
+    let (server_conn, _client_conn, _server, _client) =
+        setup_quic_loopback(NODE1.server_name(), "refusal").await;
+    let record_type = RequestStreamRecord::MacosFile;
+
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    super::refuse_stream(&server_conn, record_type, &cancelled)
+        .await
+        .expect("a shutdown is not an error");
+
+    server_conn.close(0_u32.into(), b"done");
+    let error = super::refuse_stream(&server_conn, record_type, &CancellationToken::new())
+        .await
+        .expect_err("a closed connection opens no stream");
+    assert!(
+        error.to_string().starts_with("opening a stream to refuse"),
+        "{error:#}"
+    );
+}
+
 #[tokio::test]
 async fn endpoint_record_semi_supervised_streams_deliver_new_endpoint_entry_records() {
     with_test_harness(|harness| {
