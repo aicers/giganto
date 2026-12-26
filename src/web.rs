@@ -446,9 +446,12 @@ mod tests {
     use tokio::{net::TcpListener as TokioTcpListener, time::sleep};
 
     use super::*;
-    use crate::test_bootroot::{
-        TlsClientBuilder, assert_tls_refused_with_one_warning, capture_logs, tls_handshake,
-        wait_for_log, x25519_only_tls_client,
+    use crate::{
+        test_bootroot::{
+            TlsClientBuilder, assert_tls_refused_with_one_warning, capture_logs, tls_handshake,
+            wait_for_log, x25519_only_tls_client,
+        },
+        test_ports::free_addr,
     };
 
     // Based on the shutdown line in Poem 3.1.12's Server::run_with_graceful_shutdown.
@@ -593,12 +596,6 @@ mod tests {
             key: crate::comm::to_private_key(key_pem).expect("parse key"),
             root,
         })
-    }
-
-    fn free_addr() -> SocketAddr {
-        // Bind a kernel-assigned port, release it, and return the address.
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve port");
-        listener.local_addr().expect("local addr")
     }
 
     #[tokio::test]

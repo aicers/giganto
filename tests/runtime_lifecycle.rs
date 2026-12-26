@@ -18,9 +18,12 @@
 // Signals are the subject, so there is nothing here to run anywhere else.
 #![cfg(unix)]
 
+#[path = "../src/test_ports.rs"]
+mod test_ports;
+
 use std::{
     fs::{self, File},
-    net::{Ipv4Addr, SocketAddr, TcpListener},
+    net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::Arc,
@@ -40,6 +43,7 @@ use rcgen::{
     KeyPair, KeyUsagePurpose,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
+use test_ports::free_addr;
 use tokio::time::{Instant, sleep};
 
 // ---------------------------------------------------------------------------
@@ -340,21 +344,6 @@ fn pin_quic_addresses(path: &Path, ingest: SocketAddr, publish: SocketAddr) {
         "the restart configuration still names an ephemeral port:\n{pinned}"
     );
     fs::write(path, pinned).expect("rewrite the child configuration");
-}
-
-/// A loopback address nothing holds.
-///
-/// The listener exists only to learn which port the kernel handed out and is
-/// dropped before the address is returned. That leaves a window in which
-/// another process could take the port, which is why this is called
-/// immediately before the child that binds it starts, and why a child that
-/// loses the race is reported as a bind failure naming the address rather than
-/// as a lifecycle defect.
-fn free_loopback_addr() -> SocketAddr {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve a loopback port");
-    let addr = listener.local_addr().expect("read the reserved address");
-    drop(listener);
-    addr
 }
 
 // ---------------------------------------------------------------------------
@@ -1082,7 +1071,7 @@ async fn process_sighup_tls_reload() {
     fs::create_dir_all(&export_dir).expect("create the export directory");
     let pki = write_test_pki(root);
     let cfg_path = root.join("config.toml");
-    let graphql_addr = free_loopback_addr();
+    let graphql_addr = free_addr();
     write_config(&cfg_path, &data_dir, &export_dir, graphql_addr);
     enable_ephemeral_peer(&cfg_path);
     let mut targets = BindTargets {
@@ -1245,10 +1234,7 @@ async fn process_sigterm_sigint_shutdown_and_restart() {
     let pki = write_test_pki(root);
     let cfg_path = root.join("config.toml");
 
-    // Chosen and released here, immediately before the first child starts, so
-    // the window in which another process could take the port is as short as
-    // this pattern allows.
-    let graphql_addr = free_loopback_addr();
+    let graphql_addr = free_addr();
     write_config(&cfg_path, &data_dir, &export_dir, graphql_addr);
     let mut targets = BindTargets {
         ingest: EPHEMERAL.to_string(),
@@ -1350,7 +1336,7 @@ async fn process_defaults_directories_and_round_trips_config() {
     let config_dir = root.join("config");
     fs::create_dir(&config_dir).expect("create the config directory");
     let cfg_path = config_dir.join("giganto.toml");
-    let graphql_addr = free_loopback_addr();
+    let graphql_addr = free_addr();
     fs::write(
         &cfg_path,
         format!(
@@ -1548,7 +1534,7 @@ async fn process_reopens_existing_default_directory_with_compression() {
     let root = dir.path();
     let pki = write_test_pki(root);
     let cfg_path = root.join("config.toml");
-    let graphql_addr = free_loopback_addr();
+    let graphql_addr = free_addr();
     fs::write(
         &cfg_path,
         format!(
@@ -1719,7 +1705,7 @@ async fn assert_explicit_directories_preserved(absolute_paths: bool) {
     let config_dir = root.join("config");
     fs::create_dir(&config_dir).expect("create the config directory");
     let cfg_path = config_dir.join("giganto.toml");
-    let graphql_addr = free_loopback_addr();
+    let graphql_addr = free_addr();
     write_config(
         &cfg_path,
         &configured_data_dir,
