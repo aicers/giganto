@@ -3,12 +3,14 @@ query Statistics(
   $time: TimeRange
   $protocols: [String!]
   $requestFromPeer: Boolean
+  $channels: [StatisticsChannel!]
 ) {
   statistics(
     sensors: $sensors
     time: $time
     protocols: $protocols
     requestFromPeer: $requestFromPeer
+    channels: $channels
   ) {
     sensor
     stats {
@@ -21,6 +23,7 @@ query Statistics(
         count
         size
       }
+      undivided
     }
   }
 }

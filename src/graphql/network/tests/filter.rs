@@ -795,10 +795,10 @@ fn conditions_have_the_documented_types() {
 
 /// A peer that answers forwarded queries from its own store.
 #[cfg(feature = "cluster")]
-pub(super) struct Peer {
-    pub(super) local: TestSchema,
+pub(in crate::graphql) struct Peer {
+    pub(in crate::graphql) local: TestSchema,
     /// The node that forwards to `local`.
-    pub(super) relay: TestSchema,
+    pub(in crate::graphql) relay: TestSchema,
     _server: mockito::ServerGuard,
     /// The filter of the last forwarded query.
     forwarded: std::sync::Arc<std::sync::Mutex<Value>>,
@@ -806,11 +806,11 @@ pub(super) struct Peer {
 
 #[cfg(feature = "cluster")]
 impl Peer {
-    pub(super) const SENSOR: &str = "src 2";
+    pub(in crate::graphql) const SENSOR: &str = "src 2";
 
     /// Creates a peer whose store `store` fills for the given sensor, which is
     /// `Self::SENSOR`.
-    pub(super) async fn new(store: impl FnOnce(&Database, &str)) -> Self {
+    pub(in crate::graphql) async fn new(store: impl FnOnce(&Database, &str)) -> Self {
         let local = TestSchema::new_with_ingest_sensors(&[Self::SENSOR]);
         store(&local.db, Self::SENSOR);
         let forwarded = std::sync::Arc::new(std::sync::Mutex::new(Value::Null));
