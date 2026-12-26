@@ -19,8 +19,10 @@ async fn verdict_query_resolves_all_evidence_and_summary_and_pages_by_endpoint()
     let mut expected = Vec::new();
     for bytes in one_record_per_column_family(endpoint, endpoint, 1, 1_700_000_000_000_000_000) {
         let evidence = Record::from_bytes(&bytes).unwrap();
+        // A verdict carrying one of these kinds as evidence is refused.
         if evidence.kind == kind::WINDOWS_ETW
             || evidence.kind == kind::ENDPOINT_VERDICT
+            || (kind::MACOS_PROCESS_EXEC..=kind::MACOS_UNIFIED_LOG).contains(&evidence.kind)
             || (1300..=1313).contains(&evidence.kind)
         {
             continue;
