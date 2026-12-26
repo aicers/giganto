@@ -103,25 +103,7 @@ fn store_records<T: Serialize + Display>(
         db.put_cf_for_test(protocol, &key, &bincode::serialize(record).unwrap())
             .unwrap();
     }
-    records
-        .iter()
-        .map(|record| exported_text(protocol, record))
-        .collect()
-}
-
-/// Returns the text form of `record` without the columns before the origin that
-/// giganto-client 0.41.0 added to six kinds, which CSV exports leave out.
-fn exported_text(protocol: &str, record: &impl Display) -> String {
-    let text = record.to_string();
-    let mut columns: Vec<_> = text.split('\t').collect();
-    let origin = columns.len() - 3;
-    let added = match protocol {
-        "http" | "ftp" | "nfs" | "ldap" | "mqtt" => 1,
-        "dce rpc" => 2,
-        _ => 0,
-    };
-    columns.drain(origin - added..origin);
-    columns.join("\t")
+    records.iter().map(ToString::to_string).collect()
 }
 
 /// Stores the given records and describes how each kind is queried. Without a
@@ -218,10 +200,17 @@ fn http_records() -> [Http; 4] {
     ]
 }
 
-/// Returns an `Ftp` record whose first command has the characters the text form
-/// escapes in each of the three elements that can hold them, and whose second
-/// command has the unknown values.
-fn ftp_record() -> Ftp {
+/// A username with every character that a text form could trip over.
+const LOGIN_USER: &str = "a,\"b\" 'c' (d),(e) 100%25\r\n\tx \u{d55c}\u{ae00}";
+
+/// Returns `Ftp` records with several login attempts, none, one, and none but
+/// some that were left out.
+///
+/// The first command of the first record has the characters the text form escapes
+/// in each of the three elements that can hold them, and its second command has
+/// the unknown values. Its attempts include one without a user, one without a
+/// reply and one without either.
+pub(super) fn ftp_records() -> [Ftp; 4] {
     let body = ftp_body();
     let unknown = body.commands[0].clone();
     let filled = FtpCommand {
@@ -232,10 +221,58 @@ fn ftp_record() -> Ftp {
         user: "(u),%25".to_string(),
         ..unknown.clone()
     };
-    Ftp {
-        commands: vec![filled, unknown],
-        ..body
-    }
+    let login = |time, user: &str, reply_code: &str| FtpLogin {
+        time,
+        user: user.to_string(),
+        reply_code: reply_code.to_string(),
+    };
+    [
+        Ftp {
+            commands: vec![filled, unknown],
+            logins: vec![
+                login(OPERATION_TIME + 2, "alice", "530"),
+                login(OPERATION_TIME, "", "230"),
+                login(OPERATION_TIME + 3, "bob", ""),
+                login(0, "", ""),
+            ],
+            omitted_logins: u64::MAX,
+            ..body.clone()
+        },
+        body.clone(),
+        Ftp {
+            part: u32::MAX,
+            logins: vec![login(OPERATION_TIME, LOGIN_USER, "4,(2)%")],
+            omitted_logins: 1,
+            ..body.clone()
+        },
+        Ftp {
+            omitted_logins: 3,
+            ..body
+        },
+    ]
+}
+
+/// The GraphQL values of `logins` and `omittedLogins` of each of `ftp_records`.
+pub(super) fn ftp_login_nodes() -> [Value; 4] {
+    [
+        json!({
+            "logins": [
+                {"time": "2023-11-14T22:13:20.123456791Z", "user": "alice", "replyCode": "530"},
+                {"time": "2023-11-14T22:13:20.123456789Z", "user": "", "replyCode": "230"},
+                {"time": "2023-11-14T22:13:20.123456792Z", "user": "bob", "replyCode": ""},
+                {"time": "1970-01-01T00:00:00Z", "user": "", "replyCode": ""}
+            ],
+            "omittedLogins": "18446744073709551615"
+        }),
+        json!({"logins": [], "omittedLogins": "0"}),
+        json!({
+            "logins": [{
+                "time": "2023-11-14T22:13:20.123456789Z", "user": LOGIN_USER, "replyCode": "4,(2)%"
+            }],
+            "omittedLogins": "1"
+        }),
+        json!({"logins": [], "omittedLogins": "3"}),
+    ]
 }
 
 fn radius_record() -> Radius {
@@ -296,7 +333,7 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
         ];
         Tls "tlsRawEvents" "tls" "tls": [Tls { ja4: JA4.to_string(), ..tls_body() }, tls_body()];
         Http "httpRawEvents" "http" "http": http_records();
-        Ftp "ftpRawEvents" "ftp" "ftp": [ftp_record()];
+        Ftp "ftpRawEvents" "ftp" "ftp": ftp_records();
         Smtp "smtpRawEvents" "smtp" "smtp": [
             Smtp { message_sha256: HASH_A.to_string(), ..smtp_body() },
             smtp_body(),
@@ -372,49 +409,96 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
                 rows,
                 vec!["pragma", "file_sha256"],
                 vec![
-                    format!(",{HASH_A},{HASH_B}"),
-                    format!("{HASH_A},,{HASH_B}"),
-                    format!("{HASH_A},{HASH_B},"),
-                    "-".to_string(),
+                    format!(",{HASH_A},{HASH_B}\t0"),
+                    format!("{HASH_A},,{HASH_B}\t0"),
+                    format!("{HASH_A},{HASH_B},\t0"),
+                    "-\t0".to_string(),
                 ],
             )
         },
-        (
-            "commands { replyMsg file fileId time fileSha256 user }",
-            vec![json!({"commands": [
-                {
-                    "replyMsg": "50% (a,b)", "file": "%2C,(1).txt", "fileId": "1",
-                    "time": "2023-11-14T22:13:20.123456789Z", "fileSha256": HASH_A, "user": "(u),%25"
-                },
-                {
-                    "replyMsg": "reply_message", "file": "ftp_file", "fileId": "1",
-                    "time": "1970-01-01T00:00:00Z", "fileSha256": "", "user": ""
+        {
+            // The second command of the first record, and the only one of the others.
+            let node = json!({
+                "replyMsg": "reply_message", "file": "ftp_file", "fileId": "1",
+                "time": "1970-01-01T00:00:00Z", "fileSha256": "", "user": ""
+            });
+            let row = json!({
+                "command": "command", "reply_code": "500", "reply_msg": "reply_message",
+                "data_passive": false, "data_orig_addr": "192.168.4.76",
+                "data_resp_addr": "31.3.245.133", "data_resp_port": 80, "file": "ftp_file",
+                "file_size": 100, "file_id": "1", "time": 0, "file_sha256": "", "user": ""
+            });
+            let text = "(command,500,reply_message,false,192.168.4.76,31.3.245.133,80,\
+                        ftp_file,100,1,1970-01-01T00:00:00+00:00,-,-)";
+            let mut nodes = ftp_login_nodes().to_vec();
+            for (index, record) in nodes.iter_mut().enumerate() {
+                record["commands"] = json!([node]);
+                if index == 0 {
+                    record["commands"] = json!([
+                        {
+                            "replyMsg": "50% (a,b)", "file": "%2C,(1).txt", "fileId": "1",
+                            "time": "2023-11-14T22:13:20.123456789Z", "fileSha256": HASH_A,
+                            "user": "(u),%25"
+                        },
+                        node
+                    ]);
                 }
-            ]})],
-            vec![json!({"commands": [
-                {
-                    "command": "command", "reply_code": "500", "reply_msg": "50% (a,b)",
-                    "data_passive": false, "data_orig_addr": "192.168.4.76",
-                    "data_resp_addr": "31.3.245.133", "data_resp_port": 80, "file": "%2C,(1).txt",
-                    "file_size": 100, "file_id": "1", "time": OPERATION_TIME,
-                    "file_sha256": HASH_A, "user": "(u),%25"
-                },
-                {
-                    "command": "command", "reply_code": "500", "reply_msg": "reply_message",
-                    "data_passive": false, "data_orig_addr": "192.168.4.76",
-                    "data_resp_addr": "31.3.245.133", "data_resp_port": 80, "file": "ftp_file",
-                    "file_size": 100, "file_id": "1", "time": 0, "file_sha256": "", "user": ""
-                }
-            ]})],
-            vec!["password", "commands"],
-            vec![format!(
-                "(command,500,50%25 %28a%2Cb%29,false,192.168.4.76,31.3.245.133,80,\
-                 %252C%2C%281%29.txt,100,1,2023-11-14T22:13:20.123456789+00:00,{HASH_A},\
-                 %28u%29%2C%2525),\
-                 (command,500,reply_message,false,192.168.4.76,31.3.245.133,80,\
-                 ftp_file,100,1,1970-01-01T00:00:00+00:00,-,-)"
-            )],
-        ),
+            }
+            (
+                "commands { replyMsg file fileId time fileSha256 user } \
+                 logins { time user replyCode } omittedLogins",
+                nodes,
+                vec![
+                    json!({
+                        "commands": [
+                            {
+                                "command": "command", "reply_code": "500", "reply_msg": "50% (a,b)",
+                                "data_passive": false, "data_orig_addr": "192.168.4.76",
+                                "data_resp_addr": "31.3.245.133", "data_resp_port": 80,
+                                "file": "%2C,(1).txt", "file_size": 100, "file_id": "1",
+                                "time": OPERATION_TIME, "file_sha256": HASH_A, "user": "(u),%25"
+                            },
+                            row
+                        ],
+                        "logins": [
+                            {"time": OPERATION_TIME + 2, "user": "alice", "reply_code": "530"},
+                            {"time": OPERATION_TIME, "user": "", "reply_code": "230"},
+                            {"time": OPERATION_TIME + 3, "user": "bob", "reply_code": ""},
+                            {"time": 0, "user": "", "reply_code": ""}
+                        ],
+                        "omitted_logins": u64::MAX
+                    }),
+                    json!({"commands": [row], "logins": [], "omitted_logins": 0}),
+                    json!({
+                        "commands": [row],
+                        "logins": [
+                            {"time": OPERATION_TIME, "user": LOGIN_USER, "reply_code": "4,(2)%"}
+                        ],
+                        "omitted_logins": 1
+                    }),
+                    json!({"commands": [row], "logins": [], "omitted_logins": 3}),
+                ],
+                vec!["password", "commands", "logins", "omitted_logins"],
+                vec![
+                    format!(
+                        "(command,500,50%25 %28a%2Cb%29,false,192.168.4.76,31.3.245.133,80,\
+                         %252C%2C%281%29.txt,100,1,2023-11-14T22:13:20.123456789+00:00,{HASH_A},\
+                         %28u%29%2C%2525),{text}\t1\t\
+                         (2023-11-14T22:13:20.123456791+00:00,alice,530),\
+                         (2023-11-14T22:13:20.123456789+00:00,-,230),\
+                         (2023-11-14T22:13:20.123456792+00:00,bob,-),\
+                         (1970-01-01T00:00:00+00:00,-,-)\t18446744073709551615"
+                    ),
+                    format!("{text}\t1\t-\t0"),
+                    format!(
+                        "{text}\t4294967295\t(2023-11-14T22:13:20.123456789+00:00,\
+                         a%2C\"b\" 'c' %28d%29%2C%28e%29 100%2525   x \u{d55c}\u{ae00},\
+                         4%2C%282%29%25)\t1"
+                    ),
+                    format!("{text}\t1\t-\t3"),
+                ],
+            )
+        },
         (
             "messageSha256",
             vec![
@@ -440,9 +524,9 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
             ],
             vec!["argument", "times"],
             vec![
-                "2023-11-14T22:13:20.123456789+00:00,2023-11-14T22:13:20.123456791+00:00"
+                "2023-11-14T22:13:20.123456789+00:00,2023-11-14T22:13:20.123456791+00:00\t0"
                     .to_string(),
-                "-".to_string(),
+                "-\t0".to_string(),
             ],
         ),
         (
@@ -681,6 +765,21 @@ async fn new_network_fields_have_the_documented_types() {
         ),
         ("TlsRawEvent", vec![("ja4", "String!")]),
         ("HttpRawEvent", vec![("fileSha256", "[String!]!")]),
+        (
+            "FtpRawEvent",
+            vec![
+                ("logins", "[FtpLogin!]!"),
+                ("omittedLogins", "StringNumberU64!"),
+            ],
+        ),
+        (
+            "FtpLogin",
+            vec![
+                ("time", "DateTime!"),
+                ("user", "String!"),
+                ("replyCode", "String!"),
+            ],
+        ),
         (
             "FtpCommandRawEvent",
             vec![

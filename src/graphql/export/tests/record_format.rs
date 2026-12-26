@@ -5,7 +5,7 @@
 use giganto_client::{
     RawEventKind,
     ingest::{
-        network::{CaptureOrigin, DceRpc, Ftp, Http, Ldap, Mqtt, Nfs},
+        network::{CaptureOrigin, DceRpc, Ftp, FtpLogin, Http, Ldap, Mqtt, Nfs},
         statistics::{ChannelCount, ChannelStatistics, Statistics},
     },
 };
@@ -89,11 +89,10 @@ async fn network_exports_contain_the_new_fields() {
     }
 }
 
-/// CSV exports have the columns of release 0.43, also for the six kinds whose
-/// text form has gained some, whatever their values are and whichever layout the
-/// record is stored in.
+/// A CSV row ends with the text form the client writes for the record, with every
+/// column, whichever layout the record is stored in.
 #[tokio::test]
-async fn csv_exports_leave_out_the_added_columns() {
+async fn csv_exports_have_every_column_of_the_client() {
     let schema = schema_with_protocol_sensors();
     let timestamp = test_event_timestamp_nanos();
     let origin = CaptureOrigin {
@@ -102,50 +101,62 @@ async fn csv_exports_leave_out_the_added_columns() {
         vlan: None,
     };
     let trailing = bincode::serialize(&origin).unwrap().len();
-    // The column count of release 0.43 includes the time and the sensor.
+    let logins = vec![FtpLogin {
+        time: 0,
+        user: "a\tb".to_string(),
+        reply_code: "230".to_string(),
+    }];
+    let logins_size = bincode::serialize(&(&logins, 7_u64)).unwrap().len();
+    // The bytes an earlier layout lacks, with the columns it is exported with.
+    // The column count includes the time and the sensor.
     macro_rules! check {
-        ($protocol:literal, $body:expr, $ty:ident, $added:expr, $columns:expr, $last:expr,
-         { $($field:ident),+ }) => {
-            let record = $ty { $($field: 7,)+ origin: origin.clone(), ..$body };
-            let stored = [
-                bincode::serialize(&record).unwrap(),
-                earlier_layout(&record, $added, trailing),
-            ];
-            for (at, bytes) in (timestamp..).zip(stored) {
+        ($protocol:literal, $body:expr, $ty:ident, $count:expr,
+         { $($field:ident: $value:expr),+ }, [$($layout:expr),+]) => {
+            let record = $ty { $($field: $value,)+ origin: origin.clone(), ..$body };
+            let layouts = [$($layout),+];
+            for (at, (added, _)) in (timestamp..).zip(&layouts) {
                 let key = StorageKey::builder().start_key($protocol).end_key(at).build().key();
+                let bytes = earlier_layout(&record, *added, trailing);
                 schema.db.put_cf_for_test($protocol, &key, &bytes).unwrap();
             }
             let lines = export_lines(&schema, $protocol, $protocol, "csv").await;
-            assert_eq!(lines.len(), 2, "{}", $protocol);
-            for line in lines {
-                assert_eq!(line.split('\t').count(), $columns, "{line}");
-                assert!(line.ends_with(concat!($last, "\teth0 1\t100\t-")), "{line}");
+            assert_eq!(lines.len(), layouts.len(), "{}", $protocol);
+            assert!(lines[0].ends_with(&format!("\t{}\t{record}", $protocol)), "{}", lines[0]);
+            for (line, (_, columns)) in lines.iter().zip(layouts) {
+                assert_eq!(line.split('\t').count(), $count, "{line}");
+                assert!(line.ends_with(&format!("\t{columns}\teth0 1\t100\t-")), "{line}");
             }
         };
     }
-    check!("http", http_body(), Http, 8, 43, "no-cache\t-", {
-        omitted_files
-    });
+    check!("http", http_body(), Http, 44, { omitted_files: 7 }, [
+        (0, "no-cache\t-\t7"),
+        (8, "no-cache\t-\t0")
+    ]);
     check!(
         "ftp",
         ftp_body(),
         Ftp,
-        4,
-        19,
-        "1970-01-01T00:00:00+00:00,-,-)",
-        { part }
+        22,
+        { part: 7, logins: logins.clone(), omitted_logins: 7 },
+        [
+            (0, "7\t(1970-01-01T00:00:00+00:00,a b,230)\t7"),
+            (logins_size, "7\t-\t0"),
+            (4 + logins_size, "1\t-\t0")
+        ]
     );
-    check!("nfs", nfs_body(), Nfs, 4, 18, "-\t-", { part });
-    check!("ldap", ldap_body(), Ldap, 8, 24, "-\t-\t-", {
-        omitted_operations
-    });
-    check!("mqtt", mqtt_body(), Mqtt, 8, 22, "subscribe\t1", {
-        omitted_subscriptions
-    });
-    check!("dce rpc", dce_rpc_body(), DceRpc, 16, 18, "request_op", {
-        omitted_contexts,
-        omitted_requests
-    });
+    check!("nfs", nfs_body(), Nfs, 19, { part: 7 }, [(0, "-\t-\t7"), (4, "-\t-\t1")]);
+    check!("ldap", ldap_body(), Ldap, 25, { omitted_operations: 7 }, [
+        (0, "-\t-\t-\t7"),
+        (8, "-\t-\t-\t0")
+    ]);
+    check!("mqtt", mqtt_body(), Mqtt, 23, { omitted_subscriptions: 7 }, [
+        (0, "subscribe\t1\t7"),
+        (8, "subscribe\t1\t0")
+    ]);
+    check!("dce rpc", dce_rpc_body(), DceRpc, 20, { omitted_contexts: 7, omitted_requests: 8 }, [
+        (0, "request_op\t7\t8"),
+        (16, "request_op\t0\t0")
+    ]);
 }
 
 /// Every JSON key of an FTP command, the new ones last.
@@ -177,6 +188,36 @@ async fn ftp_export_keeps_the_command_keys_in_order() {
             "user",
         ],
     );
+}
+
+/// The login attempts follow the commands and precede the origin, and a username
+/// with line breaks stays within its line.
+#[tokio::test]
+async fn ftp_export_writes_the_attempts_before_the_origin() {
+    let schema = schema_with_protocol_sensors();
+    let timestamp = test_event_timestamp_nanos();
+    let case = field_cases(&schema.db, None, timestamp)
+        .into_iter()
+        .find(|case| case.record.protocol == "ftp")
+        .unwrap();
+    let lines = export_case(&schema, &case.record, timestamp).await;
+    let ends = [
+        concat!(
+            r#"{"time":0,"user":"","reply_code":""}],"omitted_logins":18446744073709551615,"#,
+            r#""input_port":"","channel_vlan":null,"vlan":null}"#
+        ),
+        r#"],"logins":[],"omitted_logins":0,"input_port":"","channel_vlan":null,"vlan":null}"#,
+        concat!(
+            r#"],"logins":[{"time":1700000000123456789,"#,
+            r#""user":"a,\"b\" 'c' (d),(e) 100%25\r\n\tx 한글","reply_code":"4,(2)%"}],"#,
+            r#""omitted_logins":1,"input_port":"","channel_vlan":null,"vlan":null}"#
+        ),
+        r#"],"logins":[],"omitted_logins":3,"input_port":"","channel_vlan":null,"vlan":null}"#,
+    ];
+    assert_eq!(lines.len(), ends.len());
+    for (line, end) in lines.iter().zip(ends) {
+        assert!(line.ends_with(end), "{line}");
+    }
 }
 
 #[tokio::test]

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::filter::Peer;
 use super::{
     ndp::{KIND_NUMBERS, key},
+    record_format::{ftp_login_nodes, ftp_records},
     scan::nanos,
     session::{SEEDS, kind_number, store_kinds},
     *,
@@ -1216,6 +1217,81 @@ async fn records_of_every_kind_are_returned() {
                     assert_eq!(relayed.data, answered.data, "{kind}");
                 }
             }
+        }
+    }
+}
+
+/// The login attempts of a record are the same from its own query, from
+/// `networkRawEvents` and from `networkSession`, on the node that stores it and
+/// through a peer.
+#[tokio::test]
+async fn login_attempts_are_the_same_from_every_query() {
+    let origin = capture_origin();
+    let records = ftp_records().map(|record| Ftp {
+        start_time: BASE,
+        origin: origin.clone(),
+        ..record
+    });
+    let id = CommunityId::community_id(&records[0], 0);
+    let store = |db: &Database, sensor: &str| {
+        let store = db.ftp_store().unwrap();
+        for (record, time) in records.iter().zip(BASE + 1..) {
+            store
+                .append(&key(sensor, time), &bincode::serialize(record).unwrap())
+                .unwrap();
+        }
+    };
+    let local = TestSchema::new();
+    store(&local.db, SENSOR);
+    #[cfg(feature = "cluster")]
+    let peer = Peer::new(store).await;
+    for (schema, sensor) in [
+        (&local, SENSOR),
+        #[cfg(feature = "cluster")]
+        (&peer.local, Peer::SENSOR),
+        #[cfg(feature = "cluster")]
+        (&peer.relay, Peer::SENSOR),
+    ] {
+        let page = json!({ "filter": { "sensor": sensor }, "first": 100 });
+        let mut session = arguments(sensor, TCP, 0, ONE_DAY, NO_LIMIT);
+        session["communityId"] = json!(id);
+        session["origin"] = json!({
+            "inputPort": origin.input_port, "channelVlan": origin.channel_vlan
+        });
+        for (root, document, variables) in [
+            (
+                "ftpRawEvents",
+                include_str!("../../client/schema/ftp_raw_events.graphql"),
+                page.clone(),
+            ),
+            (
+                "networkRawEvents",
+                include_str!("../../client/schema/network_raw_events.graphql"),
+                page,
+            ),
+            (
+                "networkSession",
+                include_str!("../../client/schema/network_session.graphql"),
+                session,
+            ),
+        ] {
+            let request = Request::new(document).variables(Variables::from_json(variables));
+            let response = schema.schema.execute(request).await;
+            assert!(response.errors.is_empty(), "{root} {:?}", response.errors);
+            let data = response.data.into_json().unwrap()[root].take();
+            let nodes: Vec<_> = if root == "networkSession" {
+                data["records"].as_array().unwrap().iter().collect()
+            } else {
+                let edges = data["edges"].as_array().unwrap();
+                edges.iter().map(|edge| &edge["node"]).collect()
+            };
+            let returned: Vec<_> = nodes
+                .iter()
+                .map(|node| {
+                    json!({ "logins": node["logins"], "omittedLogins": node["omittedLogins"] })
+                })
+                .collect();
+            assert_eq!(returned, ftp_login_nodes(), "{root} {sensor}");
         }
     }
 }

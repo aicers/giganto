@@ -14,8 +14,9 @@ GraphQL 서버는 `https://<HOST>:<PORT>/graphql/playground`로 접속 가능합
 
 ## 네트워크 레코드
 
-네트워크 레코드 형식은 giganto-client 0.42.0의 형식입니다. Giganto 0.42와 0.43이
-giganto-client 0.39.0의 형식으로 저장한 레코드도 읽습니다. 그보다 오래된 인코딩과는
+네트워크 레코드 형식은 giganto-client 0.43.0의 형식입니다. 이전 릴리스가 저장한
+레코드도 읽습니다. Giganto 0.42와 0.43의 레코드는 giganto-client 0.39.0의 형식이고,
+0.44의 레코드는 giganto-client 0.42.0의 형식입니다. 그보다 오래된 인코딩과는
 호환되지 않으므로 마이그레이션이나 대체 디코딩 없이 재설치합니다. Giganto는 값을
 받은 그대로 저장하고 반환하며, 계산하거나 보정하거나 검증하지 않습니다.
 
@@ -24,11 +25,15 @@ giganto-client 0.39.0의 형식으로 저장한 레코드도 읽습니다. 그�
 내보내기는 클라이언트의 레코드 텍스트 형식에 값을 열로 추가하며, 없는 값, 빈
 문자열, 빈 목록은 모두 `-`입니다.
 
-여섯 종류의 레코드에는 조회, 내보내기, Publish 범위 조회 응답에 넣지 않는 값도
-있습니다. FTP와 NFS는 같은 연결의 레코드 가운데 몇 번째인지를, DCE/RPC(컨텍스트와
-요청), LDAP, MQTT, HTTP는 목록 끝에서 빠진 항목의 수를 담습니다. 이 값은 스트림
-구독자만 레코드의 필드로 받으며, 0.42와 0.43이 저장한 레코드에서는 번호가 1, 수가
-0입니다. CSV 내보내기와 범위 조회 응답의 열은 이 두 릴리스와 같습니다.
+여섯 종류의 레코드에는 조회와 JSON 내보내기에 넣지 않는 값도 있습니다. FTP와 NFS는
+같은 연결의 레코드 가운데 몇 번째인지를, DCE/RPC(컨텍스트와 요청), LDAP, MQTT,
+HTTP는 목록 끝에서 빠진 항목의 수를 담습니다. 스트림 구독자는 이 값을 레코드의
+필드로 받습니다. 0.42와 0.43이 저장한 레코드에서는 번호가 1, 수가 0입니다.
+
+CSV 내보내기와 Publish 범위 조회 응답의 행은 저장 시각과 센서 뒤에 giganto-client
+0.43.0이 그 레코드에 쓰는 열을 그대로 가집니다. 따라서 위의 값도 마지막 세 열 바로
+앞에 열로 들어갑니다. 0.42부터 0.44까지의 릴리스에서는 이 열이 없었습니다. FTP에서는
+레코드 번호와 마지막 세 열 사이에 `logins`와 `omitted_logins`가 옵니다.
 
 ### 수집 지점
 
@@ -485,6 +490,10 @@ Community ID가 없으므로 `communityId`와 일치하지 않고 어떤 탐지�
 | `HttpRawEvent` | `fileSha256` | `[String!]!` |
 | `FtpCommandRawEvent` | `time` | `DateTime!` |
 | `FtpCommandRawEvent` | `fileSha256`, `user` | `String!` |
+| `FtpRawEvent` | `logins` | `[FtpLogin!]!` |
+| `FtpRawEvent` | `omittedLogins` | `StringNumberU64!` |
+| `FtpLogin` | `time` | `DateTime!` |
+| `FtpLogin` | `user`, `replyCode` | `String!` |
 | `SmtpRawEvent` | `messageSha256` | `String!` |
 | `LdapRawEvent` | `times` | `[DateTime!]!` |
 | `RadiusRawEvent` | `acctSessionTime` | `StringNumberU32` |
@@ -507,6 +516,23 @@ Community ID가 없으므로 `communityId`와 일치하지 않고 어떤 탐지�
 - FTP 명령의 `time`, `fileSha256`, `user`는 각각 명령 시각, 전송한 파일의 SHA-256,
   명령을 실행할 때 로그인한 사용자입니다. 시각을 알 수 없으면 Unix epoch이고,
   나머지는 알 수 없으면 빈 문자열입니다.
+- FTP 이벤트의 `logins`는 레코드의 구간에서 본 로그인 시도를 시작된 순서대로
+  나열합니다. 시도는 `USER` 명령으로 시작하거나, 진행 중인 시도가 없을 때의 `PASS`
+  명령으로 시작합니다. 시도를 수락하거나 거부하는 응답으로 끝나며, 다른 `USER`가 먼저
+  오거나 연결이 끝나는 경우처럼 응답 없이 끝나기도 합니다. 비밀번호는 담지 않습니다.
+- 시도의 `time`은 시도를 시작한 명령의 시각이며, 알 수 없으면 Unix epoch입니다.
+  시도는 끝날 때 기록 중이던 레코드에 들어가므로, `time`이 그 레코드의
+  `startTime`보다 앞설 수 있습니다. `user`는 서버의 수락 여부와 관계없이 전송된
+  사용자 이름이며, `PASS`로 시작한 시도처럼 알 수 없으면 빈 문자열입니다.
+- 시도의 `replyCode`는 시도를 끝낸 응답의 코드입니다. `200`부터 `299`까지는 서버가
+  로그인을 수락했다는 뜻이고, `400` 이상은 이유와 관계없이 수락하지 않았다는
+  뜻입니다. `331`처럼 `100`부터 `199`까지와 `300`부터 `399`까지의 코드는 시도를 끝내지
+  않습니다. 시도를 끝내는 응답을 보지 못했으면 빈 문자열이며, 결과는 알 수 없습니다.
+- `omittedLogins`는 레코드의 시도 가운데 `logins`에서 빠진 시도의 수입니다. 빠진
+  시도는 나열된 시도의 앞, 사이, 뒤 어디에나 있을 수 있습니다. `logins`가 비어 있고
+  `omittedLogins`가 0이면 시도를 보지 못했거나 센서가 시도를 기록하지 않는다는
+  뜻이며, 아무도 로그인하지 않았다는 뜻이 아닙니다. 0.42부터 0.44까지의 릴리스가
+  저장한 FTP 레코드가 이 값을 가집니다.
 - `messageSha256`은 첨부 파일이 아닌 메일 메시지 전체의 SHA-256이며, 알 수 없으면
   빈 문자열입니다.
 - `times`는 각 LDAP 연산의 시각을 `opcode`와 같은 위치에 담습니다. 알 수 없으면 빈
@@ -520,7 +546,9 @@ Community ID가 없으므로 `communityId`와 일치하지 않고 어떤 탐지�
   없으면 빈 목록입니다. `maxMsgSize`는 옵션 57이며, 없으면 `null`입니다.
 
 JSON 내보내기에서 정수는 숫자이고, 시각은 `start_time`처럼 나노초 단위
-정수입니다. FTP 명령 시각을 알 수 없으면 `0`입니다. `framed_ipv6_addrs`,
+정수입니다. FTP 명령이나 로그인 시도의 시각을 알 수 없으면 `0`입니다. `logins`는
+`time`, `user`, `reply_code`를 가진 객체의 배열이고, `omitted_logins`는 숫자입니다.
+`framed_ipv6_addrs`,
 `framed_ipv6_prefixes`, `framed_interface_id`는 GraphQL과 같은 텍스트입니다. 없는
 선택 값은 `null`, 빈 목록은 `[]`, 빈 문자열은 `""`입니다. 새 키는 기존 키 뒤,
 수집 지점의 세 키 앞에 옵니다.
@@ -583,6 +611,13 @@ JSON 내보내기는 `fid`와 `server_guid`를 GraphQL과 같은 텍스트로, �
 `%29`로 기록합니다. 다른 요소는 이스케이프하지 않으며 빈 문자열은 `-`입니다. 열을
 읽으려면 바깥 괄호를 제거하고 `),(`로 나눈 뒤 각 명령을 `,`로 나누고, 마지막에
 이스케이프를 한 번에 되돌립니다. GraphQL과 JSON은 원래 값을 제공합니다.
+
+### CSV의 FTP 로그인 시도
+
+`logins` 열은 시도들을 `,`로 연결하며, 각 시도는 `(time,user,reply_code)`입니다. 빈
+목록은 `-`입니다. `time`은 명령의 시각과 같은 형식입니다. `user`와 `reply_code`는
+명령의 `user`처럼 이스케이프하며, 열을 읽는 방법도 같습니다. 두 값의 탭과 줄바꿈은
+공백으로 바뀝니다. 그 뒤의 `omitted_logins` 열은 숫자입니다.
 
 ## 통계 내보내기
 

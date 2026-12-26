@@ -61,7 +61,6 @@ use crate::comm::{
     close_after_failed_handshake,
     ingest::{NetworkKey, implement::EventFilter},
     peer::{PeerIdents, PeerNameLookupError, Peers, peer_name_by_ip},
-    record_text::range_response,
     stream_channel::{
         DROPPED_RECORDS_WARNING_INTERVAL, StreamReceiver, StreamSender, stream_channel,
     },
@@ -81,7 +80,8 @@ use crate::version_req::version_req;
 // or a peer Giganto) may announce, and a client must announce a version within the range. Its lower
 // bound follows the crate's minor release, because what these clients exchange with Giganto has
 // changed since 0.43: the PCAP request a sensor receives, and the FTP, NFS, DCE/RPC, LDAP, MQTT and
-// HTTP records in streams. A client made for an earlier release would misread them.
+// HTTP records in streams. FTP records have changed again since 0.44, and so have the columns of
+// range responses. A client made for an earlier release would misread them.
 // The upper bound is derived too, so a release pull request needs no hand edit.
 pub(crate) const PUBLISH_VERSION_REQ: &str = version_req!();
 /// Names the publish subsystem tracker in the drain progress log.
@@ -2966,7 +2966,7 @@ async fn process_range_data<T, I>(
     availed_kind: bool,
 ) -> Result<()>
 where
-    T: DeserializeOwned + ResponseRangeData + EventFilter,
+    T: DeserializeOwned + ResponseRangeData,
     I: DeserializeOwned + Serialize,
 {
     if is_current_giganto_in_charge(ingest_sensors, &request_range.sensor).await {
@@ -3052,22 +3052,6 @@ where
     Ok(())
 }
 
-/// Writes one record of a range or raw-data response.
-async fn send_range_record<T>(
-    send: &mut SendStream,
-    value: &T,
-    timestamp: i64,
-    sensor: &str,
-) -> Result<(), PublishError>
-where
-    T: ResponseRangeData + EventFilter,
-{
-    let response =
-        range_response(value, timestamp, sensor).map_err(PublishError::SerialDeserialFailure)?;
-    send_raw(send, &response).await?;
-    Ok(())
-}
-
 async fn is_current_giganto_in_charge(ingest_sensors: IngestSensors, sensor: &str) -> bool {
     ingest_sensors.read().await.contains(sensor)
 }
@@ -3093,7 +3077,7 @@ async fn process_range_data_in_current_giganto<T>(
     availed_kind: bool,
 ) -> Result<()>
 where
-    T: DeserializeOwned + ResponseRangeData + EventFilter,
+    T: DeserializeOwned + ResponseRangeData,
 {
     let key_builder = StorageKey::builder().start_key(&request_range.sensor);
     let key_builder = if availed_kind {
@@ -3114,7 +3098,7 @@ where
     for item in iter.take(request_range.count) {
         let (key, val) = item.context("Failed to read Database")?;
         let timestamp = i64::from_be_bytes(key[(key.len() - TIMESTAMP_SIZE)..].try_into()?);
-        send_range_record(send, &val, timestamp, &request_range.sensor).await?;
+        send_range_data(send, Some((val, timestamp, &request_range.sensor))).await?;
     }
 
     Ok(())
@@ -3235,7 +3219,7 @@ async fn process_raw_events<T, I>(
     token: &CancellationToken,
 ) -> Result<()>
 where
-    T: DeserializeOwned + ResponseRangeData + EventFilter,
+    T: DeserializeOwned + ResponseRangeData,
     I: DeserializeOwned + Serialize + Clone,
 {
     let (handle_by_current_giganto, handle_by_peer_gigantos) =
@@ -3301,7 +3285,7 @@ async fn process_raw_event_in_current_giganto<T>(
     handle_by_current_giganto: Vec<(String, Vec<i64>)>,
 ) -> Result<()>
 where
-    T: DeserializeOwned + ResponseRangeData + EventFilter,
+    T: DeserializeOwned + ResponseRangeData,
 {
     let mut output: Vec<(i64, String, Vec<u8>)> = Vec::new();
     for (sensor, timestamps) in handle_by_current_giganto {
@@ -3310,7 +3294,7 @@ where
 
     for (timestamp, sensor, value) in output {
         let val = decode_record::<T>(&value)?;
-        send_range_record(send, &val, timestamp, &sensor).await?;
+        send_range_data(send, Some((val, timestamp, &sensor))).await?;
     }
 
     Ok(())

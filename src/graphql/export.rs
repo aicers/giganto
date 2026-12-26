@@ -70,7 +70,7 @@ use crate::graphql::client::{
 };
 use crate::{
     cancellation::TaskTracker,
-    comm::{ingest::implement::EventFilter, record_text::record_text},
+    comm::ingest::implement::EventFilter,
     graphql::events_in_cluster,
     storage::{
         Database, Direction, KeyExtractor, RawEventStore, StorageKey, TimestampKeyExtractor,
@@ -537,6 +537,13 @@ struct FtpCommandJsonOutput {
 }
 
 #[derive(Serialize, Debug)]
+struct FtpLoginJsonOutput {
+    time: i64,
+    user: String,
+    reply_code: String,
+}
+
+#[derive(Serialize, Debug)]
 struct FtpJsonOutput {
     time: String,
     sensor: String,
@@ -554,6 +561,8 @@ struct FtpJsonOutput {
     user: String,
     password: String,
     commands: Vec<FtpCommandJsonOutput>,
+    logins: Vec<FtpLoginJsonOutput>,
+    omitted_logins: u64,
     #[serde(flatten)]
     origin: CaptureOrigin,
 }
@@ -2259,6 +2268,15 @@ impl JsonOutput<FtpJsonOutput> for Ftp {
                 user: cmd.user.clone(),
             })
             .collect();
+        let logins = self
+            .logins
+            .iter()
+            .map(|login| FtpLoginJsonOutput {
+                time: login.time,
+                user: login.user.clone(),
+                reply_code: login.reply_code.clone(),
+            })
+            .collect();
 
         Ok(FtpJsonOutput {
             time,
@@ -2277,6 +2295,8 @@ impl JsonOutput<FtpJsonOutput> for Ftp {
             user: self.user.clone(),
             password: self.password.clone(),
             commands,
+            logins,
+            omitted_logins: self.omitted_logins,
             origin: self.origin.clone(),
         })
     }
@@ -4130,7 +4150,7 @@ where
 
         match export_type {
             "csv" => {
-                writeln!(writer, "{time}\t{sensor}\t{}", record_text(value))?;
+                writeln!(writer, "{time}\t{sensor}\t{value}")?;
             }
             "json" => {
                 let json_data = value.convert_json_output(time, sensor.to_string())?;

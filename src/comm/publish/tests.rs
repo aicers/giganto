@@ -22,8 +22,8 @@ use giganto_client::{
         netflow::{Netflow5, Netflow9},
         network::{
             Arp, Bootp, CaptureOrigin, Conn, DceRpc, DceRpcContext, Dhcp, Dhcpv6, Dns, Ftp,
-            FtpCommand, Http, Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt, Nbns, Ndp,
-            Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
+            FtpCommand, FtpLogin, Http, Icmp, Kerberos, Ldap, Llmnr, MalformedDns, Mdns, Mqtt,
+            Nbns, Ndp, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
         },
         sysmon::{
             DnsEvent, FileCreate, FileCreateStreamHash, FileCreationTimeChanged, FileDelete,
@@ -62,11 +62,10 @@ use crate::{
     cancellation::{DrainOutcome, TaskTracker},
     comm::{
         IngestSensors, PcapSensors, StreamDirectChannels,
-        ingest::{NetworkKey, implement::EventFilter},
+        ingest::NetworkKey,
         new_pcap_sensors, new_peers_data, new_stream_direct_channels,
         peer::{PeerIdentity, PeerIdents, PeerInfo, Peers},
         publish::{implement::RequestStreamMessage, notify_direct_stream},
-        record_text::{range_response, record_text},
         stream_channel_key::StreamChannelKey,
     },
     datetime::DateTime,
@@ -247,16 +246,15 @@ mod fixtures {
         pub(super) expected: Vec<u8>,
     }
 
-    pub(super) fn build_expected_response<T>(
+    pub(super) fn build_expected_response<T: serde::de::DeserializeOwned + ResponseRangeData>(
         ser_body: &[u8],
         timestamp: i64,
         sensor: &str,
-    ) -> Vec<u8>
-    where
-        T: serde::de::DeserializeOwned + ResponseRangeData + EventFilter,
-    {
-        let record = bincode::deserialize::<T>(ser_body).unwrap();
-        range_response(&record, timestamp, sensor).unwrap()
+    ) -> Vec<u8> {
+        bincode::deserialize::<T>(ser_body)
+            .unwrap()
+            .response_data(timestamp, sensor)
+            .unwrap()
     }
 
     pub(super) struct TestHarness {
@@ -3523,7 +3521,7 @@ mod fixtures {
     }
 
     pub(super) fn validate_csv_payload_with_sensor<
-        T: serde::de::DeserializeOwned + std::fmt::Display + EventFilter,
+        T: serde::de::DeserializeOwned + std::fmt::Display,
     >(
         payload: &[u8],
         sensor: &str,
@@ -3543,7 +3541,7 @@ mod fixtures {
             "timestamp mismatch"
         );
         assert_eq!(sensor_part, sensor, "sensor mismatch");
-        assert_eq!(rest, record_text(&record), "payload mismatch");
+        assert_eq!(rest, record.to_string(), "payload mismatch");
     }
 
     pub(super) fn validate_csv_payload_without_sensor<
@@ -3609,6 +3607,12 @@ mod fixtures {
                 user: "user (1), 100%".to_string(),
             }],
             part: 1,
+            logins: vec![FtpLogin {
+                time: i64::MAX,
+                user: "user (1), 100%".to_string(),
+                reply_code: "230".to_string(),
+            }],
+            omitted_logins: u64::MAX,
             origin: capture_origin(),
         };
 
@@ -5338,12 +5342,12 @@ async fn request_range_data_with_http_carries_request_header_columns() {
             let columns: Vec<&str> = payload.split('\t').collect();
             let trailing = columns
                 .len()
-                .checked_sub(11)
+                .checked_sub(12)
                 .and_then(|start| columns.get(start..))
-                .expect("payload has `state` and the ten columns after it");
+                .expect("payload has `state` and the eleven columns after it");
             // The request header columns follow `state`, which is empty here
             // and so printed as `-`. The file hashes, of which the first is
-            // missing, and the origin end the line.
+            // missing, the number of omitted files and the origin end the line.
             let hashes = format!(",{}", "ab".repeat(32));
             assert_eq!(
                 trailing,
@@ -5356,6 +5360,7 @@ async fn request_range_data_with_http_carries_request_header_columns() {
                     "en-US,en;q=0.9",
                     "no-cache",
                     &hashes,
+                    "0",
                     "0000:3b:00.0",
                     "100",
                     "20",

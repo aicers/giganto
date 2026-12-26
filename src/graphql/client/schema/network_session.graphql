@@ -467,6 +467,12 @@ query NetworkSession(
           fileSha256
           user
         }
+        logins {
+          time
+          user
+          replyCode
+        }
+        omittedLogins
         inputPort
         channelVlan
         vlan

@@ -28,8 +28,8 @@ use giganto_client::{
         Packet,
         log::{Log, OpLog, OpLogLevel},
         network::{
-            Bootp, CaptureOrigin, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http,
-            Kerberos, Ldap, Mqtt, Nfs, Ntlm, Rdp, Smb, Smtp, Ssh, Tls,
+            Bootp, CaptureOrigin, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand,
+            FtpLogin, Http, Kerberos, Ldap, Mqtt, Nfs, Ntlm, Rdp, Smb, Smtp, Ssh, Tls,
         },
         receive_ack_timestamp, send_record_header,
         statistics::Statistics,
@@ -1058,6 +1058,12 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                     user: "user (1), 100%".to_string(),
                 }],
                 part: 1,
+                logins: vec![FtpLogin {
+                    time: i64::MAX,
+                    user: "user (1), 100%".to_string(),
+                    reply_code: "230".to_string(),
+                }],
+                omitted_logins: u64::MAX,
                 origin: capture_origin(),
             },
         ),

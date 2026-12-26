@@ -6,8 +6,8 @@ use std::net::SocketAddr;
 
 use base64::{Engine, engine::general_purpose::STANDARD as base64_engine};
 use giganto_client::ingest::network::{
-    Arp, Bootp, CaptureOrigin, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, Http, Icmp,
-    Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
+    Arp, Bootp, CaptureOrigin, Conn, DceRpc, DceRpcContext, Dhcp, Dns, Ftp, FtpCommand, FtpLogin,
+    Http, Icmp, Kerberos, Ldap, MalformedDns, Mqtt, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssh, Tls,
 };
 
 use crate::graphql::{
@@ -3804,6 +3804,8 @@ pub(crate) fn ftp_body() -> Ftp {
             user: String::new(),
         }],
         part: 1,
+        logins: Vec::new(),
+        omitted_logins: 0,
         origin: CaptureOrigin::default(),
     }
 }
@@ -3838,6 +3840,12 @@ async fn ftp_with_data_giganto_cluster() {
                     commands {
                         fileSize,
                     }
+                    logins {
+                        time,
+                        user,
+                        replyCode,
+                    }
+                    omittedLogins,
                 }
             }
         }
@@ -3885,6 +3893,10 @@ async fn ftp_with_data_giganto_cluster() {
                             "time": "1970-01-01T00:00:00Z", "fileSha256": "", "user": ""
                                 }
                             ],
+                            "logins": [
+                                {"time": "2026-01-01T00:00:00Z", "user": "a", "replyCode": "230"}
+                            ],
+                            "omittedLogins": "18446744073709551615",
                             "inputPort": ""
                         }
                     }
@@ -3914,7 +3926,9 @@ async fn ftp_with_data_giganto_cluster() {
     assert_eq!(
         res.data.to_string(),
         "{ftpRawEvents: {edges: [{node: {origAddr: \"192.168.4.76\", startTime: \
-        \"2026-01-01T00:00:00Z\", commands: [{fileSize: \"1024\"}]}}]}}"
+        \"2026-01-01T00:00:00Z\", commands: [{fileSize: \"1024\"}], logins: [{time: \
+        \"2026-01-01T00:00:00Z\", user: \"a\", replyCode: \"230\"}], omittedLogins: \
+        \"18446744073709551615\"}}]}}"
     );
 
     mock.assert_async().await;
