@@ -1101,15 +1101,39 @@ where
         | RequestStreamRecord::MacosProcessExit
         | RequestStreamRecord::MacosFile
         | RequestStreamRecord::MacosNetwork
-        | RequestStreamRecord::MacosEvent => {
+        | RequestStreamRecord::MacosEvent
+            if !request_msg.is_semi_supervised() =>
+        {
             refuse_stream(&conn, record_type, &token).await?;
+        }
+        RequestStreamRecord::MacosProcessExec => {
+            handle_endpoint_store!(
+                endpoint_macos_process_exec_store,
+                "endpoint macos process exec"
+            );
+        }
+        RequestStreamRecord::MacosProcessExit => {
+            handle_endpoint_store!(
+                endpoint_macos_process_exit_store,
+                "endpoint macos process exit"
+            );
+        }
+        RequestStreamRecord::MacosFile => {
+            handle_endpoint_store!(endpoint_macos_file_store, "endpoint macos file");
+        }
+        RequestStreamRecord::MacosNetwork => {
+            handle_endpoint_store!(endpoint_macos_network_store, "endpoint macos network");
+        }
+        RequestStreamRecord::MacosEvent => {
+            handle_endpoint_store!(endpoint_macos_event_store, "endpoint macos event");
         }
         RequestStreamRecord::Pcap => {}
     }
     Ok(())
 }
 
-/// Refuses a subscription to a record type that no stream serves.
+/// Refuses a time series generator subscription to a record type that only
+/// semi-supervised streams serve.
 ///
 /// Nothing on the control stream answers a subscription, so the refusal comes
 /// where the client waits for the start message: the subscription's stream is
@@ -1133,7 +1157,7 @@ async fn refuse_stream(
         .with_context(|| format!("opening a stream to refuse {record_type}"))?
         .reset(STREAM_REFUSED)
         .with_context(|| format!("resetting the refused {record_type} stream"))?;
-    bail!("{record_type} is not served for streams");
+    bail!("{record_type} is not served for time series generator streams");
 }
 
 /// Notifies matching subscribers using a map protected by the caller's read guard.

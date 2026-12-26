@@ -1105,6 +1105,24 @@ pub(crate) mod tests {
         forwarded
     }
 
+    /// Stores a record of each macOS kind, 1200 to 1211 in this order, through
+    /// the endpoint entry's delivery, one nanosecond apart from `event_time`
+    /// on.
+    pub(crate) async fn deliver_one_record_per_macos_kind(
+        database: &Database,
+        endpoint_id: Uuid,
+        stream: Uuid,
+        event_time: i64,
+    ) {
+        let records = super::receiver::tests::macos::one_record_per_macos_kind(
+            endpoint_id,
+            stream,
+            event_time,
+        );
+        let channels = crate::comm::new_stream_direct_channels();
+        deliver_records(database, channels, endpoint_id, stream, records).await;
+    }
+
     /// Stores `records`, one batch of `stream` from `endpoint_id`, through
     /// the same delivery path that replies to an admitted endpoint
     /// connection, and asserts that it replied.
@@ -1621,8 +1639,9 @@ pub(crate) mod tests {
         let (_endpoint, entry) = handshake(&mut stream).await;
         let expected_kinds: Vec<AcceptedKind> = [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 23, 25, 26, 255, 1000,
-            1001, 1002, 1100, 1101, 1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309,
-            1310, 1311, 1312, 1313, 1400,
+            1001, 1002, 1100, 1101, 1200, 1201, 1202, 1203, 1204, 1205, 1206, 1207, 1208, 1209,
+            1210, 1211, 1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1310, 1311,
+            1312, 1313, 1400,
         ]
         .into_iter()
         .map(|kind| AcceptedKind {

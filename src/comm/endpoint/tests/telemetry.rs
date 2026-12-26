@@ -1667,7 +1667,7 @@ async fn failed_blocked_and_stopped_host_state_batches_enqueue_nothing() {
 
 /// The stream record each raw-data column family's records are forwarded as,
 /// as the issue that introduced the forwarding lists them.
-const FORWARDED: [(&str, RequestStreamRecord); 28] = [
+const FORWARDED: [(&str, RequestStreamRecord); 33] = [
     ("process create", RequestStreamRecord::ProcessCreate),
     ("file create time", RequestStreamRecord::FileCreateTime),
     ("network connect", RequestStreamRecord::NetworkConnect),
@@ -1718,6 +1718,17 @@ const FORWARDED: [(&str, RequestStreamRecord); 28] = [
     ("endpoint journald", RequestStreamRecord::Journald),
     ("endpoint auditd", RequestStreamRecord::Auditd),
     ("endpoint amsi", RequestStreamRecord::Amsi),
+    (
+        "endpoint macos process exec",
+        RequestStreamRecord::MacosProcessExec,
+    ),
+    (
+        "endpoint macos process exit",
+        RequestStreamRecord::MacosProcessExit,
+    ),
+    ("endpoint macos file", RequestStreamRecord::MacosFile),
+    ("endpoint macos network", RequestStreamRecord::MacosNetwork),
+    ("endpoint macos event", RequestStreamRecord::MacosEvent),
     ("endpoint verdict", RequestStreamRecord::EndpointVerdict),
     (
         "endpoint host state",
@@ -1870,6 +1881,98 @@ async fn every_forwarded_kind_reaches_semi_supervised_subscribers_before_ack() {
     for (name, rx) in &mut unmatched {
         assert!(rx.try_recv().is_err(), "{name}");
     }
+    running.stop().await;
+}
+
+/// Each macOS kind, with every field filled, is stored under its endpoint and
+/// event time with every value sent, acknowledged, and forwarded with its
+/// stored bytes to the subscribers of the endpoint and of all sensors.
+#[tokio::test]
+async fn every_macos_kind_is_stored_acknowledged_and_forwarded_whole() {
+    use giganto_client::publish::stream::STREAM_REQUEST_ALL_SENSOR;
+
+    use crate::comm::{
+        endpoint::receiver::tests::macos::{
+            MACOS_KINDS, one_record_per_macos_kind, stored_full_body, stored_header,
+        },
+        stream_channel::stream_channel,
+    };
+
+    let node = Node::new();
+    let running = Running::start(
+        node.material(&node.cert, &node.ca.bundle_pem()),
+        Some(ENTRY_ID),
+    )
+    .await;
+    let sensor = ENDPOINT_ID.to_string();
+    let other = Uuid::from_u128(2).to_string();
+    let mut subscriptions = Vec::new();
+    let mut unmatched = Vec::new();
+    {
+        let mut channels = running.stream_direct_channels.write().await;
+        for (family, record_type) in FORWARDED
+            .into_iter()
+            .filter(|(family, _)| family.starts_with("endpoint macos"))
+        {
+            for target in [sensor.as_str(), STREAM_REQUEST_ALL_SENSOR] {
+                let (tx, rx) = stream_channel(format!("{record_type:?} {target}"));
+                channels.insert(semi_supervised_channel(target, "hog", record_type), tx);
+                subscriptions.push((family, rx));
+            }
+            let (tx, rx) = stream_channel(format!("{record_type:?} {other}"));
+            channels.insert(semi_supervised_channel(&other, "hog", record_type), tx);
+            unmatched.push(rx);
+        }
+    }
+    assert_eq!(subscriptions.len(), 10);
+
+    let mut endpoint = Telemetry::connect(&running, &node, ENTRY_ID).await;
+    endpoint.open_stream(STREAM).await;
+    let sent: Vec<_> = MACOS_KINDS
+        .into_iter()
+        .zip(1_u64..)
+        .zip(BASE..)
+        .map(|(((kind, family), seq), time)| (kind, family, seq, time))
+        .collect();
+    let records = one_record_per_macos_kind(ENDPOINT_ID, STREAM, BASE);
+    endpoint.send_batch(STREAM, records).await;
+    assert_eq!(endpoint.next().await, ack(STREAM, 12));
+
+    for &(kind, family, seq, time) in &sent {
+        let expected = stored_full_body(kind, stored_header(kind, ENDPOINT_ID, STREAM, seq, time))
+            .to_bincode()
+            .unwrap();
+        assert_eq!(
+            running
+                .db
+                .get_cf_for_test(family, &record_key(&sensor, time))
+                .unwrap(),
+            Some(expected.clone()),
+            "kind {kind}"
+        );
+        for (_, rx) in subscriptions.iter_mut().filter(|(f, _)| *f == family) {
+            let frame = rx
+                .try_recv()
+                .unwrap_or_else(|e| panic!("kind {kind} was not forwarded: {e}"));
+            assert_endpoint_frame(&frame, time, &sensor, &expected);
+        }
+    }
+    for rx in subscriptions
+        .iter_mut()
+        .map(|(_, rx)| rx)
+        .chain(&mut unmatched)
+    {
+        assert!(rx.try_recv().is_err());
+    }
+    let stored: usize = convert::RECORD_COLUMN_FAMILIES
+        .into_iter()
+        .map(|family| running.db.entries_for_test(family).unwrap().len())
+        .sum();
+    assert_eq!(stored, sent.len(), "nothing is stored twice or elsewhere");
+    assert_eq!(
+        running.db.entries_for_test(ENDPOINT_LOSSES_CF).unwrap(),
+        Vec::new()
+    );
     running.stop().await;
 }
 

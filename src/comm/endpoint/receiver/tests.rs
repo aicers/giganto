@@ -2,6 +2,7 @@
 //! lock, a batch write held until released, and how many calls wait for
 //! the lock.
 
+pub(crate) mod macos;
 mod scenes;
 
 use std::sync::{
@@ -1903,7 +1904,7 @@ pub(crate) fn etw_body() -> RecordBody {
 /// Returns one record for each raw-data column family the entry stores in,
 /// `endpoint etw` included, all at `event_time` and numbered from
 /// `first_seq`: one of every accepted kind but the host-state kinds after
-/// the first, which share its family.
+/// the first and the macOS event kinds after the first, which share a family.
 pub(crate) fn one_record_per_column_family(
     endpoint_id: Uuid,
     stream: Uuid,
@@ -1912,9 +1913,12 @@ pub(crate) fn one_record_per_column_family(
 ) -> Vec<Vec<u8>> {
     const FIRST_HOST_STATE_KIND: u16 = 1300;
     const LAST_HOST_STATE_KIND: u16 = 1313;
+    const FIRST_MACOS_EVENT_KIND: u16 = 1204;
+    const LAST_MACOS_EVENT_KIND: u16 = 1211;
     convert::ACCEPTED_KINDS
         .into_iter()
         .filter(|&kind| !(FIRST_HOST_STATE_KIND + 1..=LAST_HOST_STATE_KIND).contains(&kind))
+        .filter(|&kind| !(FIRST_MACOS_EVENT_KIND + 1..=LAST_MACOS_EVENT_KIND).contains(&kind))
         .zip(first_seq..)
         .map(|(kind, seq)| {
             let body = match kind {
@@ -1922,6 +1926,7 @@ pub(crate) fn one_record_per_column_family(
                 kind::ENDPOINT_VERDICT => RecordBody::encode(&verdict_body()).unwrap(),
                 kind::AMSI_SCAN => amsi_body(None),
                 kind::WINDOWS_ETW => etw_body(),
+                kind::MACOS_PROCESS_EXEC..=LAST_MACOS_EVENT_KIND => macos::full_body(kind),
                 _ => RecordBody::default(),
             };
             Record {

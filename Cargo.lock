@@ -3028,8 +3028,8 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "senta-protocol"
-version = "0.9.1"
-source = "git+https://github.com/aicers/senta-protocol.git?tag=0.9.1#bf030473ffe2c173bd1283150095119b70d91ab6"
+version = "0.10.0"
+source = "git+https://github.com/aicers/senta-protocol.git?tag=0.10.0#3243923a77eb91bc64315bfc064ad35ecda59c8f"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",

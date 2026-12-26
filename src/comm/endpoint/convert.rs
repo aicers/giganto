@@ -3,14 +3,15 @@
 //!
 //! A record of a Sysmon kind becomes the struct of the matching Sysmon event
 //! kind, with the record's header in its `endpoint`; a record of a log kind
-//! becomes one of the endpoint log structs; all host-state kinds become
-//! `HostState`. [`ACCEPTED_KINDS`] lists exactly
-//! the senta kinds [`convert`] converts, and the entry announces them in its
-//! `hello_ack`.
+//! becomes one of the endpoint log structs; a record of a macOS kind becomes
+//! one of the five macOS structs; all host-state kinds become `HostState`.
+//! [`ACCEPTED_KINDS`] lists exactly the senta kinds [`convert`] converts, and
+//! the entry announces them in its `hello_ack`.
 
 use std::{
     fmt::{Debug, Write},
     net::{IpAddr, Ipv4Addr},
+    ops::RangeInclusive,
 };
 
 use giganto_client::{
@@ -25,6 +26,7 @@ use giganto_client::{
             Amsi, AuditRecord, Auditd, Etw, EventData, Journald, LogField, LogValue,
             WindowsEventLog,
         },
+        macos::{MacosEvent, MacosFile, MacosNetwork, MacosProcessExec, MacosProcessExit},
         sysmon::{
             CreateRemoteThread, DnsEvent, DriverLoad, FileCreate, FileCreateStreamHash,
             FileCreationTimeChanged, FileDelete, FileDeleteDetected, ImageLoaded,
@@ -37,14 +39,19 @@ use giganto_client::{
 };
 use jiff::Timestamp;
 use senta_protocol::{
-    connection::{AcceptedKind, ClockOffset as SentaClockOffset, cbor},
+    connection::{AcceptedKind, ClockOffset as SentaClockOffset, DecodeError, cbor},
     host::{CollectionMode as SentaCollectionMode, OsFamily as SentaOsFamily},
     telemetry::{
-        NetStateSource as SentaNetStateSource, Record, RecordHeader,
+        NetStateSource as SentaNetStateSource, Record, RecordBody, RecordHeader,
         amsi::AmsiScanBody,
         etw::WindowsEtwBody,
         fields::{agent, guid, hashes, logon_ids},
-        host_state, kind, logs, sysmon,
+        host_state, kind, logs,
+        macos::{
+            MacosEventBody, MacosExecBody, MacosExitBody, MacosField, MacosFileBody,
+            MacosNetworkBody,
+        },
+        sysmon,
         verdict::EndpointVerdictBody,
     },
 };
@@ -52,7 +59,7 @@ use serde::Serialize;
 
 /// The senta record kinds the endpoint entry accepts, in ascending order:
 /// every kind [`convert`] converts, and no other.
-pub(super) const ACCEPTED_KINDS: [u16; 42] = [
+pub(super) const ACCEPTED_KINDS: [u16; 54] = [
     kind::SYSMON_PROCESS_CREATE,
     kind::SYSMON_FILE_CREATE_TIME,
     kind::SYSMON_NETWORK_CONNECT,
@@ -80,6 +87,18 @@ pub(super) const ACCEPTED_KINDS: [u16; 42] = [
     kind::WINDOWS_ETW,
     kind::JOURNALD,
     kind::AUDITD,
+    kind::MACOS_PROCESS_EXEC,
+    kind::MACOS_PROCESS_EXIT,
+    kind::MACOS_FILE,
+    kind::MACOS_NETWORK,
+    kind::MACOS_MOUNT,
+    kind::MACOS_LOGIN,
+    kind::MACOS_ACCOUNT,
+    kind::MACOS_LAUNCH_ITEM,
+    kind::MACOS_INJECTION,
+    kind::MACOS_LIBRARY,
+    kind::MACOS_SECURITY,
+    kind::MACOS_UNIFIED_LOG,
     kind::HOST_OS,
     kind::HOST_HARDWARE,
     kind::HOST_INTERFACE,
@@ -98,9 +117,10 @@ pub(super) const ACCEPTED_KINDS: [u16; 42] = [
 ];
 
 /// The raw-data column families the records of [`ACCEPTED_KINDS`] are stored
-/// in. The fourteen host-state kinds share one family. Customer data deletion
-/// deletes an endpoint's records from these.
-pub(crate) const RECORD_COLUMN_FAMILIES: [&str; 29] = [
+/// in. The fourteen host-state kinds share one family, and so do the macOS
+/// kinds 1204 to 1211. Customer data deletion deletes an endpoint's records
+/// from these.
+pub(crate) const RECORD_COLUMN_FAMILIES: [&str; 34] = [
     "process create",
     "file create time",
     "network connect",
@@ -128,6 +148,11 @@ pub(crate) const RECORD_COLUMN_FAMILIES: [&str; 29] = [
     "sysmon error",
     "endpoint amsi",
     "endpoint etw",
+    "endpoint macos process exec",
+    "endpoint macos process exit",
+    "endpoint macos file",
+    "endpoint macos network",
+    "endpoint macos event",
     "endpoint host state",
     "endpoint verdict",
 ];
@@ -165,12 +190,20 @@ pub(super) fn stream_record(column_family: &str) -> Option<RequestStreamRecord> 
         "endpoint journald" => RequestStreamRecord::Journald,
         "endpoint auditd" => RequestStreamRecord::Auditd,
         "endpoint amsi" => RequestStreamRecord::Amsi,
+        "endpoint macos process exec" => RequestStreamRecord::MacosProcessExec,
+        "endpoint macos process exit" => RequestStreamRecord::MacosProcessExit,
+        "endpoint macos file" => RequestStreamRecord::MacosFile,
+        "endpoint macos network" => RequestStreamRecord::MacosNetwork,
+        "endpoint macos event" => RequestStreamRecord::MacosEvent,
         "endpoint verdict" => RequestStreamRecord::EndpointVerdict,
         "endpoint host state" => RequestStreamRecord::EndpointHostState,
         _ => return None,
     };
     Some(record)
 }
+
+/// The macOS record kinds.
+const MACOS_KINDS: RangeInclusive<u16> = kind::MACOS_PROCESS_EXEC..=kind::MACOS_UNIFIED_LOG;
 
 /// The one schema version of each accepted kind the entry reads.
 const ACCEPTED_SCHEMA: u16 = 1;
@@ -243,6 +276,11 @@ pub(crate) enum EndpointEvent {
     SysmonError(Box<SysmonError>),
     Amsi(Box<Amsi>),
     Etw(Box<Etw>),
+    MacosProcessExec(Box<MacosProcessExec>),
+    MacosProcessExit(Box<MacosProcessExit>),
+    MacosFile(Box<MacosFile>),
+    MacosNetwork(Box<MacosNetwork>),
+    MacosEvent(Box<MacosEvent>),
     HostState(Box<HostState>),
     EndpointVerdict(Box<EndpointVerdict>),
 }
@@ -279,6 +317,11 @@ impl EndpointEvent {
             Self::SysmonError(_) => RawEventKind::SysmonError,
             Self::Amsi(_) => RawEventKind::Amsi,
             Self::Etw(_) => RawEventKind::Etw,
+            Self::MacosProcessExec(_) => RawEventKind::MacosProcessExec,
+            Self::MacosProcessExit(_) => RawEventKind::MacosProcessExit,
+            Self::MacosFile(_) => RawEventKind::MacosFile,
+            Self::MacosNetwork(_) => RawEventKind::MacosNetwork,
+            Self::MacosEvent(_) => RawEventKind::MacosEvent,
             Self::HostState(_) => RawEventKind::HostState,
             Self::EndpointVerdict(_) => RawEventKind::EndpointVerdict,
         }
@@ -314,6 +357,11 @@ impl EndpointEvent {
             Self::SysmonError(_) => "sysmon error",
             Self::Amsi(_) => "endpoint amsi",
             Self::Etw(_) => "endpoint etw",
+            Self::MacosProcessExec(_) => "endpoint macos process exec",
+            Self::MacosProcessExit(_) => "endpoint macos process exit",
+            Self::MacosFile(_) => "endpoint macos file",
+            Self::MacosNetwork(_) => "endpoint macos network",
+            Self::MacosEvent(_) => "endpoint macos event",
             Self::HostState(_) => "endpoint host state",
             Self::EndpointVerdict(_) => "endpoint verdict",
         }
@@ -353,6 +401,11 @@ impl EndpointEvent {
             Self::SysmonError(event) => bincode::serialize(event),
             Self::Amsi(event) => bincode::serialize(event),
             Self::Etw(event) => bincode::serialize(event),
+            Self::MacosProcessExec(event) => bincode::serialize(event),
+            Self::MacosProcessExit(event) => bincode::serialize(event),
+            Self::MacosFile(event) => bincode::serialize(event),
+            Self::MacosNetwork(event) => bincode::serialize(event),
+            Self::MacosEvent(event) => bincode::serialize(event),
             Self::HostState(event) => bincode::serialize(event),
             Self::EndpointVerdict(event) => bincode::serialize(event),
         }
@@ -427,6 +480,8 @@ pub(crate) fn convert(record: Record) -> Result<ConvertedRecord, ConvertError> {
             reason: e.to_string(),
         })?;
         etw_event(body, endpoint_header(header, schema)?)?
+    } else if MACOS_KINDS.contains(&kind) {
+        macos_event(kind, &body, endpoint_header(header, schema)?)?
     } else if logs::KINDS.contains(&kind) {
         let body = logs::LogBody::decode(kind, &body).map_err(|e| ConvertError::Body {
             kind,
@@ -453,7 +508,7 @@ pub(crate) fn convert(record: Record) -> Result<ConvertedRecord, ConvertError> {
 
 #[allow(clippy::too_many_lines)] // One arm for each evidence kind and every stored verdict field.
 fn verdict_event(
-    body: &senta_protocol::telemetry::RecordBody,
+    body: &RecordBody,
     header: RecordHeader,
     schema: u16,
 ) -> Result<Box<EndpointVerdict>, ConvertError> {
@@ -470,6 +525,7 @@ fn verdict_event(
             })?;
             if kind == kind::ENDPOINT_VERDICT
                 || kind == kind::WINDOWS_ETW
+                || MACOS_KINDS.contains(&kind)
                 || (kind::HOST_OS..=kind::HOST_PATCH).contains(&kind)
             {
                 return Err(ConvertError::UnsupportedKind(kind));
@@ -1168,6 +1224,141 @@ fn etw_event(b: WindowsEtwBody, endpoint: EndpointHeader) -> Result<EndpointEven
         properties: log_fields(b.properties),
         endpoint,
     })))
+}
+
+/// Converts the body of a macOS kind. Nothing but its types is checked: unknown
+/// `action` and `event` values, an `event` of another kind and unusual hash or
+/// process key lengths are kept as sent.
+#[allow(clippy::too_many_lines)] // One arm per body type, each a field list.
+fn macos_event(
+    kind: u16,
+    body: &RecordBody,
+    endpoint: EndpointHeader,
+) -> Result<EndpointEvent, ConvertError> {
+    let refused = |e: DecodeError| ConvertError::Body {
+        kind,
+        reason: e.to_string(),
+    };
+    let event = match kind {
+        kind::MACOS_PROCESS_EXEC => {
+            let b = MacosExecBody::decode(body).map_err(refused)?;
+            EndpointEvent::MacosProcessExec(Box::new(MacosProcessExec {
+                action: b.action,
+                process_id: b.process_id,
+                image: b.image,
+                signing_id: b.signing_id,
+                team_id: b.team_id,
+                platform_binary: b.platform_binary,
+                user_id: b.user_id,
+                user: b.user,
+                command_line: b.command_line,
+                args: b.args.unwrap_or_default(),
+                args_truncated: b.args_truncated,
+                current_directory: b.current_directory,
+                script_path: b.script_path,
+                tty: b.tty,
+                cdhash: b.cdhash,
+                sha256: b.sha256,
+                quarantined: b.quarantined,
+                previous_process_key: b.previous_process_key,
+                parent_process_key: b.parent_process_key,
+                parent_process_id: b.parent_process_id,
+                parent_image: b.parent_image,
+                parent_command_line: b.parent_command_line,
+                responsible_process_key: b.responsible_process_key,
+                responsible_image: b.responsible_image,
+                endpoint,
+            }))
+        }
+        kind::MACOS_PROCESS_EXIT => {
+            let b = MacosExitBody::decode(body).map_err(refused)?;
+            EndpointEvent::MacosProcessExit(Box::new(MacosProcessExit {
+                action: b.action,
+                process_id: b.process_id,
+                image: b.image,
+                signing_id: b.signing_id,
+                team_id: b.team_id,
+                platform_binary: b.platform_binary,
+                user_id: b.user_id,
+                user: b.user,
+                exit_code: b.exit_code,
+                signal: b.signal,
+                endpoint,
+            }))
+        }
+        kind::MACOS_FILE => {
+            let b = MacosFileBody::decode(body).map_err(refused)?;
+            EndpointEvent::MacosFile(Box::new(MacosFile {
+                action: b.action,
+                process_id: b.process_id,
+                image: b.image,
+                signing_id: b.signing_id,
+                team_id: b.team_id,
+                platform_binary: b.platform_binary,
+                user_id: b.user_id,
+                user: b.user,
+                target_filename: b.target_filename,
+                previous_filename: b.previous_filename,
+                endpoint,
+            }))
+        }
+        kind::MACOS_NETWORK => {
+            let b = MacosNetworkBody::decode(body).map_err(refused)?;
+            EndpointEvent::MacosNetwork(Box::new(MacosNetwork {
+                action: b.action,
+                flow_id: b.flow_id,
+                process_id: b.process_id,
+                image: b.image,
+                signing_id: b.signing_id,
+                team_id: b.team_id,
+                platform_binary: b.platform_binary,
+                user_id: b.user_id,
+                user: b.user,
+                via_process_id: b.via_process_id,
+                via_image: b.via_image,
+                protocol: b.protocol,
+                initiated: b.initiated,
+                local_ip: b.local_ip,
+                local_port: b.local_port,
+                remote_ip: b.remote_ip,
+                remote_port: b.remote_port,
+                remote_hostname: b.remote_hostname,
+                dns_query: b.dns_query,
+                dns_count: b.dns_count,
+                ended_at: optional_body_nanos("ended_at", b.ended_at)?,
+                bytes_in: b.bytes_in,
+                bytes_out: b.bytes_out,
+                endpoint,
+            }))
+        }
+        _ => {
+            let b = MacosEventBody::decode(body).map_err(refused)?;
+            let process = b.process.unwrap_or_default();
+            EndpointEvent::MacosEvent(Box::new(MacosEvent {
+                senta_kind: kind,
+                event: b.event,
+                process_id: process.process_id,
+                image: process.image,
+                signing_id: process.signing_id,
+                team_id: process.team_id,
+                platform_binary: process.platform_binary,
+                user_id: process.user_id,
+                user: process.user,
+                submitter_image: b.submitter_image,
+                fields: b
+                    .fields
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|MacosField { name, value }| LogField {
+                        name,
+                        value: LogValue::Text(value),
+                    })
+                    .collect(),
+                endpoint,
+            }))
+        }
+    };
+    Ok(event)
 }
 
 fn log_event(body: logs::LogBody, endpoint: EndpointHeader) -> Result<EndpointEvent, ConvertError> {

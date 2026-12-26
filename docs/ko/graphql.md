@@ -1001,6 +1001,11 @@ Publish 범위 조회와 재조회는 종류 `endpoint_host_state`와 센서로 
 | `endpoint journald` | `Journald` |
 | `endpoint auditd` | `Auditd` |
 | `endpoint amsi` | `Amsi` |
+| `endpoint macos process exec` | `MacosProcessExec` |
+| `endpoint macos process exit` | `MacosProcessExit` |
+| `endpoint macos file` | `MacosFile` |
+| `endpoint macos network` | `MacosNetwork` |
+| `endpoint macos event` | `MacosEvent` |
 | `endpoint verdict` | `EndpointVerdict` |
 | `endpoint host state` | `EndpointHostState` |
 
@@ -1130,10 +1135,30 @@ Giganto는 macOS 엔드포인트의 레코드를 다섯 컬럼 패밀리에 저�
 플로의 시작과 끝, 그 밖의 이벤트를 담습니다. 그 밖의 이벤트는 마운트, 로그인, 계정,
 시작 항목, 인젝션, 라이브러리, 보안, 통합 로그입니다.
 
-엔드포인트 진입점은 아직 이 레코드를 수락하지 않으므로 컬럼 패밀리는 비어
-있습니다. 보존 정책이 적용됩니다. 스트림 구독, 센서 포트 수신, Publish 범위 조회는
-다섯 종류를 거부합니다. 구독을 거부할 때 Giganto는 스트림을 열고 시작 메시지를
-보내기 전에 오류 코드 1로 재설정(reset)합니다. 연결과 다른 구독에는 영향이 없습니다.
+엔드포인트 진입점은 senta-protocol kind 1200–1211의 스키마 버전 1을 수락하고,
+각각 다음 `giganto-client` 구조체로 저장합니다.
+
+| 종류 | 구조체 | 컬럼 패밀리 |
+| --- | --- | --- |
+| 1200 | `MacosProcessExec` | `endpoint macos process exec` |
+| 1201 | `MacosProcessExit` | `endpoint macos process exit` |
+| 1202 | `MacosFile` | `endpoint macos file` |
+| 1203 | `MacosNetwork` | `endpoint macos network` |
+| 1204–1211 | `MacosEvent` | `endpoint macos event` |
+
+송신 측 콘텐츠 규칙을 검사하지 않고 받은 값을 그대로 저장합니다. 필수 필드는
+`action`, 네트워크 플로의 `flow_id`, 1204–1211의 `event`뿐입니다. 필수 필드가
+없거나, 필드의 자료형이 다르거나, `ended_at`이 Unix 에포크 기준 64비트 나노초
+범위를 벗어난 본문은 변환 실패 손실로 기록하며, 앞뒤의 다른 레코드는 그대로
+저장합니다. macOS 레코드를 증거로 담은 엔드포인트 판정도 같은 방식으로
+거부합니다.
+
+보존 정책이 적용되며, 엔드포인트 ID별 고객 데이터 삭제 시 이 레코드도 삭제합니다.
+새로 저장한 레코드는 "엔드포인트 호스트 상태" 절에서 설명한 규칙에 따라
+준지도 구독자에게 실시간으로 전달합니다. 시계열 생성기 구독, 센서 포트 수신,
+Publish 범위 조회는 다섯 종류를 거부합니다. 구독을 거부할 때 Giganto는 스트림을
+열고 시작 메시지를 보내기 전에 오류 코드 1로 재설정(reset)합니다. 연결과 다른
+구독에는 영향이 없습니다.
 
 모든 쿼리는 필수 `sensor`(엔드포인트 ID)와 저장 키에 대한 선택적 `time` 범위를
 받습니다. 일부 쿼리는 다음 선택적 조건도 받습니다.

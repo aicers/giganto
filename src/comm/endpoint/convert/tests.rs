@@ -1,3 +1,5 @@
+mod macos;
+
 use std::collections::BTreeMap;
 
 use pretty_assertions::assert_eq;
@@ -9,7 +11,7 @@ use senta_protocol::{
 use uuid::Uuid;
 
 use super::*;
-use crate::comm::endpoint::receiver::tests::verdict_body;
+use crate::comm::endpoint::receiver::tests::{macos::RawBody, verdict_body};
 
 const ENDPOINT_ID: Uuid = Uuid::from_u128(0x0b1c_2d3e_4f50_6172_8394_a5b6_c7d8_e9f0);
 const ENDPOINT_ID_TEXT: &str = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0";
@@ -1315,6 +1317,7 @@ fn sample_event(kind: u16) -> EndpointEvent {
         })),
         1001 => EndpointEvent::Amsi(Box::new(expected_amsi())),
         1002 => EndpointEvent::Etw(Box::new(expected_etw())),
+        1200..=1211 => macos::stored_required(kind, expected_header()),
         other => panic!("kind {other} is not accepted"),
     }
 }
@@ -1350,6 +1353,11 @@ fn giganto_kind(kind: u16) -> RawEventKind {
         255 => RawEventKind::SysmonError,
         1001 => RawEventKind::Amsi,
         1002 => RawEventKind::Etw,
+        1200 => RawEventKind::MacosProcessExec,
+        1201 => RawEventKind::MacosProcessExit,
+        1202 => RawEventKind::MacosFile,
+        1203 => RawEventKind::MacosNetwork,
+        1204..=1211 => RawEventKind::MacosEvent,
         1400 => RawEventKind::EndpointVerdict,
         other => panic!("kind {other} is not accepted"),
     }
@@ -1383,7 +1391,8 @@ fn giganto_kind_numbers_follow_the_table() {
         numbers,
         [
             31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 52, 53, 55, 56,
-            285, 80, 84, 85, 81, 82, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 86
+            285, 80, 84, 85, 81, 82, 87, 88, 89, 90, 91, 91, 91, 91, 91, 91, 91, 91, 83, 83, 83,
+            83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 83, 86
         ]
     );
 }
@@ -1857,7 +1866,7 @@ fn a_body_of_another_kind_is_not_refused() {
 
 #[test]
 fn a_kind_outside_the_table_is_unsupported() {
-    for kind in [0, 18, 24, 27, 999, 1099, 1102, 1200, 1314, u16::MAX] {
+    for kind in [0, 18, 24, 27, 999, 1099, 1102, 1199, 1212, 1314, u16::MAX] {
         assert_eq!(
             convert(record(kind, RecordBody::default())),
             Err(ConvertError::UnsupportedKind(kind)),
@@ -1940,13 +1949,14 @@ fn a_body_time_out_of_range_is_an_error() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn accepted_kinds_are_the_42_kinds_at_schema_1() {
+fn accepted_kinds_are_the_54_kinds_at_schema_1() {
     assert_eq!(
         accepted_kinds(),
         [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 22, 23, 25, 26, 255, 1000,
-            1001, 1002, 1100, 1101, 1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309,
-            1310, 1311, 1312, 1313, 1400
+            1001, 1002, 1100, 1101, 1200, 1201, 1202, 1203, 1204, 1205, 1206, 1207, 1208, 1209,
+            1210, 1211, 1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1310, 1311,
+            1312, 1313, 1400
         ]
         .into_iter()
         .map(|kind| AcceptedKind {
@@ -1985,6 +1995,7 @@ fn the_accepted_kinds_are_exactly_the_converted_kinds() {
 
 /// Appends `value` under `key` through the store module ingest uses for
 /// `kind`.
+#[allow(clippy::too_many_lines)] // One arm per kind.
 fn append_through_kind_store(db: &crate::storage::Database, kind: RawEventKind, key: &[u8]) {
     let value = b"value";
     match kind {
@@ -2037,6 +2048,20 @@ fn append_through_kind_store(db: &crate::storage::Database, kind: RawEventKind, 
         RawEventKind::Amsi => db.endpoint_amsi_store().unwrap().append(key, value),
         RawEventKind::Etw => db.endpoint_etw_store().unwrap().append(key, value),
         RawEventKind::HostState => db.endpoint_host_state_store().unwrap().append(key, value),
+        RawEventKind::MacosProcessExec => db
+            .endpoint_macos_process_exec_store()
+            .unwrap()
+            .append(key, value),
+        RawEventKind::MacosProcessExit => db
+            .endpoint_macos_process_exit_store()
+            .unwrap()
+            .append(key, value),
+        RawEventKind::MacosFile => db.endpoint_macos_file_store().unwrap().append(key, value),
+        RawEventKind::MacosNetwork => db
+            .endpoint_macos_network_store()
+            .unwrap()
+            .append(key, value),
+        RawEventKind::MacosEvent => db.endpoint_macos_event_store().unwrap().append(key, value),
         other => panic!("{other:?} is not an endpoint kind"),
     }
     .expect("append through the kind's store");
@@ -2117,6 +2142,11 @@ fn decode_like(like: &EndpointEvent, bytes: &[u8]) -> EndpointEvent {
         EndpointEvent::Amsi(_) => EndpointEvent::Amsi(de(bytes)),
         EndpointEvent::Etw(_) => EndpointEvent::Etw(de(bytes)),
         EndpointEvent::HostState(_) => EndpointEvent::HostState(de(bytes)),
+        EndpointEvent::MacosProcessExec(_) => EndpointEvent::MacosProcessExec(de(bytes)),
+        EndpointEvent::MacosProcessExit(_) => EndpointEvent::MacosProcessExit(de(bytes)),
+        EndpointEvent::MacosFile(_) => EndpointEvent::MacosFile(de(bytes)),
+        EndpointEvent::MacosNetwork(_) => EndpointEvent::MacosNetwork(de(bytes)),
+        EndpointEvent::MacosEvent(_) => EndpointEvent::MacosEvent(de(bytes)),
     }
 }
 
@@ -2141,6 +2171,8 @@ fn sample_body(kind: u16) -> RecordBody {
         RecordBody::encode(&amsi_body()).unwrap()
     } else if kind == kind::WINDOWS_ETW {
         etw_body().to_body().unwrap()
+    } else if MACOS_KINDS.contains(&kind) {
+        RawBody::required(kind).encode()
     } else {
         RecordBody::default()
     }
@@ -2777,6 +2809,7 @@ fn verdict_evidence_uses_each_standalone_converter() {
         .filter(|kind| {
             *kind != kind::ENDPOINT_VERDICT
                 && *kind != kind::WINDOWS_ETW
+                && !MACOS_KINDS.contains(kind)
                 && !(1300..=1313).contains(kind)
         })
         .collect();
