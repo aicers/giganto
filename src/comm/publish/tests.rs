@@ -33,7 +33,8 @@ use giganto_client::{
         timeseries::PeriodicTimeSeries,
     },
     publish::{
-        PcapFilter, SensorPcapRequest, TimeSeriesGeneratorData, TimeSeriesGeneratorStreamStart,
+        PcapFilter, PublishError, SensorPcapRequest, TimeSeriesGeneratorData,
+        TimeSeriesGeneratorStreamStart,
         range::{MessageCode, RequestRange, RequestRawData, ResponseRangeData},
         receive_range_data, receive_range_data_request, receive_semi_supervised_data,
         receive_semi_supervised_stream_start_message, receive_time_series_generator_data,
@@ -45,7 +46,7 @@ use giganto_client::{
         },
     },
 };
-use quinn::{Connection, Endpoint, RecvStream, SendStream};
+use quinn::{Connection, Endpoint, ReadError, RecvStream, SendStream};
 use rustls::{
     RootCertStore,
     pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
@@ -61,10 +62,11 @@ use crate::{
     cancellation::{DrainOutcome, TaskTracker},
     comm::{
         IngestSensors, PcapSensors, StreamDirectChannels,
-        ingest::NetworkKey,
+        ingest::{NetworkKey, implement::EventFilter},
         new_pcap_sensors, new_peers_data, new_stream_direct_channels,
         peer::{PeerIdentity, PeerIdents, PeerInfo, Peers},
         publish::{implement::RequestStreamMessage, notify_direct_stream},
+        record_text::{range_response, record_text},
         stream_channel_key::StreamChannelKey,
     },
     datetime::DateTime,
@@ -245,15 +247,16 @@ mod fixtures {
         pub(super) expected: Vec<u8>,
     }
 
-    pub(super) fn build_expected_response<T: serde::de::DeserializeOwned + ResponseRangeData>(
+    pub(super) fn build_expected_response<T>(
         ser_body: &[u8],
         timestamp: i64,
         sensor: &str,
-    ) -> Vec<u8> {
-        bincode::deserialize::<T>(ser_body)
-            .unwrap()
-            .response_data(timestamp, sensor)
-            .unwrap()
+    ) -> Vec<u8>
+    where
+        T: serde::de::DeserializeOwned + ResponseRangeData + EventFilter,
+    {
+        let record = bincode::deserialize::<T>(ser_body).unwrap();
+        range_response(&record, timestamp, sensor).unwrap()
     }
 
     pub(super) struct TestHarness {
@@ -3520,7 +3523,7 @@ mod fixtures {
     }
 
     pub(super) fn validate_csv_payload_with_sensor<
-        T: serde::de::DeserializeOwned + std::fmt::Display,
+        T: serde::de::DeserializeOwned + std::fmt::Display + EventFilter,
     >(
         payload: &[u8],
         sensor: &str,
@@ -3540,7 +3543,7 @@ mod fixtures {
             "timestamp mismatch"
         );
         assert_eq!(sensor_part, sensor, "sensor mismatch");
-        assert_eq!(rest, record.to_string(), "payload mismatch");
+        assert_eq!(rest, record_text(&record), "payload mismatch");
     }
 
     pub(super) fn validate_csv_payload_without_sensor<
@@ -5335,12 +5338,12 @@ async fn request_range_data_with_http_carries_request_header_columns() {
             let columns: Vec<&str> = payload.split('\t').collect();
             let trailing = columns
                 .len()
-                .checked_sub(12)
+                .checked_sub(11)
                 .and_then(|start| columns.get(start..))
-                .expect("payload has `state` and the eleven columns after it");
+                .expect("payload has `state` and the ten columns after it");
             // The request header columns follow `state`, which is empty here
             // and so printed as `-`. The file hashes, of which the first is
-            // missing, the number of omitted files and the origin end the line.
+            // missing, and the origin end the line.
             let hashes = format!(",{}", "ab".repeat(32));
             assert_eq!(
                 trailing,
@@ -5353,7 +5356,6 @@ async fn request_range_data_with_http_carries_request_header_columns() {
                     "en-US,en;q=0.9",
                     "no-cache",
                     &hashes,
-                    "0",
                     "0000:3b:00.0",
                     "100",
                     "20",
@@ -11770,44 +11772,6 @@ async fn endpoint_record_time_series_streams_are_refused_without_subscribing_or_
         assert!(error.contains("not served"), "{record_type:?}: {error}");
         assert!(channels.read().await.is_empty(), "{record_type:?}");
     }
-    for record_type in MACOS_RECORDS {
-        let time_series = process_stream(
-            db.clone(),
-            server_conn.clone(),
-            None,
-            None,
-            record_type,
-            RequestTimeSeriesGeneratorStream {
-                start: 0,
-                sensor: Some("endpoint".to_string()),
-                id: format!("{record_type:?}"),
-                src_ip: None,
-                dst_ip: None,
-            },
-            channels.clone(),
-            CancellationToken::new(),
-        )
-        .await;
-        let semi_supervised = process_stream(
-            db.clone(),
-            server_conn.clone(),
-            Some("hog".to_string()),
-            None,
-            record_type,
-            RequestSemiSupervisedStream {
-                start: 0,
-                sensor: Some(vec!["endpoint".to_string(), "all".to_string()]),
-            },
-            channels.clone(),
-            CancellationToken::new(),
-        )
-        .await;
-        for result in [time_series, semi_supervised] {
-            let error = result.expect_err("refused").to_string();
-            assert!(error.contains("not served"), "{record_type:?}: {error}");
-        }
-        assert!(channels.read().await.is_empty(), "{record_type:?}");
-    }
     // Closing after the synchronous refusals lets accept_uni prove no stream
     // was opened.
     server_conn.close(0_u32.into(), b"refused");
@@ -11816,6 +11780,77 @@ async fn endpoint_record_time_series_streams_are_refused_without_subscribing_or_
     endpoint.close(0_u32.into(), b"done");
     client_endpoint.wait_idle().await;
     endpoint.wait_idle().await;
+}
+
+/// A client that subscribes to a macOS record type gets a stream that fails
+/// with the refusal code before its start message. Nothing is subscribed, and
+/// the connection still serves other subscriptions.
+#[tokio::test]
+async fn macos_record_subscriptions_are_refused_with_an_error_the_client_receives() {
+    const TIMEOUT: StdDuration = StdDuration::from_secs(10);
+
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let client = &mut harness.publish;
+            for record_type in MACOS_RECORDS {
+                let semi_supervised = StreamRequestPayload::SemiSupervised {
+                    record_type,
+                    request: RequestSemiSupervisedStream {
+                        start: 0,
+                        sensor: Some(vec!["endpoint".to_string(), "all".to_string()]),
+                    },
+                };
+                let time_series = StreamRequestPayload::TimeSeriesGenerator {
+                    record_type,
+                    request: RequestTimeSeriesGeneratorStream {
+                        start: 0,
+                        id: generator_stream_id(POLICY_ID),
+                        src_ip: None,
+                        dst_ip: None,
+                        sensor: Some("endpoint".to_string()),
+                    },
+                };
+                for payload in [semi_supervised, time_series] {
+                    let is_semi_supervised =
+                        matches!(payload, StreamRequestPayload::SemiSupervised { .. });
+                    send_stream_request(&mut client.send, payload)
+                        .await
+                        .unwrap();
+                    let mut stream = tokio::time::timeout(TIMEOUT, client.conn.accept_uni())
+                        .await
+                        .expect("the refusal must reach the client")
+                        .unwrap();
+                    let error = tokio::time::timeout(TIMEOUT, async {
+                        if is_semi_supervised {
+                            receive_semi_supervised_stream_start_message(&mut stream)
+                                .await
+                                .map(drop)
+                        } else {
+                            receive_time_series_generator_stream_start_message(&mut stream)
+                                .await
+                                .map(drop)
+                        }
+                    })
+                    .await
+                    .expect("the refusal must end the stream")
+                    .expect_err("the subscription must be refused");
+                    assert!(
+                        matches!(
+                            error,
+                            PublishError::ReadError(ReadError::Reset(code))
+                                if code == super::STREAM_REFUSED
+                        ),
+                        "{record_type:?}: {error:?}"
+                    );
+                    assert!(harness.stream_direct_channels.read().await.is_empty());
+                }
+            }
+
+            subscribe_conn_generator(client, conn_generator_request(POLICY_ID, 0)).await;
+            assert_eq!(harness.stream_direct_channels.read().await.len(), 1);
+        })
+    })
+    .await;
 }
 
 #[tokio::test]

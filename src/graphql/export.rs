@@ -70,7 +70,7 @@ use crate::graphql::client::{
 };
 use crate::{
     cancellation::TaskTracker,
-    comm::ingest::implement::EventFilter,
+    comm::{ingest::implement::EventFilter, record_text::record_text},
     graphql::events_in_cluster,
     storage::{
         Database, Direction, KeyExtractor, RawEventStore, StorageKey, TimestampKeyExtractor,
@@ -4102,37 +4102,6 @@ where
     claim.rename()
 }
 
-/// Returns how many columns `giganto-client` 0.41.0 added to the text form of a
-/// kind, directly before the capture origin.
-fn added_csv_columns(data_type: &str) -> usize {
-    match data_type {
-        "http" | "ftp" | "nfs" | "ldap" | "mqtt" => 1,
-        "dce rpc" => 2,
-        _ => 0,
-    }
-}
-
-/// Returns the CSV text of a record: the client's text form without its
-/// [`added_csv_columns`], so that the columns after them keep their positions.
-///
-/// The columns are counted from the end, where no text can hold a tab.
-fn csv_text(value: &(impl Display + EventFilter)) -> String {
-    /// The input port, the channel VLAN and the VLAN.
-    const ORIGIN_COLUMNS: usize = 3;
-
-    let mut text = value.to_string();
-    let added = added_csv_columns(&value.data_type());
-    if added > 0 {
-        let mut tabs = text.rmatch_indices('\t').map(|(at, _)| at);
-        let origin = tabs.nth(ORIGIN_COLUMNS - 1);
-        let start = tabs.nth(added - 1);
-        if let (Some(start), Some(origin)) = (start, origin) {
-            text.replace_range(start..origin, "");
-        }
-    }
-    text
-}
-
 fn write_filtered_data_to_file<T, N>(
     filter: &(impl RawEventFilter + KeyExtractor),
     export_type: &str,
@@ -4161,7 +4130,7 @@ where
 
         match export_type {
             "csv" => {
-                writeln!(writer, "{time}\t{sensor}\t{}", csv_text(value))?;
+                writeln!(writer, "{time}\t{sensor}\t{}", record_text(value))?;
             }
             "json" => {
                 let json_data = value.convert_json_output(time, sensor.to_string())?;

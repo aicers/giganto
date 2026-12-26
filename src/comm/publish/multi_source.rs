@@ -59,7 +59,9 @@ use super::{
 };
 use crate::comm::{
     IngestSensors,
+    ingest::implement::EventFilter,
     peer::{PeerIdents, Peers},
+    record_text::range_response,
 };
 use crate::datetime::DateTime;
 use crate::graphql::TIMESTAMP_SIZE;
@@ -128,7 +130,7 @@ trait EventStore<'db>: Send {
 
 impl<'db, T> EventStore<'db> for RawEventStore<'db, T>
 where
-    T: DeserializeOwned + ResponseRangeData + Send + 'db,
+    T: DeserializeOwned + ResponseRangeData + EventFilter + Send + 'db,
 {
     fn range_frames(
         &self,
@@ -183,9 +185,11 @@ where
 
 /// Encodes `value`, the event of `source` at `timestamp`, as the frame a
 /// client receives.
-fn encode_frame<T: ResponseRangeData>(value: &T, timestamp: i64, source: &str) -> FrameResult {
-    value
-        .response_data(timestamp, source)
+fn encode_frame<T>(value: &T, timestamp: i64, source: &str) -> FrameResult
+where
+    T: ResponseRangeData + EventFilter,
+{
+    range_response(value, timestamp, source)
         .map(|frame| (timestamp, frame))
         .map_err(|e| format!("encoding the event at {timestamp} failed: {e}"))
 }
@@ -222,7 +226,7 @@ fn open_kind_store<'db>(db: &'db Database, kind: &str) -> Result<KindStore<'db>,
         layout: KindLayout,
     ) -> Result<KindStore<'db>, String>
     where
-        T: DeserializeOwned + ResponseRangeData + Send + 'db,
+        T: DeserializeOwned + ResponseRangeData + EventFilter + Send + 'db,
     {
         store
             .map(|store| KindStore {
