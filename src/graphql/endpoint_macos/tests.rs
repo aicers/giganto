@@ -721,26 +721,75 @@ fn records_have_only_endpoint_log_metadata() {
 
 #[test]
 fn a_filter_without_conditions_matches_only_its_own_kind() {
+    let sensor = || SENSOR.to_string();
     let time = || {
         Some(TimeRange {
             start: None,
             end: None,
         })
     };
-    let filter = super::EndpointMacosProcessExitFilter {
-        sensor: SENSOR.to_string(),
-        time: time(),
-    };
-    assert!(filter.matches(&[], &process_exit_records()[0]));
-    assert!(!filter.matches(&[], &process_exec_records()[0]));
-    let filter = super::EndpointMacosEventFilter {
-        sensor: SENSOR.to_string(),
-        time: time(),
-        senta_kind: None,
-        event: None,
-    };
-    assert!(filter.matches(&[], &event_records()[0]));
-    assert!(!filter.matches(&[], &file_records()[0]));
+    let [exec, _] = process_exec_records();
+    let [exit, _] = process_exit_records();
+    let [file, _] = file_records();
+    let [network, _] = network_records();
+    let [event, _] = event_records();
+    macro_rules! assert_matches_only {
+        ($filter:expr, $expected:expr) => {
+            let filter = $filter;
+            let matched = [
+                filter.matches(&[], &exec),
+                filter.matches(&[], &exit),
+                filter.matches(&[], &file),
+                filter.matches(&[], &network),
+                filter.matches(&[], &event),
+            ];
+            assert_eq!(matched, $expected);
+        };
+    }
+
+    assert_matches_only!(
+        super::EndpointMacosProcessExecFilter {
+            sensor: sensor(),
+            time: time(),
+            image: None,
+            sha256: None,
+        },
+        [true, false, false, false, false]
+    );
+    assert_matches_only!(
+        super::EndpointMacosProcessExitFilter {
+            sensor: sensor(),
+            time: time(),
+        },
+        [false, true, false, false, false]
+    );
+    assert_matches_only!(
+        super::EndpointMacosFileFilter {
+            sensor: sensor(),
+            time: time(),
+            target_filename: None,
+        },
+        [false, false, true, false, false]
+    );
+    assert_matches_only!(
+        super::EndpointMacosNetworkFilter {
+            sensor: sensor(),
+            time: time(),
+            remote_ip: None,
+            remote_port: None,
+            dns_query: None,
+        },
+        [false, false, false, true, false]
+    );
+    assert_matches_only!(
+        super::EndpointMacosEventFilter {
+            sensor: sensor(),
+            time: time(),
+            senta_kind: None,
+            event: None,
+        },
+        [false, false, false, false, true]
+    );
 }
 
 #[cfg(feature = "cluster")]
