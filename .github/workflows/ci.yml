@@ -236,6 +236,14 @@ jobs:
             cargo_flags: ""
           - feature_set: all-features
             cargo_flags: --all-features
+    # Without debug information: the crate's units compile at the same time,
+    # and with it they need more memory than the Linux runner reliably has.
+    # The runner then shuts down and the step ends with exit code 143. Set for
+    # the whole job, so that the tests reuse what the build step compiled. The
+    # test profile inherits this setting from the dev profile. Panics still
+    # name their file and line.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -300,7 +308,11 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
+      # Without debug information, which coverage does not use, for the reason
+      # given in the `test` job.
       - name: Generate code coverage (${{ matrix.feature_set }})
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
           soft_before=$(ulimit -Sn)
           hard_before=$(ulimit -Hn)

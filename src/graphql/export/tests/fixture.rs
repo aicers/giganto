@@ -1702,6 +1702,7 @@ pub(super) fn http_raw_event_body() -> Http {
         accept_language: "en-US,en;q=0.9".to_string(),
         pragma: "no-cache".to_string(),
         file_sha256: Vec::new(),
+        omitted_files: 0,
         origin: CaptureOrigin::default(),
     }
 }
@@ -1912,6 +1913,8 @@ pub(super) fn insert_dce_rpc_raw_event(
         resp_l2_bytes: 200,
         context: vec![DceRpcContext::default()],
         request: vec!["request_op".to_string()],
+        omitted_contexts: 0,
+        omitted_requests: 0,
         origin: CaptureOrigin::default(),
     };
     let ser_dce_rpc_body = bincode::serialize(&dce_rpc_body).unwrap();
@@ -2020,6 +2023,7 @@ pub(super) fn insert_ftp_raw_event(store: &RawEventStore<Ftp>, sensor: &str, tim
             file_sha256: String::new(),
             user: String::new(),
         }],
+        part: 1,
         origin: CaptureOrigin::default(),
     };
     let ser_ftp_body = bincode::serialize(&ftp_body).unwrap();
@@ -2051,6 +2055,7 @@ pub(super) fn insert_mqtt_raw_event(store: &RawEventStore<Mqtt>, sensor: &str, t
         connack_reason: 1,
         subscribe: vec!["subscribe".to_string()],
         suback_reason: vec![1],
+        omitted_subscriptions: 0,
         origin: CaptureOrigin::default(),
     };
     let ser_mqtt_body = bincode::serialize(&mqtt_body).unwrap();
@@ -2084,6 +2089,7 @@ pub(super) fn insert_ldap_raw_event(store: &RawEventStore<Ldap>, sensor: &str, t
         object: Vec::new(),
         argument: Vec::new(),
         times: Vec::new(),
+        omitted_operations: 0,
         origin: CaptureOrigin::default(),
     };
     let ser_ldap_body = bincode::serialize(&ldap_body).unwrap();
@@ -2211,6 +2217,7 @@ pub(super) fn insert_nfs_raw_event(store: &RawEventStore<Nfs>, sensor: &str, tim
         resp_l2_bytes: 200,
         read_files: vec![],
         write_files: vec![],
+        part: 1,
         origin: CaptureOrigin::default(),
     };
     let ser_nfs_body = bincode::serialize(&nfs_body).unwrap();

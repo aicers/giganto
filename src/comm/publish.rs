@@ -32,7 +32,7 @@ use giganto_client::{
     connection::server_handshake,
     frame::{self, send_raw},
     publish::{
-        PcapFilter, pcap_extract_request,
+        PcapFilter, SensorPcapRequest, pcap_extract_request,
         range::{MessageCode, RequestRange, RequestRawData, ResponseRangeData},
         receive_range_data_request, receive_stream_request, send_err, send_ok, send_range_data,
         send_semi_supervised_stream_start_message, send_time_series_generator_replay_end,
@@ -61,6 +61,7 @@ use crate::comm::{
     close_after_failed_handshake,
     ingest::{NetworkKey, implement::EventFilter},
     peer::{PeerIdents, PeerNameLookupError, Peers, peer_name_by_ip},
+    record_text::range_response,
     stream_channel::{
         DROPPED_RECORDS_WARNING_INTERVAL, StreamReceiver, StreamSender, stream_channel,
     },
@@ -72,17 +73,17 @@ use crate::server::{
     Certs, config_client, config_server, connected_client_display_from_cert,
     extract_cert_from_conn, service_fqdn_from_cert,
 };
-use crate::storage::{Database, Direction, KeyValue, RawEventStore, StorageKey};
+use crate::storage::{Database, Direction, KeyValue, RawEventStore, StorageKey, decode_record};
 use crate::tls_reload::{self, TlsWatch};
 use crate::version_req::version_req;
 
 // The `PUBLISH_VERSION_REQ` defines the versions a publish client (a sensor, an analysis service
 // or a peer Giganto) may announce, and a client must announce a version within the range. Its lower
-// bound is a literal, because what these clients exchange with Giganto has not changed since
-// 0.42.0: those made for 0.42 need no new build for this release. A change to it makes the lower
-// bound follow the crate's minor release again. `PEER_VERSION_REQ` keeps out earlier peers.
-// The upper bound is derived, so a release pull request needs no hand edit.
-pub(crate) const PUBLISH_VERSION_REQ: &str = version_req!("0.42.0");
+// bound follows the crate's minor release, because what these clients exchange with Giganto has
+// changed since 0.43: the PCAP request a sensor receives, and the FTP, NFS, DCE/RPC, LDAP, MQTT and
+// HTTP records in streams. A client made for an earlier release would misread them.
+// The upper bound is derived too, so a release pull request needs no hand edit.
+pub(crate) const PUBLISH_VERSION_REQ: &str = version_req!();
 /// Names the publish subsystem tracker in the drain progress log.
 const PUBLISH_DRAIN_LABEL: &str = "publish";
 
@@ -94,6 +95,14 @@ type PcapRequest = Vec<PcapFilter>;
 /// not connected to this node.
 const PEER_REQUEST_NOT_RELAYED: &str =
     "is not connected to this node, and the request came from a peer, so it is not relayed";
+
+/// The answer to a request that asks this node, on behalf of another one, for
+/// packets that a sensor may have stored for the sensor that recorded them.
+const NODE_PCAP_REQUEST_REFUSED: &str =
+    "PCAP requests to the node of a recording or storing sensor are not supported";
+
+/// The error code that resets the stream of a refused subscription.
+const STREAM_REFUSED: VarInt = VarInt::from_u32(1);
 
 pub struct Server {
     server_config: ServerConfig,
@@ -786,13 +795,20 @@ async fn process_pcap_extract_filters(
                 get_pcap_conn_if_current_giganto_in_charge(pcap_sensors.clone(), &filter.sensor)
                     .await
             {
+                // Only the sensor that recorded the session is asked, so the
+                // request is never on behalf of another one.
+                let request = SensorPcapRequest {
+                    filter,
+                    on_behalf: false,
+                    compare_vlans: false,
+                };
                 // send/receive extract request from the Sensor.
                 //
                 // Cancellation branch. The exchange with the sensor is
                 // dropped; the sensor owns that connection, so there is
                 // nothing here to close.
                 let Some(relayed) = token
-                    .run_until_cancelled(pcap_extract_request(&sensor_conn, &filter))
+                    .run_until_cancelled(pcap_extract_request(&sensor_conn, &request))
                     .await
                 else {
                     warn!("{error_label} gave up relaying a pcap request to a sensor");
@@ -1081,9 +1097,43 @@ where
         RequestStreamRecord::EndpointHostState => {
             handle_endpoint_store!(endpoint_host_state_store, "endpoint host state");
         }
+        RequestStreamRecord::MacosProcessExec
+        | RequestStreamRecord::MacosProcessExit
+        | RequestStreamRecord::MacosFile
+        | RequestStreamRecord::MacosNetwork
+        | RequestStreamRecord::MacosEvent => {
+            refuse_stream(&conn, record_type, &token).await?;
+        }
         RequestStreamRecord::Pcap => {}
     }
     Ok(())
+}
+
+/// Refuses a subscription to a record type that no stream serves.
+///
+/// Nothing on the control stream answers a subscription, so the refusal comes
+/// where the client waits for the start message: the subscription's stream is
+/// opened and reset with [`STREAM_REFUSED`]. The connection and its other
+/// subscriptions go on.
+///
+/// # Errors
+///
+/// Always returns an error, for the log, unless `token` fires first.
+async fn refuse_stream(
+    conn: &Connection,
+    record_type: RequestStreamRecord,
+    token: &CancellationToken,
+) -> Result<()> {
+    // Cancellation branch. A client that grants no more streams would hold
+    // this open. It learns of the closing connection instead.
+    let Some(opened) = token.run_until_cancelled(conn.open_uni()).await else {
+        return Ok(());
+    };
+    opened
+        .with_context(|| format!("opening a stream to refuse {record_type}"))?
+        .reset(STREAM_REFUSED)
+        .with_context(|| format!("resetting the refused {record_type} stream"))?;
+    bail!("{record_type} is not served for streams");
 }
 
 /// Notifies matching subscribers using a map protected by the caller's read guard.
@@ -2837,6 +2887,13 @@ async fn handle_request(
                 }
             }
         }
+        code @ (MessageCode::PcapToRecordingNode | MessageCode::PcapToStoringNode) => {
+            let mut buf = Vec::new();
+            send_err(&mut send, &mut buf, NODE_PCAP_REQUEST_REFUSED)
+                .await
+                .context("Failed to send err")?;
+            bail!("Refused a {code:?} request: {NODE_PCAP_REQUEST_REFUSED}");
+        }
         MessageCode::MultiSourceRange => {
             process_multi_source_range(
                 &mut send,
@@ -2885,7 +2942,7 @@ async fn process_range_data<T, I>(
     availed_kind: bool,
 ) -> Result<()>
 where
-    T: DeserializeOwned + ResponseRangeData,
+    T: DeserializeOwned + ResponseRangeData + EventFilter,
     I: DeserializeOwned + Serialize,
 {
     if is_current_giganto_in_charge(ingest_sensors, &request_range.sensor).await {
@@ -2971,6 +3028,22 @@ where
     Ok(())
 }
 
+/// Writes one record of a range or raw-data response.
+async fn send_range_record<T>(
+    send: &mut SendStream,
+    value: &T,
+    timestamp: i64,
+    sensor: &str,
+) -> Result<(), PublishError>
+where
+    T: ResponseRangeData + EventFilter,
+{
+    let response =
+        range_response(value, timestamp, sensor).map_err(PublishError::SerialDeserialFailure)?;
+    send_raw(send, &response).await?;
+    Ok(())
+}
+
 async fn is_current_giganto_in_charge(ingest_sensors: IngestSensors, sensor: &str) -> bool {
     ingest_sensors.read().await.contains(sensor)
 }
@@ -2996,7 +3069,7 @@ async fn process_range_data_in_current_giganto<T>(
     availed_kind: bool,
 ) -> Result<()>
 where
-    T: DeserializeOwned + ResponseRangeData,
+    T: DeserializeOwned + ResponseRangeData + EventFilter,
 {
     let key_builder = StorageKey::builder().start_key(&request_range.sensor);
     let key_builder = if availed_kind {
@@ -3017,7 +3090,7 @@ where
     for item in iter.take(request_range.count) {
         let (key, val) = item.context("Failed to read Database")?;
         let timestamp = i64::from_be_bytes(key[(key.len() - TIMESTAMP_SIZE)..].try_into()?);
-        send_range_data(send, Some((val, timestamp, &request_range.sensor))).await?;
+        send_range_record(send, &val, timestamp, &request_range.sensor).await?;
     }
 
     Ok(())
@@ -3138,7 +3211,7 @@ async fn process_raw_events<T, I>(
     token: &CancellationToken,
 ) -> Result<()>
 where
-    T: DeserializeOwned + ResponseRangeData,
+    T: DeserializeOwned + ResponseRangeData + EventFilter,
     I: DeserializeOwned + Serialize + Clone,
 {
     let (handle_by_current_giganto, handle_by_peer_gigantos) =
@@ -3204,7 +3277,7 @@ async fn process_raw_event_in_current_giganto<T>(
     handle_by_current_giganto: Vec<(String, Vec<i64>)>,
 ) -> Result<()>
 where
-    T: DeserializeOwned + ResponseRangeData,
+    T: DeserializeOwned + ResponseRangeData + EventFilter,
 {
     let mut output: Vec<(i64, String, Vec<u8>)> = Vec::new();
     for (sensor, timestamps) in handle_by_current_giganto {
@@ -3212,8 +3285,8 @@ where
     }
 
     for (timestamp, sensor, value) in output {
-        let val = bincode::deserialize::<T>(&value)?;
-        send_range_data(send, Some((val, timestamp, &sensor))).await?;
+        let val = decode_record::<T>(&value)?;
+        send_range_record(send, &val, timestamp, &sensor).await?;
     }
 
     Ok(())

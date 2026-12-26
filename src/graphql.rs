@@ -7,6 +7,7 @@ pub(crate) mod endpoint_header;
 pub(crate) mod endpoint_host_state;
 mod endpoint_list;
 mod endpoint_log;
+pub(crate) mod endpoint_macos;
 mod endpoint_status;
 mod endpoint_verdict;
 mod export;
@@ -69,7 +70,7 @@ use crate::{
     settings::{ConfigVisible, Settings},
     storage::{
         Database, Direction, FilteredIter, KeyExtractor, KeyValue, RawEventStore, StorageKey,
-        TimestampKeyExtractor, deletion_coordination::CustomerDeletionCoordinator,
+        TimestampKeyExtractor, decode_record, deletion_coordination::CustomerDeletionCoordinator,
     },
 };
 
@@ -101,6 +102,7 @@ pub struct Query(
     customer_deletion::CustomerDeletionQuery,
     endpoint_log::EndpointLogQuery,
     endpoint_content::EndpointContentQuery,
+    endpoint_macos::EndpointMacosQuery,
     endpoint_verdict::EndpointVerdictQuery,
     endpoint_host_state::EndpointHostStateQuery,
     endpoint_list::EndpointListQuery,
@@ -514,7 +516,7 @@ fn search_candidate_deserialize_count() -> usize {
 fn deserialize_search_candidate<T: DeserializeOwned>(value: &[u8]) -> Option<T> {
     #[cfg(test)]
     SEARCH_CANDIDATE_DESERIALIZE_COUNT.with(|count| count.set(count.get() + 1));
-    bincode::deserialize(value).ok()
+    decode_record(value).ok()
 }
 
 fn collect_exist_times<T>(
@@ -2086,6 +2088,7 @@ pub(crate) mod tests {
         let packet = |timestamp, len| pk {
             packet_timestamp: timestamp,
             packet: vec![0u8; len],
+            requested_sensor: String::new(),
         };
         let packets = vec![
             packet(1_700_049_600_123_456_789_i64, 60),

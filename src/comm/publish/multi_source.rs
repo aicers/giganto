@@ -59,11 +59,15 @@ use super::{
 };
 use crate::comm::{
     IngestSensors,
+    ingest::implement::EventFilter,
     peer::{PeerIdents, Peers},
+    record_text::range_response,
 };
 use crate::datetime::DateTime;
 use crate::graphql::TIMESTAMP_SIZE;
-use crate::storage::{Database, Direction, RawEventStore, StorageKey, StoreSnapshot};
+use crate::storage::{
+    Database, Direction, RawEventStore, StorageKey, StoreSnapshot, decode_record,
+};
 use crate::tls_reload::TlsWatch;
 
 /// How long a multi-source read or a re-read with status waits on a peer at
@@ -126,7 +130,7 @@ trait EventStore<'db>: Send {
 
 impl<'db, T> EventStore<'db> for RawEventStore<'db, T>
 where
-    T: DeserializeOwned + ResponseRangeData + Send + 'db,
+    T: DeserializeOwned + ResponseRangeData + EventFilter + Send + 'db,
 {
     fn range_frames(
         &self,
@@ -170,7 +174,7 @@ where
                     .map_err(|e| format!("looking up the event at {timestamp} failed: {e}"))
                     .transpose()?;
                 Some(value.and_then(|value| {
-                    let value = bincode::deserialize::<T>(&value)
+                    let value = decode_record::<T>(&value)
                         .map_err(|e| format!("decoding the event at {timestamp} failed: {e}"))?;
                     encode_frame(&value, timestamp, source)
                 }))
@@ -181,9 +185,11 @@ where
 
 /// Encodes `value`, the event of `source` at `timestamp`, as the frame a
 /// client receives.
-fn encode_frame<T: ResponseRangeData>(value: &T, timestamp: i64, source: &str) -> FrameResult {
-    value
-        .response_data(timestamp, source)
+fn encode_frame<T>(value: &T, timestamp: i64, source: &str) -> FrameResult
+where
+    T: ResponseRangeData + EventFilter,
+{
+    range_response(value, timestamp, source)
         .map(|frame| (timestamp, frame))
         .map_err(|e| format!("encoding the event at {timestamp} failed: {e}"))
 }
@@ -220,7 +226,7 @@ fn open_kind_store<'db>(db: &'db Database, kind: &str) -> Result<KindStore<'db>,
         layout: KindLayout,
     ) -> Result<KindStore<'db>, String>
     where
-        T: DeserializeOwned + ResponseRangeData + Send + 'db,
+        T: DeserializeOwned + ResponseRangeData + EventFilter + Send + 'db,
     {
         store
             .map(|store| KindStore {
@@ -1290,7 +1296,7 @@ mod tests {
         assert!(decode_event_header(&event, KindLayout::TimeSeries).is_err());
     }
     #[test]
-    fn amsi_and_etw_range_reads_are_not_served() {
+    fn endpoint_only_range_reads_are_not_served() {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::storage::Database::open(dir.path(), &crate::storage::DbOptions::default())
             .unwrap();
@@ -1303,6 +1309,26 @@ mod tests {
             ),
             ("endpoint_amsi", giganto_client::RawEventKind::Amsi),
             ("endpoint_etw", giganto_client::RawEventKind::Etw),
+            (
+                "endpoint_macos_process_exec",
+                giganto_client::RawEventKind::MacosProcessExec,
+            ),
+            (
+                "endpoint_macos_process_exit",
+                giganto_client::RawEventKind::MacosProcessExit,
+            ),
+            (
+                "endpoint_macos_file",
+                giganto_client::RawEventKind::MacosFile,
+            ),
+            (
+                "endpoint_macos_network",
+                giganto_client::RawEventKind::MacosNetwork,
+            ),
+            (
+                "endpoint_macos_event",
+                giganto_client::RawEventKind::MacosEvent,
+            ),
         ] {
             assert_eq!(
                 kind.parse::<giganto_client::RawEventKind>().unwrap(),
@@ -1310,9 +1336,33 @@ mod tests {
             );
             let error = super::open_kind_store(&db, kind)
                 .err()
-                .expect("AMSI and ETW are not served");
+                .expect("the kind is not served");
             assert_eq!(error, format!("kind {kind} is not served by range reads"));
         }
+    }
+
+    /// Records that release 0.43 stored without the number of omitted files are
+    /// served, both by range and by timestamp.
+    #[test]
+    fn records_of_the_earlier_layout_are_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::storage::Database::open(dir.path(), &crate::storage::DbOptions::default())
+            .unwrap();
+        let record = crate::graphql::network::tests::http_body();
+        let trailing = bincode::serialize(&record.origin).unwrap().len();
+        let bytes = crate::storage::earlier_layout(&record, size_of::<u64>(), trailing);
+        let key = crate::storage::StorageKey::builder()
+            .start_key("sensor")
+            .end_key(7)
+            .build()
+            .key();
+        db.http_store().unwrap().append(&key, &bytes).unwrap();
+
+        let expected = super::encode_frame(&record, 7, "sensor").unwrap();
+        let store = super::open_kind_store(&db, "http").unwrap().store;
+        let by_range: Vec<_> = store.range_frames("sensor", None, 0, 10).collect();
+        assert_eq!(by_range, [Ok(expected.clone())]);
+        assert_eq!(store.lookup_frames("sensor", None, &[7]), [Ok(expected)]);
     }
 
     #[test]

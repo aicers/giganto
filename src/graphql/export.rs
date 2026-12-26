@@ -30,6 +30,7 @@ use giganto_client::{
             Amsi, AuditRecord, Auditd, Etw, EventData, Journald, Log, LogField, LogValue, OpLog,
             SecuLog, WindowsEventLog,
         },
+        macos::{MacosEvent, MacosFile, MacosNetwork, MacosProcessExec, MacosProcessExit},
         netflow::{Netflow5, Netflow9},
         network::{
             Arp, Bootp, CaptureOrigin, Conn, DceRpc, Dhcp, Dhcpv6, Dns, DnsEdns, DnsResourceRecord,
@@ -69,7 +70,7 @@ use crate::graphql::client::{
 };
 use crate::{
     cancellation::TaskTracker,
-    comm::ingest::implement::EventFilter,
+    comm::{ingest::implement::EventFilter, record_text::record_text},
     graphql::events_in_cluster,
     storage::{
         Database, Direction, KeyExtractor, RawEventStore, StorageKey, TimestampKeyExtractor,
@@ -1622,6 +1623,119 @@ struct EtwJsonOutput {
 }
 
 #[derive(Serialize, Debug)]
+struct MacosProcessExecJsonOutput {
+    time: String,
+    sensor: String,
+    action: String,
+    process_id: Option<u32>,
+    image: Option<String>,
+    signing_id: Option<String>,
+    team_id: Option<String>,
+    platform_binary: Option<bool>,
+    user_id: Option<u32>,
+    user: Option<String>,
+    command_line: Option<String>,
+    args: Vec<String>,
+    args_truncated: Option<bool>,
+    current_directory: Option<String>,
+    script_path: Option<String>,
+    tty: Option<String>,
+    cdhash: Option<String>,
+    sha256: Option<String>,
+    quarantined: Option<bool>,
+    previous_process_key: Option<String>,
+    parent_process_key: Option<String>,
+    parent_process_id: Option<u32>,
+    parent_image: Option<String>,
+    parent_command_line: Option<String>,
+    responsible_process_key: Option<String>,
+    responsible_image: Option<String>,
+    endpoint: EndpointJsonOutput,
+}
+
+#[derive(Serialize, Debug)]
+struct MacosProcessExitJsonOutput {
+    time: String,
+    sensor: String,
+    action: String,
+    process_id: Option<u32>,
+    image: Option<String>,
+    signing_id: Option<String>,
+    team_id: Option<String>,
+    platform_binary: Option<bool>,
+    user_id: Option<u32>,
+    user: Option<String>,
+    exit_code: Option<i32>,
+    signal: Option<i32>,
+    endpoint: EndpointJsonOutput,
+}
+
+#[derive(Serialize, Debug)]
+struct MacosFileJsonOutput {
+    time: String,
+    sensor: String,
+    action: String,
+    process_id: Option<u32>,
+    image: Option<String>,
+    signing_id: Option<String>,
+    team_id: Option<String>,
+    platform_binary: Option<bool>,
+    user_id: Option<u32>,
+    user: Option<String>,
+    target_filename: Option<String>,
+    previous_filename: Option<String>,
+    endpoint: EndpointJsonOutput,
+}
+
+#[derive(Serialize, Debug)]
+struct MacosNetworkJsonOutput {
+    time: String,
+    sensor: String,
+    action: String,
+    flow_id: String,
+    process_id: Option<u32>,
+    image: Option<String>,
+    signing_id: Option<String>,
+    team_id: Option<String>,
+    platform_binary: Option<bool>,
+    user_id: Option<u32>,
+    user: Option<String>,
+    via_process_id: Option<u32>,
+    via_image: Option<String>,
+    protocol: Option<u8>,
+    initiated: Option<bool>,
+    local_ip: Option<IpAddr>,
+    local_port: Option<u16>,
+    remote_ip: Option<IpAddr>,
+    remote_port: Option<u16>,
+    remote_hostname: Option<String>,
+    dns_query: Option<String>,
+    dns_count: Option<u32>,
+    ended_at: Option<String>,
+    bytes_in: Option<u64>,
+    bytes_out: Option<u64>,
+    endpoint: EndpointJsonOutput,
+}
+
+#[derive(Serialize, Debug)]
+struct MacosEventJsonOutput {
+    time: String,
+    sensor: String,
+    senta_kind: u16,
+    event: String,
+    process_id: Option<u32>,
+    image: Option<String>,
+    signing_id: Option<String>,
+    team_id: Option<String>,
+    platform_binary: Option<bool>,
+    user_id: Option<u32>,
+    user: Option<String>,
+    submitter_image: Option<String>,
+    fields: Vec<LogFieldJsonOutput>,
+    endpoint: EndpointJsonOutput,
+}
+
+#[derive(Serialize, Debug)]
 struct JournaldJsonOutput {
     time: String,
     sensor: String,
@@ -3108,6 +3222,142 @@ impl JsonOutput<EtwJsonOutput> for Etw {
     }
 }
 
+impl JsonOutput<MacosProcessExecJsonOutput> for MacosProcessExec {
+    fn convert_json_output(
+        &self,
+        time: String,
+        sensor: String,
+    ) -> Result<MacosProcessExecJsonOutput> {
+        Ok(MacosProcessExecJsonOutput {
+            time,
+            sensor,
+            action: self.action.clone(),
+            process_id: self.process_id,
+            image: self.image.clone(),
+            signing_id: self.signing_id.clone(),
+            team_id: self.team_id.clone(),
+            platform_binary: self.platform_binary,
+            user_id: self.user_id,
+            user: self.user.clone(),
+            command_line: self.command_line.clone(),
+            args: self.args.clone(),
+            args_truncated: self.args_truncated,
+            current_directory: self.current_directory.clone(),
+            script_path: self.script_path.clone(),
+            tty: self.tty.clone(),
+            cdhash: self.cdhash.clone(),
+            sha256: self.sha256.clone(),
+            quarantined: self.quarantined,
+            previous_process_key: self.previous_process_key.as_deref().map(to_hex),
+            parent_process_key: self.parent_process_key.as_deref().map(to_hex),
+            parent_process_id: self.parent_process_id,
+            parent_image: self.parent_image.clone(),
+            parent_command_line: self.parent_command_line.clone(),
+            responsible_process_key: self.responsible_process_key.as_deref().map(to_hex),
+            responsible_image: self.responsible_image.clone(),
+            endpoint: (&self.endpoint).into(),
+        })
+    }
+}
+
+impl JsonOutput<MacosProcessExitJsonOutput> for MacosProcessExit {
+    fn convert_json_output(
+        &self,
+        time: String,
+        sensor: String,
+    ) -> Result<MacosProcessExitJsonOutput> {
+        Ok(MacosProcessExitJsonOutput {
+            time,
+            sensor,
+            action: self.action.clone(),
+            process_id: self.process_id,
+            image: self.image.clone(),
+            signing_id: self.signing_id.clone(),
+            team_id: self.team_id.clone(),
+            platform_binary: self.platform_binary,
+            user_id: self.user_id,
+            user: self.user.clone(),
+            exit_code: self.exit_code,
+            signal: self.signal,
+            endpoint: (&self.endpoint).into(),
+        })
+    }
+}
+
+impl JsonOutput<MacosFileJsonOutput> for MacosFile {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<MacosFileJsonOutput> {
+        Ok(MacosFileJsonOutput {
+            time,
+            sensor,
+            action: self.action.clone(),
+            process_id: self.process_id,
+            image: self.image.clone(),
+            signing_id: self.signing_id.clone(),
+            team_id: self.team_id.clone(),
+            platform_binary: self.platform_binary,
+            user_id: self.user_id,
+            user: self.user.clone(),
+            target_filename: self.target_filename.clone(),
+            previous_filename: self.previous_filename.clone(),
+            endpoint: (&self.endpoint).into(),
+        })
+    }
+}
+
+impl JsonOutput<MacosNetworkJsonOutput> for MacosNetwork {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<MacosNetworkJsonOutput> {
+        Ok(MacosNetworkJsonOutput {
+            time,
+            sensor,
+            action: self.action.clone(),
+            flow_id: self.flow_id.to_string(),
+            process_id: self.process_id,
+            image: self.image.clone(),
+            signing_id: self.signing_id.clone(),
+            team_id: self.team_id.clone(),
+            platform_binary: self.platform_binary,
+            user_id: self.user_id,
+            user: self.user.clone(),
+            via_process_id: self.via_process_id,
+            via_image: self.via_image.clone(),
+            protocol: self.protocol,
+            initiated: self.initiated,
+            local_ip: self.local_ip,
+            local_port: self.local_port,
+            remote_ip: self.remote_ip,
+            remote_port: self.remote_port,
+            remote_hostname: self.remote_hostname.clone(),
+            dns_query: self.dns_query.clone(),
+            dns_count: self.dns_count,
+            ended_at: self.ended_at.map(format_nanos),
+            bytes_in: self.bytes_in,
+            bytes_out: self.bytes_out,
+            endpoint: (&self.endpoint).into(),
+        })
+    }
+}
+
+impl JsonOutput<MacosEventJsonOutput> for MacosEvent {
+    fn convert_json_output(&self, time: String, sensor: String) -> Result<MacosEventJsonOutput> {
+        Ok(MacosEventJsonOutput {
+            time,
+            sensor,
+            senta_kind: self.senta_kind,
+            event: self.event.clone(),
+            process_id: self.process_id,
+            image: self.image.clone(),
+            signing_id: self.signing_id.clone(),
+            team_id: self.team_id.clone(),
+            platform_binary: self.platform_binary,
+            user_id: self.user_id,
+            user: self.user.clone(),
+            submitter_image: self.submitter_image.clone(),
+            fields: self.fields.iter().map(Into::into).collect(),
+            endpoint: (&self.endpoint).into(),
+        })
+    }
+}
+
 impl JsonOutput<JournaldJsonOutput> for Journald {
     fn convert_json_output(&self, time: String, sensor: String) -> Result<JournaldJsonOutput> {
         Ok(JournaldJsonOutput {
@@ -3629,6 +3879,15 @@ fn export_by_protocol(
         "endpoint auditd" => spawn_export!(endpoint_auditd_store, process_export),
         "endpoint amsi" => spawn_export!(endpoint_amsi_store, process_export),
         "endpoint etw" => spawn_export!(endpoint_etw_store, process_export),
+        "endpoint macos process exec" => {
+            spawn_export!(endpoint_macos_process_exec_store, process_export)
+        }
+        "endpoint macos process exit" => {
+            spawn_export!(endpoint_macos_process_exit_store, process_export)
+        }
+        "endpoint macos file" => spawn_export!(endpoint_macos_file_store, process_export),
+        "endpoint macos network" => spawn_export!(endpoint_macos_network_store, process_export),
+        "endpoint macos event" => spawn_export!(endpoint_macos_event_store, process_export),
         "endpoint host state" => spawn_export!(endpoint_host_state_store, process_export),
         none => return Err(anyhow!("{none}: Unknown protocol").into()),
     };
@@ -3871,7 +4130,7 @@ where
 
         match export_type {
             "csv" => {
-                writeln!(writer, "{time}\t{sensor}\t{value}")?;
+                writeln!(writer, "{time}\t{sensor}\t{}", record_text(value))?;
             }
             "json" => {
                 let json_data = value.convert_json_output(time, sensor.to_string())?;

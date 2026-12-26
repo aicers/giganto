@@ -16,16 +16,25 @@ The GraphQL Playground is available at `https://<HOST>:<PORT>/graphql/playground
 
 ## Network records
 
-The network record format is that of giganto-client 0.39.0. Earlier encodings
-of the records are incompatible; deployments reinstall without migration or
-fallback decoding. Giganto stores and returns the values as received and
-neither computes, corrects nor validates them.
+The network record format is that of giganto-client 0.42.0. Giganto also reads
+the records that its releases 0.42 and 0.43 stored, whose format is that of
+giganto-client 0.39.0. Older encodings are incompatible; deployments reinstall
+without migration or fallback decoding. Giganto stores and returns the values as
+received and neither computes, corrects nor validates them.
 
 The fields below are returned by the query of each kind, by
 `networkRawEvents`, and by queries forwarded to cluster peers. JSON exports use
 the record's field names in snake_case, and CSV exports append the values as
 columns of the client's record text form, where a missing value, an empty
 string and an empty list are all `-`.
+
+Records of six kinds also carry values that queries, exports and responses to
+publish range reads leave out: the number of the record among those of its
+connection for FTP and NFS, and the number of entries left out at the end of the
+lists for DCE/RPC (contexts and requests), LDAP, MQTT and HTTP. Only stream
+subscribers receive them, as fields of the record; records stored by releases
+0.42 and 0.43 have the number 1 and the count 0 there. The columns of CSV exports
+and range responses are those of these two releases.
 
 ### Capture origin
 
@@ -659,8 +668,8 @@ the client's externally tagged JSON, such as `{"Address":"192.0.2.1"}`
 or `{"Raw":[0,255]}`, instead of the GraphQL text representation.
 CSV exports are tab-separated and use the client's record text form.
 
-These record bodies require giganto-client 0.39.0. Their capture origin and
-the further DHCP and RADIUS fields are described under
+These record bodies require giganto-client 0.39.0 or later. Their capture origin
+and the further DHCP and RADIUS fields are described under
 [Network records](#network-records).
 
 ## ARP frames
@@ -1146,6 +1155,75 @@ endpoint header. Process start times use the header event-time string format.
 
 These column families change the stored format: earlier releases of the same
 minor cannot open a database containing them.
+
+## macOS endpoint records
+
+Giganto stores the records of macOS endpoints in five column families. Each has
+a paged query and an export protocol of its own, whose name is that of the
+column family:
+
+| Column family and export protocol | Query |
+| --- | --- |
+| `endpoint macos process exec` | `endpointMacosProcessExecRawEvents` |
+| `endpoint macos process exit` | `endpointMacosProcessExitRawEvents` |
+| `endpoint macos file` | `endpointMacosFileRawEvents` |
+| `endpoint macos network` | `endpointMacosNetworkRawEvents` |
+| `endpoint macos event` | `endpointMacosEventRawEvents` |
+
+They hold, in this order: process executions and forks; process exits; file
+creations, renames and deletions; starts and ends of network flows; and all
+other events, which are mounts, logins, account changes, launch items,
+injections, libraries, security events and unified log entries.
+
+The endpoint entry does not accept these records yet, so the column families
+stay empty. Retention covers them. Stream subscriptions, sensor-port ingest and
+publish range reads refuse the five kinds. For a refused subscription, Giganto
+opens the stream and resets it with error code 1 before the start message. The
+connection and its other subscriptions are not affected.
+
+Every query takes the required `sensor` (the endpoint ID) and an optional `time`
+range on the storage key. Some take further optional conditions:
+
+| Records | Condition | A record matches when |
+| --- | --- | --- |
+| Process execution | `image` | its image is exactly this path |
+| Process execution | `sha256` | its hash is equal, ignoring ASCII case |
+| File | `targetFilename` | its target file name is exactly this path |
+| Network | `remoteIp` | its remote address is this one, in any spelling |
+| Network | `remotePort` | its remote port is equal |
+| Network | `dnsQuery` | its DNS name is equal, ignoring ASCII case |
+| Other event | `sentaKind` | its original record kind is equal |
+| Other event | `event` | its event name is exactly this |
+
+Conditions combine with AND before `first`/`last`/`after`/`before` pagination. A
+record without a value for a given condition does not match. A `remoteIp` that is
+not an IP address is an error, and a `remotePort` or `sentaKind` outside 0 to
+65535 matches no record. All five queries forward to the cluster peer holding the
+endpoint.
+
+Each node has `time` (the storage time), every field of the record in camelCase
+and `endpoint`, the endpoint header. Values are returned as stored, including
+unknown `action`, `event` and `sentaKind` values:
+
+- Absent optional values are `null`. Absent lists (`args` of a process execution
+  and `fields` of an event) are `[]`.
+- Process and user IDs, `dnsCount`, `bytesIn` and `bytesOut` are number strings.
+  `exitCode`, `signal`, `protocol`, the ports and `sentaKind` are `Int`.
+- `localIp`, `remoteIp` and `flowId` are strings, `endedAt` is a `DateTime`, and
+  the process keys are lowercase hexadecimal strings.
+- `fields { name text bytes }` keeps the stored order and repeated names.
+
+Exports accept `exportType: "csv"` or `"json"`, and only the `sensorId` and
+`time` filters. CSV uses tab-separated storage time, sensor and client record
+fields. JSON has `time`, `sensor`, every field of the record in snake_case and
+the `endpoint` object. Integers are numbers, absent optional values are explicit
+`null`, absent lists are `[]`, and process keys are lowercase hexadecimal.
+`ended_at` has the string format of the header's event time, and `fields` is a
+list of `{"name", "text", "bytes"}` objects.
+
+These column families change the stored format: earlier releases cannot open a
+database containing them. A database of release 0.42 or 0.43 gains them, empty,
+when this release opens it, and keeps its data.
 
 ## Endpoint Windows event log filters
 

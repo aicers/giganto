@@ -41,11 +41,12 @@ use giganto_client::{
     ingest::{
         Packet,
         log::{Log, OpLog, SecuLog},
+        packet_source::{PACKET_SOURCE_ANNOUNCEMENT_CODE, receive_packet_source_announcement},
         receive_record_header,
         statistics::Statistics,
         timeseries::PeriodicTimeSeries,
     },
-    publish::stream::RequestStreamRecord,
+    publish::{send_err, stream::RequestStreamRecord},
 };
 use quinn::{Endpoint, RecvStream, SendStream, ServerConfig};
 use tokio::{
@@ -82,11 +83,13 @@ const CHANNEL_CLOSE_TIMESTAMP: i64 = -1;
 const NO_TIMESTAMP: i64 = 0;
 const SENSOR_INTERVAL: u64 = 60 * 60 * 24;
 // The `INGEST_VERSION_REQ` defines the versions an ingest client (a sensor) may announce, and a
-// sensor must announce a version within the range. Its lower bound is a literal, because what
-// sensors send has not changed since 0.42.0: sensors made for 0.42 need no new build for this
-// release. A change to it makes the lower bound follow the crate's minor release again.
-// The upper bound is derived, so a release pull request needs no hand edit.
-pub(crate) const INGEST_VERSION_REQ: &str = version_req!("0.42.0");
+// sensor must announce a version within the range. Its lower bound follows the crate's minor
+// release, because what sensors send has changed since 0.43: packets and the FTP, NFS, DCE/RPC,
+// LDAP, MQTT and HTTP records have new fields, and records are stored and forwarded as received.
+// The upper bound is derived too, so a release pull request needs no hand edit.
+pub(crate) const INGEST_VERSION_REQ: &str = version_req!();
+/// The answer to a sensor that announces which sensors store its packets.
+const PACKET_SOURCE_ANNOUNCEMENT_REFUSED: &str = "packet source announcements are not supported";
 /// Names the ingest subsystem tracker in the drain progress log.
 const INGEST_DRAIN_LABEL: &str = "ingest";
 
@@ -608,7 +611,11 @@ async fn handle_request(
             header.map_err(|e| anyhow!("failed to read record type: {e}"))?;
         }
     }
-    match RawEventKind::try_from(u32::from_le_bytes(buf)).context("unknown raw event kind")? {
+    let code = u32::from_le_bytes(buf);
+    if code == PACKET_SOURCE_ANNOUNCEMENT_CODE {
+        return refuse_packet_source_announcement(send, recv, &sensor, &token).await;
+    }
+    match RawEventKind::try_from(code).context("unknown raw event kind")? {
         RawEventKind::Conn => {
             handle_data(
                 send,
@@ -1316,6 +1323,39 @@ async fn handle_request(
         }
     }
     Ok(())
+}
+
+/// Answers a packet source announcement with an error, storing nothing.
+///
+/// The announcement is read first: a sensor whose stream is stopped while it
+/// still writes sees a failed write instead of the refusal.
+///
+/// # Errors
+///
+/// Returns an error if the announcement cannot be read or the answer cannot be
+/// sent.
+async fn refuse_packet_source_announcement(
+    mut send: SendStream,
+    mut recv: RecvStream,
+    sensor: &str,
+    token: &CancellationToken,
+) -> Result<()> {
+    let refusal = async {
+        let received = receive_packet_source_announcement(&mut recv).await;
+        send_err(
+            &mut send,
+            &mut Vec::new(),
+            PACKET_SOURCE_ANNOUNCEMENT_REFUSED,
+        )
+        .await
+        .context("failed to refuse a packet source announcement")?;
+        received.context("failed to read a packet source announcement")?;
+        warn!("Refused a packet source announcement of {sensor}");
+        Ok(())
+    };
+    // Cancellation branch. The sensor sees the stream end without an answer,
+    // which it does not take for an accepted announcement.
+    token.run_until_cancelled(refusal).await.unwrap_or(Ok(()))
 }
 
 /// Receives one raw frame, handing `recv` and `buf` back to the caller.

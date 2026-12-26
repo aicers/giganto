@@ -260,6 +260,115 @@ fn insert_time_series(db: &Database, id: &str, timestamps: &[i64]) {
     }
 }
 
+/// The text of the six network kinds with added columns is that of release 0.43
+/// in the responses to all four requests, whatever the added values are and
+/// whichever layout the record is stored in.
+#[tokio::test]
+async fn range_responses_keep_the_columns_of_release_0_43() {
+    const SENSOR: &str = "src 1";
+    /// What follows the time and the sensor in the text of every kind.
+    const SESSION: &str = "192.168.4.76\t46378\t31.3.245.133\t80\t17\t\
+        2025-03-01T00:00:00+00:00\t1000000000\t1\t1\t100\t200";
+    const ORIGIN: &str = "0000:3b:00.0\t100\t20";
+
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let trailing = bincode::serialize(&capture_origin()).unwrap().len();
+            // `$text` is what `giganto-client` 0.39.0, which release 0.43 uses,
+            // writes between the session and the origin.
+            macro_rules! check {
+                ($kind:literal, $ty:ident, $body:expr, $added:expr, { $($field:ident),+ }, $text:expr) => {
+                    let record = $ty {
+                        $($field: 7,)+
+                        ..bincode::deserialize(&$body).unwrap()
+                    };
+                    let stored = [
+                        bincode::serialize(&record).unwrap(),
+                        crate::storage::earlier_layout(&record, $added, trailing),
+                    ];
+                    let mut expected = Vec::new();
+                    for (at, bytes) in (1_i64..).zip(stored) {
+                        let key = StorageKey::builder().start_key(SENSOR).end_key(at).build().key();
+                        harness.db.put_cf_for_test($kind, &key, &bytes).unwrap();
+                        let text = format!(
+                            "1970-01-01T00:00:00.00000000{at}+00:00\t{SENSOR}\t{SESSION}\t{}\t{ORIGIN}",
+                            $text
+                        );
+                        expected.push((at, SENSOR.to_string(), text));
+                    }
+                    let responses = every_range_response(&harness.publish, $kind, SENSOR, &[1, 2]);
+                    for (code, events) in responses.await {
+                        let events: Vec<_> = events
+                            .into_iter()
+                            .map(|(at, sensor, text)| (at, sensor, String::from_utf8(text).unwrap()))
+                            .collect();
+                        assert_eq!(events, expected, "{} {code:?}", $kind);
+                    }
+                };
+            }
+            let hash = "ab".repeat(32);
+            check!("http", Http, gen_http_raw_event(), 8, { omitted_files }, format!(
+                "POST\tcluml\t/cluml.gif\tcluml.com\t-\tgiganto\t0\t0\t200\t-\t-\t-\t-\t-\t-\t-\t\
+                 -\t-\t-\t-\tHost,Accept,X-Forwarded-For,X-Forwarded-For\ttext/html\tkeep-alive\t\
+                 gzip, deflate\ten-US,en;q=0.9\tno-cache\t,{hash}"
+            ));
+            check!("ftp", Ftp, gen_ftp_raw_event(), 4, { part }, format!(
+                "cluml\taice\t(command,500,reply_message,false,192.168.4.76,31.3.245.133,80,\
+                 ftp_file,100,1,2262-04-11T23:47:16.854775807+00:00,{hash},user %281%29%2C 100%25)"
+            ));
+            check!("nfs", Nfs, gen_nfs_raw_event(), 4, { part }, "-\t-");
+            check!("ldap", Ldap, gen_ldap_raw_event(), 8, { omitted_operations },
+                "1\t1\topcode\tresult\t-\t-\t-\t2262-04-11T23:47:16.854775807+00:00,\
+                 1970-01-01T00:00:00.000000001+00:00");
+            check!("mqtt", Mqtt, gen_mqtt_raw_event(), 8, { omitted_subscriptions },
+                "protocol\t1\t1\t1\tsubscribe\t1");
+            check!("dce rpc", DceRpc, gen_dce_rpc_raw_event(), 16,
+                { omitted_contexts, omitted_requests },
+                "(0,00000000000000000000000000000000,0,0,00000000000000000000000000000000,0,0,0,0)\t\
+                 request_op");
+        })
+    })
+    .await;
+}
+
+/// Reads the events of `sensor` at `timestamps`, which are all it has, with
+/// each of the four requests for stored records.
+async fn every_range_response(
+    publish: &TestClient,
+    kind: &str,
+    sensor: &str,
+    timestamps: &[i64],
+) -> Vec<(MessageCode, Vec<Event<u8>>)> {
+    let range = publish
+        .send_range_request(MessageCode::ReqRange, build_range_request(sensor, kind))
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut raw_data = Vec::new();
+    for timestamp in timestamps {
+        raw_data.extend(fetch_raw_data(publish, kind, sensor, *timestamp).await);
+    }
+    let (multi_source, _) = request_with_status(
+        publish,
+        MessageCode::MultiSourceRange,
+        multi_source_request(kind, &[(sensor, 0)], 100),
+    )
+    .await;
+    let (raw_data_with_status, _) = request_with_status(
+        publish,
+        MessageCode::RawDataWithStatus,
+        raw_data_request(kind, &[(sensor, timestamps)]),
+    )
+    .await;
+    vec![
+        (MessageCode::ReqRange, range),
+        (MessageCode::RawData, raw_data),
+        (MessageCode::MultiSourceRange, multi_source),
+        (MessageCode::RawDataWithStatus, raw_data_with_status),
+    ]
+}
+
 /// A value that no event type decodes from.
 const UNDECODABLE: &[u8] = &[0xff];
 

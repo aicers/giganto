@@ -33,7 +33,8 @@ use giganto_client::{
         timeseries::PeriodicTimeSeries,
     },
     publish::{
-        PcapFilter, TimeSeriesGeneratorData,
+        PcapFilter, PublishError, SensorPcapRequest, TimeSeriesGeneratorData,
+        TimeSeriesGeneratorStreamStart,
         range::{MessageCode, RequestRange, RequestRawData, ResponseRangeData},
         receive_range_data, receive_range_data_request, receive_semi_supervised_data,
         receive_semi_supervised_stream_start_message, receive_time_series_generator_data,
@@ -45,7 +46,7 @@ use giganto_client::{
         },
     },
 };
-use quinn::{Connection, Endpoint, RecvStream, SendStream};
+use quinn::{Connection, Endpoint, ReadError, RecvStream, SendStream};
 use rustls::{
     RootCertStore,
     pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
@@ -61,10 +62,11 @@ use crate::{
     cancellation::{DrainOutcome, TaskTracker},
     comm::{
         IngestSensors, PcapSensors, StreamDirectChannels,
-        ingest::NetworkKey,
+        ingest::{NetworkKey, implement::EventFilter},
         new_pcap_sensors, new_peers_data, new_stream_direct_channels,
         peer::{PeerIdentity, PeerIdents, PeerInfo, Peers},
         publish::{implement::RequestStreamMessage, notify_direct_stream},
+        record_text::{range_response, record_text},
         stream_channel_key::StreamChannelKey,
     },
     datetime::DateTime,
@@ -124,6 +126,21 @@ const SENSOR_SEMI_SUPERVISED_ONE: &str = "src1";
 const SENSOR_SEMI_SUPERVISED_TWO: &str = "src2";
 const SENSOR_TIME_SERIES_GENERATOR_THREE: &str = "src3";
 const POLICY_ID: u32 = 1;
+
+/// Returns the id of the first time series generator stream of a policy, in
+/// the form a requester has to send.
+fn generator_stream_id(policy_id: u32) -> String {
+    format!("{policy_id}/0")
+}
+
+/// Returns what the start message of that stream says.
+fn generator_stream_start(policy_id: u32) -> TimeSeriesGeneratorStreamStart {
+    TimeSeriesGeneratorStreamStart {
+        policy_id,
+        order: 0,
+    }
+}
+
 const PROTOCOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 const LOG_KIND: &str = "Hello";
 const RANGE_MESSAGE_CODE: MessageCode = MessageCode::ReqRange;
@@ -230,15 +247,16 @@ mod fixtures {
         pub(super) expected: Vec<u8>,
     }
 
-    pub(super) fn build_expected_response<T: serde::de::DeserializeOwned + ResponseRangeData>(
+    pub(super) fn build_expected_response<T>(
         ser_body: &[u8],
         timestamp: i64,
         sensor: &str,
-    ) -> Vec<u8> {
-        bincode::deserialize::<T>(ser_body)
-            .unwrap()
-            .response_data(timestamp, sensor)
-            .unwrap()
+    ) -> Vec<u8>
+    where
+        T: serde::de::DeserializeOwned + ResponseRangeData + EventFilter,
+    {
+        let record = bincode::deserialize::<T>(ser_body).unwrap();
+        range_response(&record, timestamp, sensor).unwrap()
     }
 
     pub(super) struct TestHarness {
@@ -990,9 +1008,13 @@ mod fixtures {
         tokio::spawn(async move {
             let conn = sensor_server_conn;
             while let Ok((send, recv)) = conn.accept_bi().await {
-                if let Ok(filter) = giganto_client::publish::pcap_extract_response(send, recv).await
+                if let Ok(request) =
+                    giganto_client::publish::pcap_extract_response(send, recv).await
                 {
-                    let _ = filter_tx.send(filter);
+                    // Giganto asks only the sensor that recorded the session.
+                    assert!(!request.on_behalf);
+                    assert!(!request.compare_vlans);
+                    let _ = filter_tx.send(request.filter);
                 }
             }
         });
@@ -2531,7 +2553,7 @@ mod fixtures {
         let start_msg = receive_time_series_generator_stream_start_message(&mut stream)
             .await
             .unwrap();
-        assert_eq!(start_msg, policy_id);
+        assert_eq!(start_msg, generator_stream_start(policy_id));
 
         assert_eq!(
             receive_time_series_generator_data(&mut stream)
@@ -3326,6 +3348,7 @@ mod fixtures {
             accept_language: "en-US,en;q=0.9".to_string(),
             pragma: "no-cache".to_string(),
             file_sha256: vec![String::new(), "ab".repeat(32)],
+            omitted_files: 0,
             origin: capture_origin(),
         };
 
@@ -3463,6 +3486,8 @@ mod fixtures {
             resp_l2_bytes: 200,
             context: vec![DceRpcContext::default()],
             request: vec!["request_op".to_string()],
+            omitted_contexts: 0,
+            omitted_requests: 0,
             origin: capture_origin(),
         };
 
@@ -3498,7 +3523,7 @@ mod fixtures {
     }
 
     pub(super) fn validate_csv_payload_with_sensor<
-        T: serde::de::DeserializeOwned + std::fmt::Display,
+        T: serde::de::DeserializeOwned + std::fmt::Display + EventFilter,
     >(
         payload: &[u8],
         sensor: &str,
@@ -3518,7 +3543,7 @@ mod fixtures {
             "timestamp mismatch"
         );
         assert_eq!(sensor_part, sensor, "sensor mismatch");
-        assert_eq!(rest, record.to_string(), "payload mismatch");
+        assert_eq!(rest, record_text(&record), "payload mismatch");
     }
 
     pub(super) fn validate_csv_payload_without_sensor<
@@ -3583,6 +3608,7 @@ mod fixtures {
                 file_sha256: "ab".repeat(32),
                 user: "user (1), 100%".to_string(),
             }],
+            part: 1,
             origin: capture_origin(),
         };
 
@@ -3608,6 +3634,7 @@ mod fixtures {
             connack_reason: 1,
             subscribe: vec!["subscribe".to_string()],
             suback_reason: vec![1],
+            omitted_subscriptions: 0,
             origin: capture_origin(),
         };
 
@@ -3635,6 +3662,7 @@ mod fixtures {
             object: Vec::new(),
             argument: Vec::new(),
             times: vec![i64::MAX, 1],
+            omitted_operations: 0,
             origin: capture_origin(),
         };
 
@@ -3744,6 +3772,7 @@ mod fixtures {
             resp_l2_bytes: 200,
             read_files: vec![],
             write_files: vec![],
+            part: 1,
             origin: capture_origin(),
         };
 
@@ -4770,7 +4799,7 @@ mod fixtures {
     {
         RequestTimeSeriesGeneratorStream {
             start: 0,
-            id: POLICY_ID.to_string(),
+            id: generator_stream_id(POLICY_ID),
             src_ip: Some("192.168.4.76".parse::<IpAddr>().unwrap()),
             dst_ip: Some("31.3.245.133".parse::<IpAddr>().unwrap()),
             sensor: Some(String::from(SENSOR_TIME_SERIES_GENERATOR_THREE)),
@@ -6778,7 +6807,7 @@ async fn stream_channels_cleared_when_time_series_replay_fails() {
 
                 let request = RequestTimeSeriesGeneratorStream {
                     start: 0,
-                    id: POLICY_ID.to_string(),
+                    id: generator_stream_id(POLICY_ID),
                     src_ip: None,
                     dst_ip: None,
                     sensor: Some(SENSOR_TIME_SERIES_GENERATOR_THREE.to_string()),
@@ -6798,7 +6827,7 @@ async fn stream_channels_cleared_when_time_series_replay_fails() {
                 // from.
                 assert_log_contains(
                     &log_capture,
-                    "publish-stream-src3-Log-1 failed: Failed to deserialize database data",
+                    "publish-stream-src3-Log-1/0 failed: Failed to deserialize database data",
                 )
                 .await;
 
@@ -6833,7 +6862,7 @@ pub(super) async fn pause_before_start_message(channels: &StreamDirectChannels) 
     }
 }
 
-// Keyed by the request's policy id, which is all `start_stream` has to tell
+// Keyed by the request's stream id, which is all `start_stream` has to tell
 // subscriptions apart; a test that installs one uses an id no other test uses.
 static REPLAY_END_HOOKS: OnceLock<StdMutex<HashMap<String, StartMessageHook>>> = OnceLock::new();
 
@@ -6897,7 +6926,7 @@ async fn receive_conn_subscription(client: &TestClient) -> RecvStream {
         receive_time_series_generator_stream_start_message(&mut stream)
             .await
             .unwrap(),
-        POLICY_ID
+        generator_stream_start(POLICY_ID)
     );
     stream
 }
@@ -7081,7 +7110,7 @@ async fn time_series_generator_serializes_snapshot_with_store_and_notification()
 fn conn_generator_request(id: u32, start: i64) -> RequestTimeSeriesGeneratorStream {
     RequestTimeSeriesGeneratorStream {
         start,
-        id: id.to_string(),
+        id: generator_stream_id(id),
         ..build_network_time_series_generator_request()
     }
 }
@@ -7090,7 +7119,7 @@ async fn subscribe_conn_generator(
     client: &mut TestClient,
     request: RequestTimeSeriesGeneratorStream,
 ) -> RecvStream {
-    let id: u32 = request.id.parse().unwrap();
+    let id = request.id.clone();
     send_stream_request(
         &mut client.send,
         StreamRequestPayload::TimeSeriesGenerator {
@@ -7101,12 +7130,10 @@ async fn subscribe_conn_generator(
     .await
     .unwrap();
     let mut stream = client.conn.accept_uni().await.unwrap();
-    assert_eq!(
-        receive_time_series_generator_stream_start_message(&mut stream)
-            .await
-            .unwrap(),
-        id
-    );
+    let start = receive_time_series_generator_stream_start_message(&mut stream)
+        .await
+        .unwrap();
+    assert_eq!(format!("{}/{}", start.policy_id, start.order), id);
     stream
 }
 
@@ -7211,7 +7238,7 @@ async fn time_series_generator_delivers_record_notified_during_replay_after_repl
                 .get_or_init(StdMutex::default)
                 .lock()
                 .unwrap()
-                .insert(ID.to_string(), (paused_tx, resume_rx));
+                .insert(generator_stream_id(ID), (paused_tx, resume_rx));
 
             let mut stream =
                 subscribe_conn_generator(&mut harness.publish, conn_generator_request(ID, START))
@@ -7268,7 +7295,7 @@ async fn time_series_generator_cancelled_before_replay_end_runs_cleanup() {
                 .get_or_init(StdMutex::default)
                 .lock()
                 .unwrap()
-                .insert(ID.to_string(), (paused_tx, resume_rx));
+                .insert(generator_stream_id(ID), (paused_tx, resume_rx));
 
             let mut stream =
                 subscribe_conn_generator(&mut harness.publish, conn_generator_request(ID, START))
@@ -7328,7 +7355,7 @@ async fn time_series_generator_replay_end_write_failure_ends_subscription() {
                     .get_or_init(StdMutex::default)
                     .lock()
                     .unwrap()
-                    .insert(FAILING_ID.to_string(), (paused_tx, resume_rx));
+                    .insert(generator_stream_id(FAILING_ID), (paused_tx, resume_rx));
 
                 let _failing = subscribe_conn_generator(
                     &mut harness.publish,
@@ -7369,7 +7396,7 @@ async fn time_series_generator_replay_end_write_failure_ends_subscription() {
                 // after its cleanup has run.
                 assert_log_contains(
                     &log_capture,
-                    "publish-stream-src3-Conn-16 failed: Failed to write the time series generator replay-end frame",
+                    "publish-stream-src3-Conn-16/0 failed: Failed to write the time series generator replay-end frame",
                 )
                 .await;
                 assert_eq!(
@@ -7961,6 +7988,57 @@ async fn request_pcap_extract() {
     assert_filter_matches(&received_filter, &filter);
 
     publish.close(b"pcap_extract_done").await;
+    harness.shutdown().await;
+}
+
+/// The two PCAP requests between nodes are answered with an error, and no
+/// sensor is asked for packets.
+#[tokio::test]
+async fn pcap_requests_for_recording_and_storing_nodes_are_refused() {
+    use giganto_client::publish::range::StoringNodePcapRequest;
+
+    const SENSOR: &str = "pcap_sensor_1";
+
+    let PcapFixture {
+        harness,
+        mut filter_rx,
+        _sensor_server_endpoint,
+        _sensor_client_endpoint,
+    } = setup_pcap_fixture(SENSOR).await;
+    let publish = &harness.publish;
+    let filter = build_filter_for_sensor(SENSOR, 12345, 13345);
+    let request = SensorPcapRequest {
+        filter: filter.clone(),
+        on_behalf: true,
+        compare_vlans: false,
+    };
+
+    for code in [
+        MessageCode::PcapToRecordingNode,
+        MessageCode::PcapToStoringNode,
+    ] {
+        let (mut send, mut recv) = publish.conn.open_bi().await.expect("failed to open stream");
+        if code == MessageCode::PcapToRecordingNode {
+            send_range_data_request(&mut send, code, filter.clone()).await
+        } else {
+            let body = StoringNodePcapRequest {
+                storing_sensor: SENSOR.to_string(),
+                request: request.clone(),
+            };
+            send_range_data_request(&mut send, code, body).await
+        }
+        .unwrap();
+        let error = recv_ack_response(&mut recv)
+            .await
+            .expect_err("the request must be refused");
+        assert!(
+            error.to_string().contains(super::NODE_PCAP_REQUEST_REFUSED),
+            "{code:?}: {error}"
+        );
+    }
+    assert!(filter_rx.try_recv().is_err());
+
+    publish.close(b"pcap_requests_refused").await;
     harness.shutdown().await;
 }
 
@@ -11476,52 +11554,20 @@ mod shutdown {
 }
 
 #[test]
-fn publish_version_req_admits_releases_since_0_42_0() {
+fn publish_version_req_admits_only_this_minor_release() {
     let req = semver::VersionReq::parse(super::PUBLISH_VERSION_REQ).unwrap();
-    for admitted in ["0.42.0", PROTOCOL_VERSION] {
-        let version = semver::Version::parse(admitted).unwrap();
-        assert!(req.matches(&version), "{admitted} must be admitted");
-    }
-    for refused in ["0.28.0", "0.37.0", "0.41.0"] {
-        let version = semver::Version::parse(refused).unwrap();
-        assert!(!req.matches(&version), "{refused} must be refused");
-    }
-}
-
-/// A client made for 0.42 passes the version handshake.
-#[tokio::test]
-async fn handshake_accepts_a_client_of_0_42_0() {
-    init_crypto();
-    let temp_dir = tempfile::tempdir().expect("create publish temp dir");
-    let db =
-        Database::open(temp_dir.path(), &DbOptions::default()).expect("open publish test database");
-    let certs = build_test_certs();
-    let (peers, peer_idents) = new_peers_data(None);
-    let (server_addr, server_handle) = spawn_server(
-        SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
-        db,
-        new_pcap_sensors(),
-        new_stream_direct_channels(),
-        build_ingest_sensors(),
-        peers,
-        peer_idents,
-        &certs,
+    assert!(
+        req.matches(&semver::Version::parse(PROTOCOL_VERSION).unwrap()),
+        "{PROTOCOL_VERSION} must be admitted"
     );
-
-    let client_endpoint = init_client();
-    let conn = client_endpoint
-        .connect(server_addr, NODE1.server_name())
-        .expect("Failed to connect")
-        .await
-        .expect("Failed to finish connection");
-    tokio::time::timeout(SERVER_SHUTDOWN_TIMEOUT, client_handshake(&conn, "0.42.0"))
-        .await
-        .expect("the version handshake must finish in time")
-        .expect("a 0.42.0 client must be accepted");
-
-    conn.close(0u32.into(), b"done");
-    client_endpoint.wait_idle().await;
-    server_handle.shutdown().await;
+    let previous_minor = crate::version_req::previous_minor_version();
+    for refused in [
+        semver::Version::parse("0.28.0").unwrap(),
+        semver::Version::parse("0.37.0").unwrap(),
+        previous_minor,
+    ] {
+        assert!(!req.matches(&refused), "{refused} must be refused");
+    }
 }
 
 /// A client announcing an earlier release, such as the `0.28.0` crusher and
@@ -11661,6 +11707,15 @@ const NEW_ENDPOINT_RECORDS: [RequestStreamRecord; 25] = [
     RequestStreamRecord::EndpointVerdict,
 ];
 
+/// The stream records of macOS endpoints, which no subscription is served.
+const MACOS_RECORDS: [RequestStreamRecord; 5] = [
+    RequestStreamRecord::MacosProcessExec,
+    RequestStreamRecord::MacosProcessExit,
+    RequestStreamRecord::MacosFile,
+    RequestStreamRecord::MacosNetwork,
+    RequestStreamRecord::MacosEvent,
+];
+
 #[tokio::test]
 async fn endpoint_record_time_series_streams_are_refused_without_subscribing_or_sending_records() {
     init_crypto();
@@ -11725,6 +11780,102 @@ async fn endpoint_record_time_series_streams_are_refused_without_subscribing_or_
     endpoint.close(0_u32.into(), b"done");
     client_endpoint.wait_idle().await;
     endpoint.wait_idle().await;
+}
+
+/// A client that subscribes to a macOS record type gets a stream that fails
+/// with the refusal code before its start message. Nothing is subscribed, and
+/// the connection still serves other subscriptions.
+#[tokio::test]
+async fn macos_record_subscriptions_are_refused_with_an_error_the_client_receives() {
+    const TIMEOUT: StdDuration = StdDuration::from_secs(10);
+
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let client = &mut harness.publish;
+            for record_type in MACOS_RECORDS {
+                let semi_supervised = StreamRequestPayload::SemiSupervised {
+                    record_type,
+                    request: RequestSemiSupervisedStream {
+                        start: 0,
+                        sensor: Some(vec!["endpoint".to_string(), "all".to_string()]),
+                    },
+                };
+                let time_series = StreamRequestPayload::TimeSeriesGenerator {
+                    record_type,
+                    request: RequestTimeSeriesGeneratorStream {
+                        start: 0,
+                        id: generator_stream_id(POLICY_ID),
+                        src_ip: None,
+                        dst_ip: None,
+                        sensor: Some("endpoint".to_string()),
+                    },
+                };
+                for payload in [semi_supervised, time_series] {
+                    let is_semi_supervised =
+                        matches!(payload, StreamRequestPayload::SemiSupervised { .. });
+                    send_stream_request(&mut client.send, payload)
+                        .await
+                        .unwrap();
+                    let mut stream = tokio::time::timeout(TIMEOUT, client.conn.accept_uni())
+                        .await
+                        .expect("the refusal must reach the client")
+                        .unwrap();
+                    let error = tokio::time::timeout(TIMEOUT, async {
+                        if is_semi_supervised {
+                            receive_semi_supervised_stream_start_message(&mut stream)
+                                .await
+                                .map(drop)
+                        } else {
+                            receive_time_series_generator_stream_start_message(&mut stream)
+                                .await
+                                .map(drop)
+                        }
+                    })
+                    .await
+                    .expect("the refusal must end the stream")
+                    .expect_err("the subscription must be refused");
+                    assert!(
+                        matches!(
+                            error,
+                            PublishError::ReadError(ReadError::Reset(code))
+                                if code == super::STREAM_REFUSED
+                        ),
+                        "{record_type:?}: {error:?}"
+                    );
+                    assert!(harness.stream_direct_channels.read().await.is_empty());
+                }
+            }
+
+            subscribe_conn_generator(client, conn_generator_request(POLICY_ID, 0)).await;
+            assert_eq!(harness.stream_direct_channels.read().await.len(), 1);
+        })
+    })
+    .await;
+}
+
+/// A refusal that cannot reach the client ends: quietly when Giganto is
+/// shutting down, and with an error when the connection is gone.
+#[tokio::test]
+async fn macos_record_refusal_ends_on_cancellation_and_on_a_closed_connection() {
+    init_crypto();
+    let (server_conn, _client_conn, _server, _client) =
+        setup_quic_loopback(NODE1.server_name(), "refusal").await;
+    let record_type = RequestStreamRecord::MacosFile;
+
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    super::refuse_stream(&server_conn, record_type, &cancelled)
+        .await
+        .expect("a shutdown is not an error");
+
+    server_conn.close(0_u32.into(), b"done");
+    let error = super::refuse_stream(&server_conn, record_type, &CancellationToken::new())
+        .await
+        .expect_err("a closed connection opens no stream");
+    assert!(
+        error.to_string().starts_with("opening a stream to refuse"),
+        "{error:#}"
+    );
 }
 
 #[tokio::test]

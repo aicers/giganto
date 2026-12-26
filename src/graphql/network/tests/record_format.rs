@@ -68,7 +68,7 @@ pub(crate) struct RecordCase {
     pub(crate) protocol: &'static str,
     /// The sensor the records are stored under.
     pub(crate) sensor: String,
-    /// The text form of each record, in stored order.
+    /// The CSV export text of each record, in stored order.
     pub(crate) texts: Vec<String>,
 }
 
@@ -88,7 +88,7 @@ pub(crate) struct FieldCase {
 }
 
 /// Stores `records` at consecutive nanoseconds from `timestamp` and returns
-/// their text forms.
+/// their CSV export texts.
 fn store_records<T: Serialize + Display>(
     db: &Database,
     protocol: &str,
@@ -103,7 +103,25 @@ fn store_records<T: Serialize + Display>(
         db.put_cf_for_test(protocol, &key, &bincode::serialize(record).unwrap())
             .unwrap();
     }
-    records.iter().map(ToString::to_string).collect()
+    records
+        .iter()
+        .map(|record| exported_text(protocol, record))
+        .collect()
+}
+
+/// Returns the text form of `record` without the columns before the origin that
+/// giganto-client 0.41.0 added to six kinds, which CSV exports leave out.
+fn exported_text(protocol: &str, record: &impl Display) -> String {
+    let text = record.to_string();
+    let mut columns: Vec<_> = text.split('\t').collect();
+    let origin = columns.len() - 3;
+    let added = match protocol {
+        "http" | "ftp" | "nfs" | "ldap" | "mqtt" => 1,
+        "dce rpc" => 2,
+        _ => 0,
+    };
+    columns.drain(origin - added..origin);
+    columns.join("\t")
 }
 
 /// Stores the given records and describes how each kind is queried. Without a

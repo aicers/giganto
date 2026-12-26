@@ -2,6 +2,7 @@ pub(crate) mod endpoint;
 pub(crate) mod ingest;
 pub(crate) mod peer;
 pub(crate) mod publish;
+pub(crate) mod record_text;
 pub(crate) mod stream_channel;
 pub(crate) mod stream_channel_key;
 

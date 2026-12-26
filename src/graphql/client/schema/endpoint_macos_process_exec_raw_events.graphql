@@ -1,0 +1,77 @@
+query EndpointMacosProcessExecRawEvents(
+  $filter: EndpointMacosProcessExecFilter!
+  $after: String
+  $before: String
+  $first: Int
+  $last: Int
+) {
+  endpointMacosProcessExecRawEvents(
+    filter: $filter
+    after: $after
+    before: $before
+    first: $first
+    last: $last
+  ) {
+    pageInfo {
+      hasPreviousPage
+      hasNextPage
+      startCursor
+      endCursor
+    }
+    edges {
+      cursor
+      node {
+        time
+        action
+        processId
+        image
+        signingId
+        teamId
+        platformBinary
+        userId
+        user
+        commandLine
+        args
+        argsTruncated
+        currentDirectory
+        scriptPath
+        tty
+        cdhash
+        sha256
+        quarantined
+        previousProcessKey
+        parentProcessKey
+        parentProcessId
+        parentImage
+        parentCommandLine
+        responsibleProcessKey
+        responsibleImage
+        endpoint {
+          ...EndpointHeaderFields
+        }
+      }
+    }
+  }
+}
+
+fragment EndpointHeaderFields on EndpointHeader {
+  endpointId
+  stream
+  seq
+  eventTime
+  collectedAt
+  clockOffset {
+    offsetMs
+    uncertaintyMs
+    measuredAt
+  }
+  hostname
+  ips
+  defaultRouteIp
+  netStateSource
+  osFamily
+  osVersion
+  collectionMode
+  processKey
+  schema
+}

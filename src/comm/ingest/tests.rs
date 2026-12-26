@@ -831,6 +831,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 accept_language: "en-US,en;q=0.9".to_string(),
                 pragma: "no-cache".to_string(),
                 file_sha256: vec![String::new(), "ab".repeat(32)],
+                omitted_files: 0,
                 origin: capture_origin(),
             },
         ),
@@ -990,6 +991,8 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 resp_l2_bytes: 200,
                 context: vec![DceRpcContext::default()],
                 request: vec!["request_op".to_string()],
+                omitted_contexts: 0,
+                omitted_requests: 0,
                 origin: capture_origin(),
             },
         ),
@@ -1019,6 +1022,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
             Packet {
                 packet_timestamp: next_timestamp(),
                 packet: vec![0, 1, 0, 1, 0, 1],
+                requested_sensor: "src 1".to_string(),
             },
         ),
         single_event_case(
@@ -1053,6 +1057,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                     file_sha256: "ab".repeat(32),
                     user: "user (1), 100%".to_string(),
                 }],
+                part: 1,
                 origin: capture_origin(),
             },
         ),
@@ -1077,6 +1082,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 connack_reason: 1,
                 subscribe: vec!["subscribe".to_string()],
                 suback_reason: vec![1],
+                omitted_subscriptions: 0,
                 origin: capture_origin(),
             },
         ),
@@ -1103,6 +1109,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 object: Vec::new(),
                 argument: Vec::new(),
                 times: vec![i64::MAX, 1],
+                omitted_operations: 0,
                 origin: capture_origin(),
             },
         ),
@@ -1209,6 +1216,7 @@ fn single_event_cases() -> Vec<SingleEventCase> {
                 resp_l2_bytes: 200,
                 read_files: vec![],
                 write_files: vec![],
+                part: 1,
                 origin: capture_origin(),
             },
         ),
@@ -1741,6 +1749,7 @@ async fn packet_key_includes_ingest_timestamp_and_packet_timestamp() {
     let body = Packet {
         packet_timestamp: next_timestamp(),
         packet: vec![0, 1, 2, 3],
+        requested_sensor: "src 1".to_string(),
     };
 
     send_record(&mut send, RAW_EVENT_KIND_PACKET, timestamp, &body)
@@ -1951,6 +1960,7 @@ fn http_event(uri: &str) -> Vec<u8> {
         accept_language: String::new(),
         pragma: String::new(),
         file_sha256: vec![String::new(), "ab".repeat(32)],
+        omitted_files: 0,
         origin: capture_origin(),
     })
     .expect("serialize http event")
@@ -2808,6 +2818,7 @@ async fn periodic_time_series_and_packet_writes_still_overwrite() {
             bincode::serialize(&Packet {
                 packet_timestamp,
                 packet,
+                requested_sensor: test_sensor_name(),
             })
             .unwrap()
         })
@@ -5242,44 +5253,20 @@ fn ingest_run_ends_in_the_shutdown_tail() {
 }
 
 #[test]
-fn ingest_version_req_admits_releases_since_0_42_0() {
+fn ingest_version_req_admits_only_this_minor_release() {
     let req = semver::VersionReq::parse(super::INGEST_VERSION_REQ).unwrap();
-    for admitted in ["0.42.0", PROTOCOL_VERSION] {
-        let version = semver::Version::parse(admitted).unwrap();
-        assert!(req.matches(&version), "{admitted} must be admitted");
+    assert!(
+        req.matches(&semver::Version::parse(PROTOCOL_VERSION).unwrap()),
+        "{PROTOCOL_VERSION} must be admitted"
+    );
+    let previous_minor = crate::version_req::previous_minor_version();
+    for refused in [
+        semver::Version::parse("0.27.0").unwrap(),
+        semver::Version::parse("0.28.0").unwrap(),
+        previous_minor,
+    ] {
+        assert!(!req.matches(&refused), "{refused} must be refused");
     }
-    for refused in ["0.27.0", "0.28.0", "0.41.0"] {
-        let version = semver::Version::parse(refused).unwrap();
-        assert!(!req.matches(&version), "{refused} must be refused");
-    }
-}
-
-/// A sensor made for 0.42 passes the version handshake.
-#[tokio::test]
-async fn handshake_accepts_a_client_of_0_42_0() {
-    init_crypto();
-    let db_dir = tempfile::tempdir().expect("create ingest temp dir");
-    let db =
-        Database::open(db_dir.path(), &DbOptions::default()).expect("open ingest test database");
-    let mut server = spawn_server(db);
-
-    let endpoint = init_client();
-    let conn = endpoint
-        .connect(server.local_addr, test_server_name())
-        .expect("Failed to connect")
-        .await
-        .expect("Failed to finish connection");
-    with_timeout(
-        "accepted version handshake",
-        SHUTDOWN_TIMEOUT,
-        client_handshake(&conn, "0.42.0"),
-    )
-    .await
-    .expect("a 0.42.0 client must be accepted");
-
-    conn.close(0u32.into(), b"done");
-    endpoint.wait_idle().await;
-    server.shutdown().await;
 }
 
 /// A sensor announcing an earlier release, such as the `0.28.0` that current
@@ -5547,6 +5534,11 @@ async fn sensor_ingest_does_not_accept_new_endpoint_kinds() {
         RawEventKind::Amsi,
         RawEventKind::Etw,
         RawEventKind::EndpointVerdict,
+        RawEventKind::MacosProcessExec,
+        RawEventKind::MacosProcessExit,
+        RawEventKind::MacosFile,
+        RawEventKind::MacosNetwork,
+        RawEventKind::MacosEvent,
     ] {
         let (mut send, mut recv) = harness.open_bi().await;
         send_record_header(&mut send, kind).await.unwrap();
@@ -5601,6 +5593,52 @@ async fn sensor_ingest_does_not_accept_new_endpoint_kinds() {
             .next()
             .is_none()
     );
+    for cf in [
+        "endpoint macos process exec",
+        "endpoint macos process exit",
+        "endpoint macos file",
+        "endpoint macos network",
+        "endpoint macos event",
+    ] {
+        assert!(harness.db.entries_for_test(cf).unwrap().is_empty(), "{cf}");
+    }
+    harness.shutdown(b"done").await;
+}
+
+/// A sensor that announces its packet sources is told that Giganto refuses the
+/// announcement, and can go on sending records on the same connection.
+#[tokio::test]
+async fn packet_source_announcements_are_refused_with_an_error() {
+    use giganto_client::ingest::packet_source::{
+        AnnouncementError, PacketSourceAnnouncement, PacketSources, send_packet_source_announcement,
+    };
+
+    let harness = TestHarness::new().await;
+    for sources in [
+        PacketSources::Itself,
+        PacketSources::Groups(vec![vec!["other".to_string(); 1_000]; 100]),
+    ] {
+        let announcement = PacketSourceAnnouncement {
+            sources,
+            vlan_split_ports: vec!["0000:3b:00.0".to_string()],
+        };
+        let error = with_timeout(
+            "packet source announcement",
+            SHUTDOWN_TIMEOUT,
+            send_packet_source_announcement(&harness.client.conn, &announcement),
+        )
+        .await
+        .expect_err("the announcement must be refused");
+        assert!(
+            matches!(
+                &error,
+                AnnouncementError::Refused(reason)
+                    if reason == super::PACKET_SOURCE_ANNOUNCEMENT_REFUSED
+            ),
+            "{error:?}"
+        );
+    }
+    harness.open_bi().await;
     harness.shutdown(b"done").await;
 }
 
