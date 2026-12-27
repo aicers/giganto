@@ -5900,11 +5900,12 @@ pub mod tests {
             let (logs, _guard) = capture_logs();
             init_crypto();
             let (server_endpoint, server_addr) = setup_server_endpoint();
+            // Every attempt is refused, not only the first: a refusal is a single
+            // datagram, and if it is lost, the client asks again.
             let refuser = tokio::spawn(async move {
-                let incoming = accept_incoming(&server_endpoint, "refuser accept timeout").await;
-                incoming.refuse();
-                // Hold the endpoint so the port stays bound for the retry.
-                std::future::pending::<()>().await;
+                while let Some(incoming) = server_endpoint.accept().await {
+                    incoming.refuse();
+                }
             });
 
             let (peer_conn_info, _config) = build_peer_conn_info(local_address());
