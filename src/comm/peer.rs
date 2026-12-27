@@ -4953,11 +4953,11 @@ pub mod tests {
         };
         use super::fixtures::{
             ConnectedPeers, MOCK_READY_TIMEOUT, PROTOCOL_VERSION, TEST_DRAIN_REPORT_INTERVAL,
-            TEST_TIMEOUT, TempConfig, TestClient, accept_incoming, accept_quic_with_retry,
-            build_peer_conn_info, build_peer_conn_info_with_sensors, capture_logs,
-            connect_client_handshake, connect_client_server, create_certs, create_node2_certs,
-            init_client, init_crypto, init_shared_client_config, paired_server_connection,
-            peer_identity, peer_info, retry_dial, run_peer_with_ready, setup_server_endpoint,
+            TEST_TIMEOUT, TempConfig, TestClient, accept_quic_with_retry, build_peer_conn_info,
+            build_peer_conn_info_with_sensors, capture_logs, connect_client_handshake,
+            connect_client_server, create_certs, create_node2_certs, init_client, init_crypto,
+            init_shared_client_config, paired_server_connection, peer_identity, peer_info,
+            retry_dial, run_peer_with_ready, setup_server_endpoint,
             setup_server_endpoint_with_certs, small_stream_window_client_endpoint,
             test_connect_name, test_connect_name_node2, wait_for_log, wait_for_peer_info,
             with_timeout,
@@ -5900,11 +5900,12 @@ pub mod tests {
             let (logs, _guard) = capture_logs();
             init_crypto();
             let (server_endpoint, server_addr) = setup_server_endpoint();
+            // Every attempt is refused, not only the first: a refusal is a single
+            // datagram, and if it is lost, the client asks again.
             let refuser = tokio::spawn(async move {
-                let incoming = accept_incoming(&server_endpoint, "refuser accept timeout").await;
-                incoming.refuse();
-                // Hold the endpoint so the port stays bound for the retry.
-                std::future::pending::<()>().await;
+                while let Some(incoming) = server_endpoint.accept().await {
+                    incoming.refuse();
+                }
             });
 
             let (peer_conn_info, _config) = build_peer_conn_info(local_address());
