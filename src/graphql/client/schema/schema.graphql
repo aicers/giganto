@@ -7177,8 +7177,14 @@ type Query {
 	`radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
 	`ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `mdns`, `llmnr`, `nbns`, `ssdp`, `ndp`, `endpoint_host_state`, or `statistics`.
 	Invalid values are rejected at runtime.
+	
+	With `channels`, the values are those of the listed capture channels
+	only, added up for each sensor, and every kind has `bps`, `pps` and
+	`eps`. `count` is then the number of packets for `Statistics` and the
+	number of records for every other kind. `time`, when given, needs both
+	`start` and `end`, at most 7 days apart.
 	"""
-	statistics(sensors: [String!]!, time: TimeRange, protocols: [String!], requestFromPeer: Boolean): [StatisticsRawEvent!]!
+	statistics(sensors: [String!]!, time: TimeRange, protocols: [String!], requestFromPeer: Boolean, channels: [StatisticsChannel!]): [StatisticsRawEvent!]!
 	processCreateEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): ProcessCreateEventConnection!
 	fileCreateTimeEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): FileCreationTimeChangedEventConnection!
 	networkConnectEvents(filter: SysmonEventFilter!, after: String, before: String, first: Int, last: Int): NetworkConnectionEventConnection!
@@ -8731,6 +8737,30 @@ type SshRawEventEdge {
 	cursor: String!
 }
 
+"""
+A capture channel of one sensor.
+
+It matches the channel whose input port and channel VLAN both equal the
+given ones.
+"""
+input StatisticsChannel {
+	"""
+	The sensor the channel belongs to. An entry for a sensor that is not in
+	`sensors` has no effect.
+	"""
+	sensor: String!
+	"""
+	Device name of the input port.
+	"""
+	inputPort: String!
+	"""
+	VLAN ID of the channel tag. `null` matches the channel without a tag,
+	not any. 4095 matches the entry under which a sensor collects the
+	channels of the port that it does not count one by one.
+	"""
+	channelVlan: Int
+}
+
 type StatisticsDetail {
 	protocol: String!
 	bps: Float
@@ -8743,6 +8773,12 @@ type StatisticsDetail {
 type StatisticsInfo {
 	timestamp: StringNumberI64!
 	detail: [StatisticsDetail!]!
+	"""
+	Whether a record of this time has traffic that was not divided by
+	capture channel, which `detail` then lacks. Always `false` without
+	`channels`.
+	"""
+	undivided: Boolean!
 }
 
 type StatisticsRawEvent {

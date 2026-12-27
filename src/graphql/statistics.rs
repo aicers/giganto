@@ -16,7 +16,7 @@ use std::{
 use anyhow::anyhow;
 #[cfg(feature = "storage_diagnostics")]
 use async_graphql::Enum;
-use async_graphql::{Context, Object, Result, SimpleObject};
+use async_graphql::{Context, InputObject, Object, Result, SimpleObject};
 use giganto_client::{RawEventKind, ingest::statistics::Statistics};
 #[cfg(feature = "cluster")]
 use giganto_proc_macro::ConvertGraphQLEdgesNode;
@@ -34,11 +34,15 @@ use crate::graphql::client::{
     derives::{Statistics as Stats, statistics as stats},
 };
 use crate::{
+    datetime::DateTime,
     graphql::{StringNumberI64, StringNumberU64, TimeRange, events_in_cluster},
     storage::{Database, KeyValue, RawEventStore, StorageKey},
 };
 
 const BYTE_TO_BIT: u128 = 8;
+/// The longest time range of a query with `channels`, 7 days in nanoseconds. A
+/// record divided by many channels can reach 100 KB.
+const MAX_CHANNELS_TIME_RANGE: i64 = 7 * 24 * 60 * 60 * 1_000_000_000;
 const STATS_ALLOWED_KINDS: [RawEventKind; 30] = [
     RawEventKind::Conn,
     RawEventKind::Dns,
@@ -92,6 +96,10 @@ pub struct StatisticsInfo {
     pub timestamp: StringNumberI64,
     #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
     pub detail: Vec<StatisticsDetail>,
+    /// Whether a record of this time has traffic that was not divided by
+    /// capture channel, which `detail` then lacks. Always `false` without
+    /// `channels`.
+    pub undivided: bool,
 }
 
 #[derive(SimpleObject, Debug, Default, Clone)]
@@ -106,6 +114,34 @@ pub struct StatisticsDetail {
     pub eps: Option<f64>,
     pub count: Option<StringNumberU64>,
     pub size: Option<StringNumberU64>,
+}
+
+/// A capture channel of one sensor.
+///
+/// It matches the channel whose input port and channel VLAN both equal the
+/// given ones.
+#[derive(InputObject, Clone)]
+pub struct StatisticsChannel {
+    /// The sensor the channel belongs to. An entry for a sensor that is not in
+    /// `sensors` has no effect.
+    sensor: String,
+    /// Device name of the input port.
+    input_port: String,
+    /// VLAN ID of the channel tag. `null` matches the channel without a tag,
+    /// not any. 4095 matches the entry under which a sensor collects the
+    /// channels of the port that it does not count one by one.
+    channel_vlan: Option<u16>,
+}
+
+/// The input ports and channel VLANs of the capture channels of one sensor.
+type ChannelSet<'a> = HashSet<(&'a str, Option<u16>)>;
+
+/// The sums of one kind over capture channels.
+#[derive(Default)]
+struct ChannelTotal {
+    events: u64,
+    packets: u64,
+    bytes: u64,
 }
 
 #[cfg(feature = "storage_diagnostics")]
@@ -214,6 +250,7 @@ async fn handle_statistics(
     sensors: &Vec<String>,
     time: Option<&TimeRange>,
     protocols: Option<&Vec<String>>,
+    channels: Option<&[StatisticsChannel]>,
 ) -> Result<Vec<StatisticsRawEvent>> {
     let db = ctx.data::<Database>()?;
     let mut total_stats: Vec<StatisticsRawEvent> = Vec::new();
@@ -229,9 +266,33 @@ async fn handle_statistics(
         STATS_ALLOWED_KINDS.into_iter().collect()
     };
 
+    let channels_by_sensor = channels.map(|channels| {
+        let mut by_sensor: HashMap<&str, ChannelSet> = HashMap::new();
+        for channel in channels {
+            by_sensor
+                .entry(&channel.sensor)
+                .or_default()
+                .insert((&channel.input_port, channel.channel_vlan));
+        }
+        by_sensor
+    });
+
     // Configure statistics results by sensor.
     let store = db.statistics_store()?;
     for sensor in sensors {
+        let sensor_channels = match &channels_by_sensor {
+            Some(by_sensor) => {
+                let Some(sensor_channels) = by_sensor.get(sensor.as_str()) else {
+                    total_stats.push(StatisticsRawEvent {
+                        sensor: sensor.clone(),
+                        stats: Vec::new(),
+                    });
+                    continue;
+                };
+                Some(sensor_channels)
+            }
+            None => None,
+        };
         let cores = store
             .statistics_cores(sensor)
             .map_err(|error| statistics_read_error(&error.into(), sensor))?;
@@ -243,7 +304,13 @@ async fn handle_statistics(
                 stats_iters.push(peek_stats_iter);
             }
         }
-        let stats = gen_statistics(&mut stats_iters, sensor, time.is_none(), &raw_event_kinds)?;
+        let stats = gen_statistics(
+            &mut stats_iters,
+            sensor,
+            time.is_none(),
+            &raw_event_kinds,
+            sensor_channels,
+        )?;
         total_stats.push(stats);
     }
     Ok(total_stats)
@@ -258,6 +325,12 @@ impl StatisticsQuery {
     /// `radius`, `rdp`, `http`, `smtp`, `ntlm`, `kerberos`, `ssh`, `dce_rpc`,
     /// `ftp`, `mqtt`, `ldap`, `tls`, `smb`, `nfs`, `bootp`, `dhcp`, `icmp`, `arp`, `tcp_syn`, `dhcpv6`, `mdns`, `llmnr`, `nbns`, `ssdp`, `ndp`, `endpoint_host_state`, or `statistics`.
     /// Invalid values are rejected at runtime.
+    ///
+    /// With `channels`, the values are those of the listed capture channels
+    /// only, added up for each sensor, and every kind has `bps`, `pps` and
+    /// `eps`. `count` is then the number of packets for `Statistics` and the
+    /// number of records for every other kind. `time`, when given, needs both
+    /// `start` and `end`, at most 7 days apart.
     async fn statistics(
         &self,
         ctx: &Context<'_>,
@@ -265,11 +338,15 @@ impl StatisticsQuery {
         time: Option<TimeRange>,
         protocols: Option<Vec<String>>,
         #[allow(unused_variables)] request_from_peer: Option<bool>,
+        channels: Option<Vec<StatisticsChannel>>,
     ) -> Result<Vec<StatisticsRawEvent>> {
         super::validate_key_time_range(time.as_ref())?;
+        if channels.is_some() {
+            validate_channels_time_range(time.as_ref())?;
+        }
         let handler = handle_statistics;
 
-        events_in_cluster!(
+        let statistics: Vec<StatisticsRawEvent> = events_in_cluster!(
             multiple_sensors
             ctx,
             sensors,
@@ -280,9 +357,22 @@ impl StatisticsQuery {
             stats::ResponseData,
             statistics,
             Vec<StatisticsRawEvent>,
-            with_extra_handler_args (time.as_ref(), protocols.as_ref()),
-            with_extra_query_args (time := time.clone().map(Into::into), protocols := protocols.clone() )
-        )
+            with_extra_handler_args (time.as_ref(), protocols.as_ref(), channels.as_deref()),
+            with_extra_query_args (
+                time := time.clone().map(Into::into),
+                protocols := protocols.clone(),
+                channels := channels
+                    .clone()
+                    .map(|channels| channels.into_iter().map(Into::into).collect())
+            )
+        )?;
+        #[cfg(feature = "cluster")]
+        let statistics = if channels.is_some() {
+            drop_answers_of_uninvolved_nodes(statistics)
+        } else {
+            statistics
+        };
+        Ok(statistics)
     }
 
     /// Returns the exact number of events stored for the given protocol.
@@ -311,6 +401,52 @@ impl StatisticsQuery {
 
 #[cfg(feature = "cluster")]
 impl_from_giganto_time_range_struct_for_graphql_client!(stats);
+
+#[cfg(feature = "cluster")]
+impl From<StatisticsChannel> for stats::StatisticsChannel {
+    fn from(channel: StatisticsChannel) -> Self {
+        Self {
+            sensor: channel.sensor,
+            input_port: channel.input_port,
+            channel_vlan: channel.channel_vlan.map(Into::into),
+        }
+    }
+}
+
+/// Drops the empty results of a sensor that another node has a result for.
+///
+/// A peer is sent every sensor of the query and answers for the sensors of
+/// other nodes too, with an empty `stats`. A sensor whose results are all empty
+/// keeps one of them.
+#[cfg(feature = "cluster")]
+fn drop_answers_of_uninvolved_nodes(
+    mut statistics: Vec<StatisticsRawEvent>,
+) -> Vec<StatisticsRawEvent> {
+    let mut answered: HashSet<String> = statistics
+        .iter()
+        .filter(|result| !result.stats.is_empty())
+        .map(|result| result.sensor.clone())
+        .collect();
+    statistics.retain(|result| !result.stats.is_empty() || answered.insert(result.sensor.clone()));
+    statistics
+}
+
+/// Checks the time range of a query with `channels`, whose bounds
+/// `validate_key_time_range` has accepted. No time range at all is accepted, as
+/// it reads only the latest records.
+fn validate_channels_time_range(time: Option<&TimeRange>) -> Result<()> {
+    let Some(time) = time else {
+        return Ok(());
+    };
+    let nanos = |bound: Option<DateTime>| bound.and_then(|time| time.timestamp_nanos_opt());
+    match (nanos(time.start), nanos(time.end)) {
+        (Some(start), Some(end)) if end.saturating_sub(start) <= MAX_CHANNELS_TIME_RANGE => Ok(()),
+        _ => Err(
+            "with channels, time needs both start and end, and they may be at most 7 days apart"
+                .into(),
+        ),
+    }
+}
 
 /// Counts the exact number of keys in a column family using a snapshot.
 ///
@@ -413,6 +549,7 @@ fn gen_statistics<I>(
     sensor: &str,
     latest_flag: bool,
     allowed_raw_event_kinds: &HashSet<RawEventKind>,
+    channels: Option<&ChannelSet>,
 ) -> Result<StatisticsRawEvent>
 where
     I: Iterator<Item = anyhow::Result<KeyValue<Statistics>>>,
@@ -444,21 +581,33 @@ where
         let latest_key_timestamp =
             i64::from_be_bytes(latest_key[(latest_key.len() - TIMESTAMP_SIZE)..].try_into()?);
         let mut total_stats: HashMap<RawEventKind, (u64, u64)> = HashMap::new();
+        let mut channel_totals: HashMap<RawEventKind, ChannelTotal> = HashMap::new();
+        let mut undivided = false;
 
         // Collect statistics formed at the same timestamp as the most recent statistics into a HashMap.
         for (idx, (key, value)) in iter_next_values.iter().enumerate() {
             let compare_key_timestamp =
                 i64::from_be_bytes(key[(key.len() - TIMESTAMP_SIZE)..].try_into()?);
             if latest_key_timestamp == compare_key_timestamp {
-                for (record, count, size) in &value.stats {
-                    if allowed_raw_event_kinds.contains(record) {
-                        let (stats_count, stats_size) = total_stats.entry(*record).or_default();
-                        *stats_count = stats_count
-                            .checked_add(*count)
-                            .ok_or_else(|| anyhow!("statistics count overflow for {record:?}"))?;
-                        *stats_size = stats_size
-                            .checked_add(*size)
-                            .ok_or_else(|| anyhow!("statistics size overflow for {record:?}"))?;
+                if let Some(channels) = channels {
+                    undivided |= is_undivided(value);
+                    add_channel_counts(
+                        &mut channel_totals,
+                        value,
+                        channels,
+                        allowed_raw_event_kinds,
+                    )?;
+                } else {
+                    for (record, count, size) in &value.stats {
+                        if allowed_raw_event_kinds.contains(record) {
+                            let (stats_count, stats_size) = total_stats.entry(*record).or_default();
+                            *stats_count = stats_count.checked_add(*count).ok_or_else(|| {
+                                anyhow!("statistics count overflow for {record:?}")
+                            })?;
+                            *stats_size = stats_size.checked_add(*size).ok_or_else(|| {
+                                anyhow!("statistics size overflow for {record:?}")
+                            })?;
+                        }
                     }
                 }
                 next_candidate.push(idx);
@@ -485,10 +634,12 @@ where
             }
             stats_detail_vec.push(stats_detail);
         }
+        stats_detail_vec.extend(channel_details(channel_totals, latest_stats.period));
 
         stats_info_vec.push(StatisticsInfo {
             timestamp: latest_key_timestamp.into(),
             detail: stats_detail_vec.clone(),
+            undivided,
         });
         stats_detail_vec.clear();
 
@@ -517,6 +668,77 @@ where
     })
 }
 
+/// Returns whether the record has traffic that was not divided by capture
+/// channel.
+fn is_undivided(statistics: &Statistics) -> bool {
+    statistics.channels.is_empty()
+        && statistics
+            .stats
+            .iter()
+            .any(|&(_, count, size)| count > 0 || size > 0)
+}
+
+/// Adds the counts of the given capture channels in the record to `totals`.
+fn add_channel_counts(
+    totals: &mut HashMap<RawEventKind, ChannelTotal>,
+    statistics: &Statistics,
+    channels: &ChannelSet,
+    allowed_raw_event_kinds: &HashSet<RawEventKind>,
+) -> Result<()> {
+    let counts = statistics
+        .channels
+        .iter()
+        .filter(|channel| channels.contains(&(channel.input_port.as_str(), channel.channel_vlan)))
+        .flat_map(|channel| &channel.counts)
+        .filter(|count| allowed_raw_event_kinds.contains(&count.kind));
+    for count in counts {
+        let kind = count.kind;
+        let total = totals.entry(kind).or_default();
+        for (sum, value, name) in [
+            (&mut total.events, count.events, "record count"),
+            (&mut total.packets, count.packets, "packet count"),
+            (&mut total.bytes, count.bytes, "size"),
+        ] {
+            *sum = sum
+                .checked_add(value)
+                .ok_or_else(|| anyhow!("statistics {name} overflow for {kind:?}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns the values of the kinds that have a count.
+fn channel_details(
+    totals: HashMap<RawEventKind, ChannelTotal>,
+    period: u16,
+) -> impl Iterator<Item = StatisticsDetail> {
+    totals
+        .into_iter()
+        .filter(|(_, total)| (total.events, total.packets, total.bytes) != (0, 0, 0))
+        .map(move |(kind, total)| channel_detail(kind, &total, period))
+}
+
+/// Returns the values of one kind over capture channels, which are packets for
+/// `Statistics` and records for every other kind.
+fn channel_detail(kind: RawEventKind, total: &ChannelTotal, period: u16) -> StatisticsDetail {
+    let (eps, count) = if kind == RawEventKind::Statistics {
+        (0.0, total.packets)
+    } else {
+        (calculate_ps(period, total.events.into()), total.events)
+    };
+    StatisticsDetail {
+        protocol: format!("{kind:?}"),
+        bps: Some(calculate_ps(
+            period,
+            <u128 as From<u64>>::from(total.bytes) * BYTE_TO_BIT,
+        )),
+        pps: Some(calculate_ps(period, total.packets.into())),
+        eps: Some(eps),
+        count: Some(StringNumberU64(count)),
+        size: Some(StringNumberU64(total.bytes)),
+    }
+}
+
 fn convert_to_stats_allowed_type(input: &str) -> Result<RawEventKind> {
     let raw_event_kind = RawEventKind::from_str(input).unwrap_or_default();
     if STATS_ALLOWED_KINDS.contains(&raw_event_kind) {
@@ -538,6 +760,9 @@ fn calculate_ps(period: u16, len: u128) -> f64 {
     warn!("Failed to convert period/len to f64, using default value");
     0.0
 }
+
+#[cfg(test)]
+mod channel_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1377,7 +1602,7 @@ mod tests {
                     .peekable(),
             ];
             let allowed = STATS_ALLOWED_KINDS.into_iter().collect();
-            let error = gen_statistics(&mut iters, "src1", false, &allowed).unwrap_err();
+            let error = gen_statistics(&mut iters, "src1", false, &allowed, None).unwrap_err();
             assert_eq!(error.message, "failed to read statistics");
             assert!(logs.contents().contains("not yet supported in iterators"));
         }
@@ -1405,7 +1630,7 @@ mod tests {
             .collect();
         let allowed = STATS_ALLOWED_KINDS.into_iter().collect();
 
-        let stats = gen_statistics(&mut iters, "src1", true, &allowed).unwrap();
+        let stats = gen_statistics(&mut iters, "src1", true, &allowed, None).unwrap();
         assert_eq!(stats.stats.len(), 1);
         assert_eq!(stats.stats[0].detail[0].count, Some(StringNumberU64(120)));
         assert_eq!(stats.stats[0].detail[0].size, Some(StringNumberU64(240)));
@@ -1420,8 +1645,14 @@ mod tests {
         >::new();
         let allowed_raw_event_kinds = STATS_ALLOWED_KINDS.into_iter().collect::<HashSet<_>>();
 
-        let stats = gen_statistics(&mut stats_iters, "src1", false, &allowed_raw_event_kinds)
-            .expect("gen_statistics should succeed with empty iter");
+        let stats = gen_statistics(
+            &mut stats_iters,
+            "src1",
+            false,
+            &allowed_raw_event_kinds,
+            None,
+        )
+        .expect("gen_statistics should succeed with empty iter");
 
         assert!(stats.stats.is_empty());
     }
@@ -1458,8 +1689,14 @@ mod tests {
         let mut stats_iters = vec![iter];
         let allowed_raw_event_kinds = STATS_ALLOWED_KINDS.into_iter().collect::<HashSet<_>>();
 
-        let stats = gen_statistics(&mut stats_iters, "src1", false, &allowed_raw_event_kinds)
-            .expect("gen_statistics should succeed");
+        let stats = gen_statistics(
+            &mut stats_iters,
+            "src1",
+            false,
+            &allowed_raw_event_kinds,
+            None,
+        )
+        .expect("gen_statistics should succeed");
 
         let expected_timestamps = [ts2, ts1];
         assert_eq!(stats.stats.len(), expected_timestamps.len());
@@ -1506,7 +1743,7 @@ mod tests {
                 .map(|core| get_statistics_iter(&store, core, "src1", None).peekable())
                 .collect();
             let allowed = STATS_ALLOWED_KINDS.into_iter().collect::<HashSet<_>>();
-            let result = gen_statistics(&mut iters, "src1", false, &allowed);
+            let result = gen_statistics(&mut iters, "src1", false, &allowed, None);
             if let Some(message) = expected_error {
                 assert!(result.unwrap_err().message.contains(message));
             } else {
@@ -1620,6 +1857,7 @@ mod tests {
                         "stats": [
                             {
                                 "timestamp": "1702272566",
+                                "undivided": false,
                                 "detail": [
                                     {
                                         "protocol": "Statistics",
@@ -1697,6 +1935,7 @@ mod tests {
                         "stats": [
                             {
                                 "timestamp": "1702272560",
+                                "undivided": false,
                                 "detail": [
                                     {
                                         "protocol": "Statistics",
@@ -1715,6 +1954,7 @@ mod tests {
                         "stats": [
                             {
                                 "timestamp": "1702272560",
+                                "undivided": false,
                                 "detail": [
                                     {
                                         "protocol": "Statistics",
@@ -1733,6 +1973,7 @@ mod tests {
                         "stats": [
                             {
                                 "timestamp": "1702272560",
+                                "undivided": false,
                                 "detail": [
                                     {
                                         "protocol": "Statistics",

@@ -17,7 +17,7 @@ use crate::graphql::{
 use crate::storage::RawEventStore;
 
 mod capture_origins;
-mod filter;
+pub(in crate::graphql) mod filter;
 pub(crate) mod ndp;
 mod network_session;
 pub(crate) mod record_format;

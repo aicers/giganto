@@ -634,8 +634,85 @@ In JSON, `channels` is an array of objects with `input_port`, `channel_vlan` and
 An untagged channel is an entry whose `channel_vlan` is `null`. An empty list
 means that the totals were not divided by channel; it is `[]` in JSON. In CSV,
 `channels` is the last column and holds the same JSON array, or `-` when it is
-empty. The GraphQL `statistics` query does not expose `channels`, and its result
-does not depend on it.
+empty. The GraphQL `statistics` query reads it only when it is asked for the
+[traffic of capture channels](#traffic-of-capture-channels).
+
+## Traffic of capture channels
+
+With `channels`, the `statistics` query returns the traffic of the listed capture
+channels only, taken from the `channels` of the statistics records instead of
+`stats`:
+
+```graphql
+{
+  statistics(
+    sensors: ["sensor-1", "sensor-2"]
+    time: { start: "2026-12-20T00:00:00Z", end: "2026-12-27T00:00:00Z" }
+    channels: [
+      { sensor: "sensor-1", inputPort: "0000:3b:00.0", channelVlan: 100 }
+      { sensor: "sensor-2", inputPort: "0000:3b:00.0" }
+    ]
+  ) {
+    sensor
+    stats {
+      timestamp
+      undivided
+      detail { protocol bps pps eps count size }
+    }
+  }
+}
+```
+
+When `channels` is `null` or left out, the query returns the totals in `stats`,
+and neither the rules nor the values below apply.
+
+- A listed channel matches when both `inputPort` and `channelVlan` are equal. A
+  `channelVlan` that is `null` or left out means no channel tag, not any.
+- 4095 is a value like any other. Under it, a sensor collects the channels of a
+  port that it does not count one by one, so they are included only when 4095 is
+  listed.
+- For each sensor, the counts of its listed channels are added up, over all cores
+  with a record of the same time. A channel listed twice counts once. The result
+  stays divided by sensor; sensors are never added together.
+- Only the sensors in `sensors` are read, and an entry for another sensor has no
+  effect. A sensor in `sensors` without a listed channel has an empty `stats`, so
+  an empty list gives every sensor an empty `stats`.
+- `protocols` limits the kinds, as it does without `channels`. Kinds are never
+  added together, because one session can be counted both as `Conn` and, for
+  example, as `Http`.
+- `time` needs both `start` and `end`, and they may be at most 7 days apart.
+  Otherwise the query is refused with an error that says so. Without `time`, only
+  the latest time of each sensor is returned, which is the time of its latest
+  record, whether or not the listed channels had traffic then.
+
+The kind `Statistics` stands for all packets received on the channels. The other
+kinds count the records made and the packets and bytes they cover:
+
+| Field | `Statistics` | Every other kind |
+| --- | --- | --- |
+| `bps` | Bits per second | Bits per second |
+| `pps` | Packets per second | Packets per second |
+| `eps` | 0 | Records per second |
+| `count` | Packets | Records |
+| `size` | Bytes | Bytes |
+
+The rates are averages over the period of the records, usually 10 minutes. A rate
+that depends on the period is `null` when the sensor reported the period as 0,
+which means that it is not known.
+
+A session is counted when its record is made. The whole traffic of a long session
+therefore falls into the 10 minutes in which it ended, and the rates of a kind
+other than `Statistics` can be far above what the channel carried at that time.
+
+A sensor with a listed channel has an entry in `stats` for every time at which it
+has a record. `detail` leaves out the kinds without a count, and is empty when the
+listed channels had no traffic. A time without an entry is one without records.
+
+`undivided` is `true` when a record of that time has traffic but was not divided
+by channel. The traffic of that record is not in `detail`, which may then lack
+traffic of the listed channels. A record without any traffic does not set
+`undivided`, and `protocols` has no influence on it. Without `channels`,
+`undivided` is always `false`.
 
 ## DNS, DHCP and RADIUS records
 
