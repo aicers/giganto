@@ -474,11 +474,7 @@ async fn handle_connection(
             )
             .await
             {
-                if queues.is_slow() {
-                    debug!("{error_label} ended after closing a slow subscriber: {e:#}");
-                } else {
-                    error!("{error_label} failed: {e:#}");
-                }
+                log_publish_task_error(&queues, &error_label, &e);
             }
         }
     });
@@ -562,11 +558,7 @@ async fn handle_connection(
                             request_token,
                         ) => {
                             if let Err(e) = result {
-                                if queues.is_slow() {
-                                    debug!("{error_label} ended after closing a slow subscriber: {e:#}");
-                                } else {
-                                    error!("{error_label} failed: {e:#}");
-                                }
+                                log_publish_task_error(&queues, &error_label, &e);
                             }
                         }
                     }
@@ -582,6 +574,15 @@ async fn handle_connection(
                 }
             },
         }
+    }
+}
+
+/// Reports task errors at debug level after a slow-subscriber close.
+fn log_publish_task_error(queues: &ConnectionQueue, label: &str, error: &anyhow::Error) {
+    if queues.is_slow() {
+        debug!("{label} ended after closing a slow subscriber: {error:#}");
+    } else {
+        error!("{label} failed: {error:#}");
     }
 }
 
@@ -671,13 +672,7 @@ async fn request_stream(
                             )
                             .await
                             {
-                                if queues.is_slow() {
-                                    debug!(
-                                        "{error_label} ended after closing a slow subscriber: {e:#}"
-                                    );
-                                } else {
-                                    error!("{error_label} failed: {e:#}");
-                                }
+                                log_publish_task_error(&queues, &error_label, &e);
                             }
                         });
                         // The handle is dropped: the subscription reports its
@@ -709,13 +704,7 @@ async fn request_stream(
                             )
                             .await
                             {
-                                if queues.is_slow() {
-                                    debug!(
-                                        "{error_label} ended after closing a slow subscriber: {e:#}"
-                                    );
-                                } else {
-                                    error!("{error_label} failed: {e:#}");
-                                }
+                                log_publish_task_error(&queues, &error_label, &e);
                             }
                         });
                         // Dropped and logged for the same reasons as the

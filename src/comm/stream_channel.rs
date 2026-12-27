@@ -739,6 +739,36 @@ mod connection_tests {
         ConnectionQueue::with_limits("queue-test-client".to_string(), None, limit, 128, 64)
     }
 
+    #[test]
+    fn filtering_queue_logs_preserves_accounting_and_cleanup() {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_writer(std::io::sink)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let queues = budget(128);
+            let (generator, _receiver) = queues.channel("filtered-tsg".to_string(), false);
+            generator.send(Vec::new()).unwrap();
+            generator.send(Vec::new()).unwrap();
+            queues.report();
+            assert_eq!(queues.state().time_series_bytes, 128);
+            assert_eq!(queues.state().time_series_peak, 128);
+            assert_eq!(queues.state().interval_peak, 128);
+            assert!(!queues.is_slow());
+            queues.finish();
+            assert_eq!(queues.state().time_series_bytes, 0);
+            assert!(queues.state().subscriptions.is_empty());
+
+            let queues = budget(64);
+            let (engine, _receiver) = queues.channel("filtered-engine".to_string(), true);
+            engine.send(Vec::new()).unwrap();
+            assert!(engine.send(Vec::new()).is_err());
+            assert!(queues.is_slow());
+            assert_eq!(queues.state().semi_bytes, 0);
+            assert!(queues.state().subscriptions.is_empty());
+        });
+    }
+
     #[tokio::test]
     async fn subscriptions_share_a_byte_limit_and_overflow_discards_every_queue() {
         let queues = budget(200);

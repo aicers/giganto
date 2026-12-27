@@ -12592,6 +12592,77 @@ async fn endpoint_notifications_after_a_slow_close_log_closed_channels_at_debug(
     );
 }
 
+#[test]
+fn publish_task_errors_use_debug_only_after_a_slow_subscriber_close() {
+    use crate::comm::stream_channel::ConnectionQueue;
+
+    let (logs, _guard) = start_leveled_log_capture();
+    let queues = ConnectionQueue::with_limits("task-error-client".to_string(), None, 64, 128, 64);
+    let (sender, _receiver) = queues.channel("engine".to_string(), true);
+    let error = anyhow::anyhow!("connection closed").context("range request interrupted");
+    let label = "publish-request-task-error-client";
+
+    super::log_publish_task_error(&queues, label, &error);
+    let errors = captured_lines_at(&logs, "ERROR");
+    assert_eq!(errors.len(), 1);
+    assert!(errors.first().unwrap().contains(label));
+    assert!(
+        errors
+            .first()
+            .unwrap()
+            .contains("range request interrupted: connection closed")
+    );
+    assert_eq!(captured_lines_at(&logs, "DEBUG"), Vec::<String>::new());
+
+    sender.send(Vec::new()).unwrap();
+    assert!(sender.send(Vec::new()).is_err());
+    super::log_publish_task_error(&queues, label, &error);
+    assert_eq!(captured_lines_at(&logs, "ERROR"), errors);
+    let debug = captured_lines_at(&logs, "DEBUG");
+    assert_eq!(debug.len(), 1);
+    let line = debug.first().unwrap();
+    assert!(line.contains(label));
+    assert!(line.contains("ended after closing a slow subscriber"));
+    assert!(line.contains("range request interrupted: connection closed"));
+}
+
+#[tokio::test]
+async fn finishing_the_queue_ends_a_waiting_forwarder_with_the_connection_open() {
+    use crate::comm::stream_channel::ConnectionQueue;
+
+    let RangeStream {
+        mut send,
+        client_conn,
+        _server_conn: server_conn,
+        _server_endpoint,
+        _client_endpoint: client_endpoint,
+    } = setup_range_stream("finished.subscriber.queue").await;
+    let queues = ConnectionQueue::with_limits("finished-client".to_string(), None, 64, 128, 64);
+    let (sender, mut receiver) = queues.channel("finished-engine".to_string(), true);
+    let token = CancellationToken::new();
+    {
+        let forward = super::forward_realtime_records(
+            &mut send,
+            &mut receiver,
+            &server_conn,
+            &token,
+            "finished-engine",
+        );
+        tokio::pin!(forward);
+        assert!(futures_util::poll!(&mut forward).is_pending());
+        queues.finish();
+        tokio::time::timeout(StdDuration::from_secs(5), forward)
+            .await
+            .expect("queue cleanup must wake the forwarding task");
+    }
+    assert!(!token.is_cancelled());
+    assert!(server_conn.close_reason().is_none());
+    assert!(sender.send(Vec::new()).is_err());
+    assert_eq!(sender.pending(), 0);
+    client_conn.close(0_u32.into(), b"queue_finish_done");
+    client_endpoint.wait_idle().await;
+}
+
 #[tokio::test]
 async fn slow_close_cancels_replay_and_frees_its_realtime_queue() {
     const ID: u32 = 220_301;
