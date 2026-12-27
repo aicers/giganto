@@ -20,15 +20,15 @@ GraphQL 서버는 `https://<HOST>:<PORT>/graphql/playground`로 접속 가능합
 호환되지 않으므로 마이그레이션이나 대체 디코딩 없이 재설치합니다. Giganto는 값을
 받은 그대로 저장하고 반환하며, 계산하거나 보정하거나 검증하지 않습니다.
 
-아래 필드는 종류별 조회, `networkRawEvents`, 클러스터 피어로 전달된 조회에서 모두
-제공합니다. JSON 내보내기는 레코드의 필드명을 snake_case로 사용합니다. CSV
+아래 필드는 종류별 조회, `networkRawEvents`, `networkSession`, 클러스터 피어로
+전달된 조회에서 모두 제공합니다. JSON 내보내기는 레코드의 필드명을 snake_case로 사용합니다. CSV
 내보내기는 클라이언트의 레코드 텍스트 형식에 값을 열로 추가하며, 없는 값, 빈
 문자열, 빈 목록은 모두 `-`입니다.
 
-여섯 종류의 레코드에는 조회와 JSON 내보내기에 넣지 않는 값도 있습니다. FTP와 NFS는
-같은 연결의 레코드 가운데 몇 번째인지를, DCE/RPC(컨텍스트와 요청), LDAP, MQTT,
-HTTP는 목록 끝에서 빠진 항목의 수를 담습니다. 스트림 구독자는 이 값을 레코드의
-필드로 받습니다. 0.42와 0.43이 저장한 레코드에서는 번호가 1, 수가 0입니다.
+FTP와 NFS 레코드는 같은 연결의 레코드 가운데 몇 번째인지를 담습니다.
+DCE/RPC(컨텍스트와 요청), LDAP, MQTT, HTTP는 목록 끝에서 빠진 항목의 수를
+담습니다. 조회, JSON 내보내기, 스트림 구독자는 이 값을 그대로 받습니다.
+0.42와 0.43이 저장한 레코드에서는 번호가 1, 수가 0입니다.
 
 CSV 내보내기와 Publish 범위 조회 응답의 행은 저장 시각과 센서 뒤에 giganto-client
 0.43.0이 그 레코드에 쓰는 열을 그대로 가집니다. 따라서 위의 값도 마지막 세 열 바로
@@ -488,6 +488,11 @@ Community ID가 없으므로 `communityId`와 일치하지 않고 어떤 탐지�
 | `ConnRawEvent` | `origMissedBytes`, `respMissedBytes` | `StringNumberU64!` |
 | `TlsRawEvent` | `ja4` | `String!` |
 | `HttpRawEvent` | `fileSha256` | `[String!]!` |
+| `FtpRawEvent`, `NfsRawEvent` | `part` | `StringNumberU32!` |
+| `DceRpcRawEvent` | `omittedContexts`, `omittedRequests` | `StringNumberU64!` |
+| `LdapRawEvent` | `omittedOperations` | `StringNumberU64!` |
+| `MqttRawEvent` | `omittedSubscriptions` | `StringNumberU64!` |
+| `HttpRawEvent` | `omittedFiles` | `StringNumberU64!` |
 | `FtpCommandRawEvent` | `time` | `DateTime!` |
 | `FtpCommandRawEvent` | `fileSha256`, `user` | `String!` |
 | `FtpRawEvent` | `logins` | `[FtpLogin!]!` |
@@ -503,6 +508,23 @@ Community ID가 없으므로 `communityId`와 일치하지 않고 어떤 탐지�
 | `DhcpRawEvent` | `optionCodes` | `[Int!]!` |
 | `DhcpRawEvent` | `maxMsgSize` | `Int` |
 
+- `part`는 1부터 시작합니다. 하나의 FTP 또는 NFS 연결에 여러 레코드가 있을 수
+  있으며, 각 레코드는 자기 구간의 시간, 수, 목록만 담습니다. 연결 수를 셀 때는
+  `part`가 1인 레코드만 셉니다. 알 수 없는 값도 1입니다. 이 두 종류의
+  `startTime`은 이 레코드의 첫 패킷 시각이고, `duration`은 첫 패킷부터 마지막
+  패킷까지의 나노초이며, 패킷 수와 바이트 수는 이 레코드의 값입니다.
+  FTP의 `user`와 `password`는 이 구간에서 마지막으로 보낸 값이며, 없으면 빈
+  문자열입니다.
+- `omittedContexts`와 `omittedRequests`는 DCE/RPC의 `context`와 `request`에서
+  마지막 항목 뒤에 빠진 항목의 수를 각각 셉니다. 요청이 `context`에 없는
+  컨텍스트 ID를 가리킬 수도 있습니다.
+- `omittedOperations`는 LDAP의 `opcode`, `result`, `diagnosticMessage`,
+  `object`, `argument`, `times` 끝에서 빠진 항목의 수입니다.
+  `omittedSubscriptions`는 MQTT의 `subscribe`, `subackReason`에,
+  `omittedFiles`는 HTTP의 `filenames`, `mimeTypes`, `fileSha256`에 같은 의미로
+  적용됩니다. 수를 공유하는 목록들은 같은 위치에서 끝나므로 항목 간 대응이
+  유지됩니다. 0은 끝에서 빠진 항목이 없다는 뜻이며, 생산자가 트래픽의 모든
+  항목을 목록에 담았다는 뜻은 아닙니다.
 - 연결의 `continued`는 이 TCP 레코드가 유휴 타이머로 닫힌 같은 연결의 이전
   레코드를 이어받으면 `true`입니다. 알 수 없으면 `false`입니다.
 - `origMissedBytes`, `respMissedBytes`는 양쪽이 보낸 바이트 중 센서가 보지 못한
@@ -552,6 +574,13 @@ JSON 내보내기에서 정수는 숫자이고, 시각은 `start_time`처럼 나
 `framed_ipv6_prefixes`, `framed_interface_id`는 GraphQL과 같은 텍스트입니다. 없는
 선택 값은 `null`, 빈 목록은 `[]`, 빈 문자열은 `""`입니다. 새 키는 기존 키 뒤,
 수집 지점의 세 키 앞에 옵니다.
+
+`part`, `omitted_contexts`, `omitted_requests`, `omitted_operations`,
+`omitted_subscriptions`, `omitted_files` 키는 숫자이며, 기존 키 뒤와 수집 지점의
+마지막 세 키 앞에 옵니다. FTP의 JSON에서는 `part`가 `omitted_logins` 뒤에 오고,
+CSV에서는 클라이언트 형식대로 `logins`, `omitted_logins` 앞에 옵니다. 기존 CSV
+열의 위치는 그대로입니다. 범위 응답을 받는 클라이언트는 열의 수를 세므로,
+같은 giganto-client 0.43.0 릴리스를 사용하는 클라이언트와 함께 배포해야 합니다.
 
 ### SMB
 

@@ -279,6 +279,7 @@ query NetworkRawEvents(
           acceptLanguage
           pragma
           fileSha256
+          omittedFiles
           inputPort
           channelVlan
           vlan
@@ -409,6 +410,8 @@ query NetworkRawEvents(
             reason
           }
           request
+          omittedContexts
+          omittedRequests
           inputPort
           channelVlan
           vlan
@@ -449,6 +452,7 @@ query NetworkRawEvents(
             replyCode
           }
           omittedLogins
+          part
           inputPort
           channelVlan
           vlan
@@ -472,6 +476,7 @@ query NetworkRawEvents(
           connackReason
           subscribe
           subackReason
+          omittedSubscriptions
           inputPort
           channelVlan
           vlan
@@ -497,6 +502,7 @@ query NetworkRawEvents(
           object
           argument
           times
+          omittedOperations
           inputPort
           channelVlan
           vlan
@@ -600,6 +606,7 @@ query NetworkRawEvents(
           respL2Bytes
           readFiles
           writeFiles
+          part
           inputPort
           channelVlan
           vlan

@@ -63,7 +63,7 @@ pub(crate) struct RecordCase {
     pub(crate) kind: &'static str,
     /// The query document sent to cluster peers.
     #[cfg(feature = "cluster")]
-    document: &'static str,
+    pub(super) document: &'static str,
     /// The export protocol, which is also the column family.
     pub(crate) protocol: &'static str,
     /// The sensor the records are stored under.
@@ -76,9 +76,9 @@ pub(crate) struct RecordCase {
 pub(crate) struct FieldCase {
     pub(crate) record: RecordCase,
     /// The GraphQL selection of the fields.
-    selection: &'static str,
+    pub(super) selection: &'static str,
     /// The GraphQL value of each record.
-    nodes: Vec<Value>,
+    pub(super) nodes: Vec<Value>,
     /// The JSON export value of each record.
     pub(crate) rows: Vec<Value>,
     /// The JSON keys of the fields in order, after the last key they follow.
@@ -684,6 +684,109 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
         .collect()
 }
 
+/// Stores part numbers and trailing omission counts at distinct, unknown and
+/// maximum values. The text expectations also pin all preceding column positions.
+pub(crate) fn part_and_omission_cases(
+    db: &Database,
+    sensor: Option<&str>,
+    timestamp: i64,
+) -> Vec<FieldCase> {
+    let mut cases = Vec::new();
+    macro_rules! case {
+        ($record:ident $root:literal $file:literal $protocol:literal, $body:expr,
+         $previous:literal; $( $field:ident $name:literal: $values:expr ),+) => {{
+            let values = [$( $values ),+];
+            let records: Vec<_> = (0..3).map(|index| $record {
+                $( $field: $values[index], )+
+                ..$body
+            }).collect();
+            let mut stored = store_cases!(db, sensor, timestamp;
+                $record $root $file $protocol: records;
+            );
+            let record = stored.pop().unwrap();
+            let mut keys = vec![$previous];
+            keys.extend([$(stringify!($field)),+]);
+            let mut nodes = Vec::new();
+            let mut rows = Vec::new();
+            let mut columns = Vec::new();
+            for index in 0..3 {
+                nodes.push(json!({ $( $name: $values[index].to_string() ),+ }));
+                rows.push(json!({ $( stringify!($field): $values[index] ),+ }));
+                columns.push(values.iter().map(|values| values[index].to_string())
+                    .collect::<Vec<_>>().join("\t"));
+            }
+            // Every earlier column stays identical to the client's base record.
+            let base = $body.to_string();
+            let base_columns: Vec<_> = base.split('\t').collect();
+            let prefix_len = base_columns.len() - 3 - values.len()
+                - if $protocol == "ftp" { 2 } else { 0 };
+            for text in &record.texts {
+                assert!(text.split('\t').take(prefix_len)
+                    .eq(base_columns.iter().take(prefix_len).copied()), "{text}");
+            }
+            cases.push(FieldCase {
+                record, selection: concat!($( $name, " " ),+), nodes, rows, keys, columns,
+            });
+        }};
+    }
+    case!(Http "httpRawEvents" "http" "http", http_body(), "file_sha256";
+        omitted_files "omittedFiles": [17_u64, 0, u64::MAX]);
+    case!(DceRpc "dceRpcRawEvents" "dce_rpc" "dce rpc", dce_rpc_body(), "request";
+        omitted_contexts "omittedContexts": [23_u64, 0, u64::MAX],
+        omitted_requests "omittedRequests": [29_u64, 0, u64::MAX]);
+    case!(Ldap "ldapRawEvents" "ldap" "ldap", ldap_body(), "times";
+        omitted_operations "omittedOperations": [31_u64, 0, u64::MAX]);
+    case!(Mqtt "mqttRawEvents" "mqtt" "mqtt", mqtt_body(), "suback_reason";
+        omitted_subscriptions "omittedSubscriptions": [37_u64, 0, u64::MAX]);
+    case!(Nfs "nfsRawEvents" "nfs" "nfs", nfs_body(), "write_files";
+        part "part": [41_u32, 1, u32::MAX]);
+    case!(Ftp "ftpRawEvents" "ftp" "ftp", ftp_body(), "omitted_logins";
+        part "part": [43_u32, 1, u32::MAX]);
+    // FTP's client text puts part before logins; its JSON appends part after
+    // the already exposed login fields.
+    let ftp = cases.last_mut().unwrap();
+    ftp.columns = [43_u32, 1, u32::MAX]
+        .map(|part| format!("{part}\t-\t0"))
+        .to_vec();
+    cases
+}
+
+#[tokio::test]
+async fn part_numbers_and_omission_counts_are_returned_unchanged() {
+    let schema = schema_with_protocol_sensors();
+    for case in part_and_omission_cases(&schema.db, None, FIXED_TIME1_NANOS) {
+        assert_nodes(&schema, &case.record, case.selection, &case.nodes).await;
+    }
+}
+
+#[tokio::test]
+async fn ftp_address_and_port_query_returns_all_parts() {
+    let schema = schema_with_protocol_sensors();
+    let records = [1, 2, 3].map(|part| Ftp { part, ..ftp_body() });
+    store_records(&schema.db, "ftp", "ftp", FIXED_TIME1_NANOS, &records);
+    for root in ["ftpRawEvents", "networkRawEvents"] {
+        let selection = if root == "ftpRawEvents" {
+            "part"
+        } else {
+            "... on FtpRawEvent { part }"
+        };
+        let data = arp_query(&schema, &format!(r#"{{
+            {root}(filter: {{sensor: "ftp", origAddr: {{start: "192.168.4.76", end: "192.168.4.77"}},
+                respAddr: {{start: "31.3.245.133", end: "31.3.245.134"}},
+                origPort: {{start: 46378, end: 46379}}, respPort: {{start: 80, end: 81}} }}) {{
+                edges {{ node {{ {selection} }} }}
+            }}
+        }}"#)).await;
+        let parts: Vec<_> = data[root]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["node"]["part"].clone())
+            .collect();
+        assert_eq!(parts, vec![json!("1"), json!("2"), json!("3")]);
+    }
+}
+
 /// Returns the GraphQL origin of the two records `origin_cases` stores.
 fn origin_nodes() -> Vec<Value> {
     vec![
@@ -742,6 +845,7 @@ async fn network_records_serve_their_new_fields() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn new_network_fields_have_the_documented_types() {
     let schema = schema_with_protocol_sensors();
     let origin = [
@@ -764,12 +868,31 @@ async fn new_network_fields_have_the_documented_types() {
             ],
         ),
         ("TlsRawEvent", vec![("ja4", "String!")]),
-        ("HttpRawEvent", vec![("fileSha256", "[String!]!")]),
+        (
+            "HttpRawEvent",
+            vec![
+                ("fileSha256", "[String!]!"),
+                ("omittedFiles", "StringNumberU64!"),
+            ],
+        ),
+        ("NfsRawEvent", vec![("part", "StringNumberU32!")]),
+        (
+            "DceRpcRawEvent",
+            vec![
+                ("omittedContexts", "StringNumberU64!"),
+                ("omittedRequests", "StringNumberU64!"),
+            ],
+        ),
+        (
+            "MqttRawEvent",
+            vec![("omittedSubscriptions", "StringNumberU64!")],
+        ),
         (
             "FtpRawEvent",
             vec![
                 ("logins", "[FtpLogin!]!"),
                 ("omittedLogins", "StringNumberU64!"),
+                ("part", "StringNumberU32!"),
             ],
         ),
         (
@@ -789,7 +912,13 @@ async fn new_network_fields_have_the_documented_types() {
             ],
         ),
         ("SmtpRawEvent", vec![("messageSha256", "String!")]),
-        ("LdapRawEvent", vec![("times", "[DateTime!]!")]),
+        (
+            "LdapRawEvent",
+            vec![
+                ("times", "[DateTime!]!"),
+                ("omittedOperations", "StringNumberU64!"),
+            ],
+        ),
         (
             "RadiusRawEvent",
             vec![
@@ -879,6 +1008,14 @@ async fn relayed_queries_return_the_new_fields() {
             .map(|case| (case, origin_nodes()))
             .collect();
     for field_case in field_cases(&local.db, Some(SENSOR), FIXED_TIME1_NANOS + 10) {
+        let (_, nodes) = cases
+            .iter_mut()
+            .find(|(case, _)| case.kind == field_case.record.kind)
+            .unwrap();
+        nodes.extend(field_case.nodes);
+    }
+
+    for field_case in part_and_omission_cases(&local.db, Some(SENSOR), FIXED_TIME1_NANOS + 30) {
         let (_, nodes) = cases
             .iter_mut()
             .find(|(case, _)| case.kind == field_case.record.kind)

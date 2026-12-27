@@ -303,6 +303,7 @@ query NetworkSession(
         acceptLanguage
         pragma
         fileSha256
+        omittedFiles
         inputPort
         channelVlan
         vlan
@@ -433,6 +434,8 @@ query NetworkSession(
           reason
         }
         request
+        omittedContexts
+        omittedRequests
         inputPort
         channelVlan
         vlan
@@ -473,6 +476,7 @@ query NetworkSession(
           replyCode
         }
         omittedLogins
+        part
         inputPort
         channelVlan
         vlan
@@ -496,6 +500,7 @@ query NetworkSession(
         connackReason
         subscribe
         subackReason
+        omittedSubscriptions
         inputPort
         channelVlan
         vlan
@@ -521,6 +526,7 @@ query NetworkSession(
         object
         argument
         times
+        omittedOperations
         inputPort
         channelVlan
         vlan
@@ -624,6 +630,7 @@ query NetworkSession(
         respL2Bytes
         readFiles
         writeFiles
+        part
         inputPort
         channelVlan
         vlan

@@ -17,7 +17,10 @@ use crate::{
     graphql::{
         network::tests::{
             dce_rpc_body, ftp_body, http_body, ldap_body, mqtt_body, nfs_body,
-            record_format::{RecordCase, field_cases, origin_cases, schema_with_protocol_sensors},
+            record_format::{
+                RecordCase, field_cases, origin_cases, part_and_omission_cases,
+                schema_with_protocol_sensors,
+            },
         },
         tests::TestSchema,
     },
@@ -64,27 +67,29 @@ async fn every_network_export_ends_with_the_origin() {
 
 #[tokio::test]
 async fn network_exports_contain_the_new_fields() {
-    let schema = schema_with_protocol_sensors();
-    let timestamp = test_event_timestamp_nanos();
-    for case in field_cases(&schema.db, None, timestamp) {
-        let protocol = case.record.protocol;
-        let lines = export_case(&schema, &case.record, timestamp).await;
-        for ((line, expected), (text, columns)) in lines
-            .iter()
-            .zip(&case.rows)
-            .zip(case.record.texts.iter().zip(&case.columns))
-        {
-            let value: Value = serde_json::from_str(line).unwrap();
-            for (key, expected) in expected.as_object().unwrap() {
-                assert_eq!(&value[key], expected, "{protocol} {key}");
+    for make_cases in [field_cases, part_and_omission_cases] {
+        let schema = schema_with_protocol_sensors();
+        let timestamp = test_event_timestamp_nanos();
+        for case in make_cases(&schema.db, None, timestamp) {
+            let protocol = case.record.protocol;
+            let lines = export_case(&schema, &case.record, timestamp).await;
+            for ((line, expected), (text, columns)) in lines
+                .iter()
+                .zip(&case.rows)
+                .zip(case.record.texts.iter().zip(&case.columns))
+            {
+                let value: Value = serde_json::from_str(line).unwrap();
+                for (key, expected) in expected.as_object().unwrap() {
+                    assert_eq!(&value[key], expected, "{protocol} {key}");
+                }
+                let mut keys = case.keys.clone();
+                keys.extend(["input_port", "channel_vlan", "vlan"]);
+                assert_keys_in_order(line, &keys);
+                assert!(
+                    text.ends_with(&format!("\t{columns}\t-\t-\t-")),
+                    "{protocol}: {text}"
+                );
             }
-            let mut keys = case.keys.clone();
-            keys.extend(["input_port", "channel_vlan", "vlan"]);
-            assert_keys_in_order(line, &keys);
-            assert!(
-                text.ends_with(&format!("\t{columns}\t-\t-\t-")),
-                "{protocol}: {text}"
-            );
         }
     }
 }
@@ -203,16 +208,16 @@ async fn ftp_export_writes_the_attempts_before_the_origin() {
     let lines = export_case(&schema, &case.record, timestamp).await;
     let ends = [
         concat!(
-            r#"{"time":0,"user":"","reply_code":""}],"omitted_logins":18446744073709551615,"#,
+            r#"{"time":0,"user":"","reply_code":""}],"omitted_logins":18446744073709551615,"part":1,"#,
             r#""input_port":"","channel_vlan":null,"vlan":null}"#
         ),
-        r#"],"logins":[],"omitted_logins":0,"input_port":"","channel_vlan":null,"vlan":null}"#,
+        r#"],"logins":[],"omitted_logins":0,"part":1,"input_port":"","channel_vlan":null,"vlan":null}"#,
         concat!(
             r#"],"logins":[{"time":1700000000123456789,"#,
             r#""user":"a,\"b\" 'c' (d),(e) 100%25\r\n\tx 한글","reply_code":"4,(2)%"}],"#,
-            r#""omitted_logins":1,"input_port":"","channel_vlan":null,"vlan":null}"#
+            r#""omitted_logins":1,"part":4294967295,"input_port":"","channel_vlan":null,"vlan":null}"#
         ),
-        r#"],"logins":[],"omitted_logins":3,"input_port":"","channel_vlan":null,"vlan":null}"#,
+        r#"],"logins":[],"omitted_logins":3,"part":1,"input_port":"","channel_vlan":null,"vlan":null}"#,
     ];
     assert_eq!(lines.len(), ends.len());
     for (line, end) in lines.iter().zip(ends) {

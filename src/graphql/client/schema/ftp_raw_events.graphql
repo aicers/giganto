@@ -60,6 +60,7 @@ query FtpRawEvents(
           replyCode
         }
         omittedLogins
+        part
         inputPort
         channelVlan
         vlan

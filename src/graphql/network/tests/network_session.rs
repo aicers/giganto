@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::filter::Peer;
 use super::{
     ndp::{KIND_NUMBERS, key},
-    record_format::{ftp_login_nodes, ftp_records},
+    record_format::{ftp_login_nodes, ftp_records, part_and_omission_cases},
     scan::nanos,
     session::{SEEDS, kind_number, store_kinds},
     *,
@@ -1345,5 +1345,100 @@ async fn a_sensor_without_a_node_has_no_session() {
             "scanLimitReached": false,
         });
         assert_eq!(ask(schema, unknown).await, expected);
+    }
+}
+
+/// Part numbers and independent trailing omission counts survive all three
+/// query paths, including the complete query documents used by cluster peers.
+#[tokio::test]
+async fn parts_and_omissions_are_the_same_from_every_query() {
+    let local = TestSchema::new();
+    let cases = part_and_omission_cases(&local.db, Some(SENSOR), BASE);
+    #[cfg(feature = "cluster")]
+    let peer = Peer::new(|db, sensor| {
+        part_and_omission_cases(db, Some(sensor), BASE);
+    })
+    .await;
+    let ids = [
+        ("http", CommunityId::community_id(&http_body(), 0)),
+        ("dce rpc", CommunityId::community_id(&dce_rpc_body(), 0)),
+        ("ldap", CommunityId::community_id(&ldap_body(), 0)),
+        ("mqtt", CommunityId::community_id(&mqtt_body(), 0)),
+        ("nfs", CommunityId::community_id(&nfs_body(), 0)),
+        ("ftp", CommunityId::community_id(&ftp_body(), 0)),
+    ];
+    for case in cases {
+        let id = ids
+            .iter()
+            .find(|(protocol, _)| *protocol == case.record.protocol)
+            .unwrap()
+            .1
+            .as_ref()
+            .unwrap();
+        for (schema, sensor) in [
+            (&local, SENSOR),
+            #[cfg(feature = "cluster")]
+            (&peer.local, Peer::SENSOR),
+            #[cfg(feature = "cluster")]
+            (&peer.relay, Peer::SENSOR),
+        ] {
+            let page = json!({ "filter": { "sensor": sensor }, "first": 100 });
+            let mut session = arguments(sensor, TCP, 0, ONE_DAY, NO_LIMIT);
+            session["communityId"] = json!(id);
+            session["origin"] = json!({ "inputPort": "", "channelVlan": null });
+            // A kind's document is selected only in a cluster build.
+            #[cfg(feature = "cluster")]
+            let kind_document = case.record.document.to_string();
+            #[cfg(not(feature = "cluster"))]
+            let kind_document = format!(
+                "query($filter: NetworkFilter!, $first: Int) {{ {}(filter: $filter, first: $first) {{ edges {{ node {{ {} }} }} }} }}",
+                case.record.root, case.selection
+            );
+            for (root, document, variables) in [
+                (case.record.root, kind_document.as_str(), page.clone()),
+                (
+                    "networkRawEvents",
+                    include_str!("../../client/schema/network_raw_events.graphql"),
+                    page,
+                ),
+                (
+                    "networkSession",
+                    include_str!("../../client/schema/network_session.graphql"),
+                    session,
+                ),
+            ] {
+                let response = schema
+                    .schema
+                    .execute(Request::new(document).variables(Variables::from_json(variables)))
+                    .await;
+                assert!(response.errors.is_empty(), "{root}: {:?}", response.errors);
+                let data = response.data.into_json().unwrap()[root].take();
+                let nodes: Vec<_> = if root == "networkSession" {
+                    data["records"].as_array().unwrap().iter().collect()
+                } else {
+                    data["edges"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|edge| &edge["node"])
+                        .collect()
+                };
+                let returned: Vec<Value> = nodes
+                    .into_iter()
+                    .filter(|node| {
+                        node.get("__typename")
+                            .is_none_or(|kind| kind.as_str() == Some(case.record.kind))
+                    })
+                    .map(|node| {
+                        case.selection
+                            .split_whitespace()
+                            .map(|name| (name.to_string(), node[name].clone()))
+                            .collect::<serde_json::Map<_, _>>()
+                            .into()
+                    })
+                    .collect();
+                assert_eq!(returned, case.nodes, "{root} {sensor} {}", case.record.kind);
+            }
+        }
     }
 }
