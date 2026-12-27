@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
+use std::sync::Arc;
 use std::{net::SocketAddr, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -62,7 +63,8 @@ use crate::comm::{
     ingest::{NetworkKey, implement::EventFilter},
     peer::{PeerIdents, PeerNameLookupError, Peers, peer_name_by_ip},
     stream_channel::{
-        DROPPED_RECORDS_WARNING_INTERVAL, StreamReceiver, StreamSender, stream_channel,
+        ConnectionQueue, DROPPED_RECORDS_WARNING_INTERVAL, QUEUE_REPORT_INTERVAL, StreamReceiver,
+        StreamSender,
     },
     stream_channel_key::StreamChannelKey,
 };
@@ -432,6 +434,13 @@ async fn handle_connection(
     log_connected_client(&cert_chain)?;
     let (service_name, sensor) = service_fqdn_from_cert(&cert_chain)?;
     let from_peer = service_name == GIGANTO_SERVICE;
+    let queues = ConnectionQueue::new(
+        connected_client_display_from_cert(&cert_chain)?,
+        connection.clone(),
+    );
+    let _queue_guard = queues.guard();
+    let mut queue_report = interval(QUEUE_REPORT_INTERVAL);
+    queue_report.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     let req_stream_name = format!("publish-req-stream-{sensor}-{remote}");
     let spawned = tracker.spawn(req_stream_name.clone(), {
@@ -445,9 +454,11 @@ async fn handle_connection(
         let peer_idents = peer_idents.clone();
         let tls_watch = tls_watch.clone();
         let stream_tracker = tracker.clone();
+        let queues = Arc::clone(&queues);
         move |token| async move {
             if let Err(e) = request_stream(
                 connection,
+                Arc::clone(&queues),
                 db,
                 send,
                 recv,
@@ -463,7 +474,11 @@ async fn handle_connection(
             )
             .await
             {
-                error!("{error_label} failed: {e:#}");
+                if queues.is_slow() {
+                    debug!("{error_label} ended after closing a slow subscriber: {e:#}");
+                } else {
+                    error!("{error_label} failed: {e:#}");
+                }
             }
         }
     });
@@ -493,8 +508,11 @@ async fn handle_connection(
             // delivers the close frame to every remaining connection at once.
             () = token.cancelled() => return Ok(()),
 
+            _ = queue_report.tick() => queues.report(),
+
             stream = connection.accept_bi()  => {
                 let stream = match stream {
+                    Err(_) if queues.is_slow() => return Ok(()),
                     Err(quinn::ConnectionError::ApplicationClosed { .. }) => {
                         info!("{service_name} has disconnected from publish");
                         return Ok(());
@@ -515,6 +533,7 @@ async fn handle_connection(
                 let peer_idents = peer_idents.clone();
                 let tls_watch = tls_watch.clone();
                 let request_tracker = tracker.clone();
+                let queues = Arc::clone(&queues);
                 let spawned = tracker.spawn(task_name.clone(), move |token| async move {
                     // Cancelled by drop, at the task level. Everything a
                     // request handler holds is a QUIC stream and a store
@@ -543,7 +562,11 @@ async fn handle_connection(
                             request_token,
                         ) => {
                             if let Err(e) = result {
-                                error!("{error_label} failed: {e:#}");
+                                if queues.is_slow() {
+                                    debug!("{error_label} ended after closing a slow subscriber: {e:#}");
+                                } else {
+                                    error!("{error_label} failed: {e:#}");
+                                }
                             }
                         }
                     }
@@ -578,6 +601,7 @@ fn log_connected_client(cert_chain: &[rustls::pki_types::CertificateDer<'_>]) ->
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn request_stream(
     connection: Connection,
+    queues: Arc<ConnectionQueue>,
     stream_db: Database,
     mut send: SendStream,
     mut recv: RecvStream,
@@ -609,6 +633,7 @@ async fn request_stream(
                 let conn = connection.clone();
                 let sensor = conn_sensor.clone();
                 let stream_direct_channels = stream_direct_channels.clone();
+                let queues = Arc::clone(&queues);
 
                 match stream_payload {
                     StreamRequestPayload::PcapExtraction { filter } => {
@@ -633,9 +658,10 @@ async fn request_stream(
                         let task_name = stream_task_name(Some(&conn_sensor), record_type, &request);
                         let error_label = task_name.clone();
                         let spawned = tracker.spawn(task_name.clone(), move |token| async move {
-                            if let Err(e) = process_stream(
+                            if let Err(e) = process_stream_with_queue(
                                 db,
                                 conn,
+                                Arc::clone(&queues),
                                 Some(sensor),
                                 None,
                                 record_type,
@@ -645,7 +671,13 @@ async fn request_stream(
                             )
                             .await
                             {
-                                error!("{error_label} failed: {e:#}");
+                                if queues.is_slow() {
+                                    debug!(
+                                        "{error_label} ended after closing a slow subscriber: {e:#}"
+                                    );
+                                } else {
+                                    error!("{error_label} failed: {e:#}");
+                                }
                             }
                         });
                         // The handle is dropped: the subscription reports its
@@ -664,9 +696,10 @@ async fn request_stream(
                         let task_name = stream_task_name(None, record_type, &request);
                         let error_label = task_name.clone();
                         let spawned = tracker.spawn(task_name.clone(), move |token| async move {
-                            if let Err(e) = process_stream(
+                            if let Err(e) = process_stream_with_queue(
                                 db,
                                 conn,
+                                Arc::clone(&queues),
                                 None,
                                 None,
                                 record_type,
@@ -676,7 +709,13 @@ async fn request_stream(
                             )
                             .await
                             {
-                                error!("{error_label} failed: {e:#}");
+                                if queues.is_slow() {
+                                    debug!(
+                                        "{error_label} ended after closing a slow subscriber: {e:#}"
+                                    );
+                                } else {
+                                    error!("{error_label} failed: {e:#}");
+                                }
                             }
                         });
                         // Dropped and logged for the same reasons as the
@@ -688,7 +727,7 @@ async fn request_stream(
                 }
             }
             Err(e) => {
-                if is_normal_stream_close(&e) {
+                if queues.is_slow() || is_normal_stream_close(&e) {
                     debug!("Publish stream request from {conn_sensor} ended: {e:#}");
                 } else {
                     error!("Publish stream request from {conn_sensor} failed: {e:#}");
@@ -923,6 +962,35 @@ pub(super) async fn get_pcap_conn_if_current_giganto_in_charge(
         .and_then(|connections| connections.last().cloned())
 }
 
+// Existing subscription tests drive a bare connection; supply its accounting
+// here while preserving the same arguments as their subscription requests.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+async fn process_stream<T: RequestStreamMessage>(
+    db: Database,
+    conn: Connection,
+    sensor: Option<String>,
+    kind: Option<String>,
+    record_type: RequestStreamRecord,
+    request_msg: T,
+    stream_direct_channels: StreamDirectChannels,
+    token: CancellationToken,
+) -> Result<()> {
+    let queues = ConnectionQueue::new("test subscriber".to_string(), conn.clone());
+    process_stream_with_queue(
+        db,
+        conn,
+        queues,
+        sensor,
+        kind,
+        record_type,
+        request_msg,
+        stream_direct_channels,
+        token,
+    )
+    .await
+}
+
 /// Runs one stream subscription against the store its record type lives in.
 ///
 /// Cancelled by explicit branches, never by drop: the subscription registers
@@ -936,9 +1004,10 @@ pub(super) async fn get_pcap_conn_if_current_giganto_in_charge(
 /// is what names the subscription they came from; logging them here would
 /// leave a reader unable to tell which of several live subscriptions failed.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-async fn process_stream<T>(
+async fn process_stream_with_queue<T>(
     db: Database,
     conn: Connection,
+    queues: Arc<ConnectionQueue>,
     sensor: Option<String>,
     kind: Option<String>,
     record_type: RequestStreamRecord,
@@ -955,6 +1024,7 @@ where
                 db.$store_fn()
                     .with_context(|| format!("Failed to open {} store", $store_name))?,
                 conn,
+                queues,
                 record_type,
                 request_msg,
                 sensor,
@@ -1163,7 +1233,7 @@ async fn refuse_stream(
 /// Notifies matching subscribers using a map protected by the caller's read guard.
 ///
 /// # Errors
-/// Returns an error if framing fails or a matching channel is closed.
+/// Returns an error if framing fails. Closed subscribers are skipped.
 pub(super) fn notify_direct_stream(
     network_key: &NetworkKey,
     raw_event: &[u8],
@@ -1177,7 +1247,7 @@ pub(super) fn notify_direct_stream(
         }
 
         let send_buf = direct_stream_frame(req_key, raw_event, timestamp, sensor)?;
-        sender.send(send_buf)?;
+        let _ = sender.send(send_buf);
     }
     Ok(())
 }
@@ -1190,10 +1260,15 @@ fn direct_stream_frame(
     sensor: &str,
 ) -> Result<Vec<u8>> {
     let raw_len = u32::try_from(raw_event.len())?.to_le_bytes();
-    let mut frame = Vec::new();
+    let sensor_bytes = if key.embeds_publisher_sensor_in_payload() {
+        Some(bincode::serialize(sensor)?)
+    } else {
+        None
+    };
+    let sensor_len = sensor_bytes.as_ref().map_or(0, |bytes| 4 + bytes.len());
+    let mut frame = Vec::with_capacity(8 + sensor_len + 4 + raw_event.len());
     frame.extend_from_slice(&timestamp.to_le_bytes());
-    if key.embeds_publisher_sensor_in_payload() {
-        let sensor_bytes = bincode::serialize(sensor)?;
+    if let Some(sensor_bytes) = sensor_bytes {
         frame.extend_from_slice(&u32::try_from(sensor_bytes.len())?.to_le_bytes());
         frame.extend_from_slice(&sensor_bytes);
     }
@@ -1232,7 +1307,11 @@ pub(super) async fn notify_endpoint_stream(
                 match direct_stream_frame(key, &record.value, record.timestamp, &record.sensor) {
                     Ok(frame) => {
                         if sender.send_bounded(frame, record_type).is_err() {
-                            warn!(?key, "Endpoint subscriber channel is closed; removing it");
+                            if sender.is_slow() {
+                                debug!(?key, "Endpoint subscriber channel is closed; removing it");
+                            } else {
+                                warn!(?key, "Endpoint subscriber channel is closed; removing it");
+                            }
                             closed.push((key.clone(), sender.clone()));
                         }
                     }
@@ -1250,6 +1329,7 @@ pub(super) async fn notify_endpoint_stream(
 async fn send_stream<T, N>(
     store: RawEventStore<'_, T>,
     conn: Connection,
+    queues: Arc<ConnectionQueue>,
     record_type: RequestStreamRecord,
     msg: N,
     sensor: Option<String>,
@@ -1274,11 +1354,12 @@ where
     let mut sender = select! {
         biased;
         () = token.cancelled() => return Ok(()),
+        _ = conn.closed() => return Ok(()),
         sender = conn.open_uni() => sender?,
     };
     let channel_keys = msg.channel_keys(sensor.as_deref(), record_type)?;
 
-    let (send, mut recv) = stream_channel(subscription.clone());
+    let (send, mut recv) = queues.channel(subscription.clone(), msg.is_semi_supervised());
     let iter = snapshot_and_register(
         &store,
         &msg,
@@ -1307,6 +1388,7 @@ where
         select! {
             biased;
             () = token.cancelled() => return Ok(()),
+            () = queues.slow_closed() => return Ok(()),
             result = start_stream(&mut sender, iter, &msg, record_type) => result?,
         };
         forward_realtime_records(&mut sender, &mut recv, &conn, &token, &subscription).await;
@@ -1421,10 +1503,9 @@ where
 /// subscription ends.
 ///
 /// The loop ends on cancellation, on a failure to write to the client's QUIC
-/// stream, or on the client disconnecting. It deliberately does not end on
-/// the channel closing: the caller keeps the original `StreamSender` alive
-/// for the whole subscription, so `recv` stays pending even once the last map
-/// entry naming this subscription is gone.
+/// stream, on the client disconnecting, or on the connection's queues being
+/// cleared. The caller keeps its original `StreamSender` alive, so removing
+/// routing entries alone does not close the channel.
 ///
 /// Returning is what lets the caller run the subscription's cleanup, so both
 /// awaits that depend on a remote party — the channel receive that only a
@@ -1453,8 +1534,11 @@ async fn forward_realtime_records(
             // subscription's routing entries as soon as this returns.
             () = token.cancelled() => break,
 
-            Some(buf) = recv.recv() => buf,
             _ = conn.closed() => break,
+            buf = recv.recv() => match buf {
+                Some(buf) => buf,
+                None => break,
+            },
             _ = dropped_report.tick() => {
                 recv.report_dropped();
                 continue;
@@ -1476,6 +1560,7 @@ async fn forward_realtime_records(
                 // mid-frame; the client detects the truncated stream, and the
                 // cleanup the caller owes still runs.
                 () = token.cancelled() => return,
+                _ = conn.closed() => return,
                 sent = &mut write => break sent,
                 _ = dropped_report.tick() => recv.report_dropped(),
             }

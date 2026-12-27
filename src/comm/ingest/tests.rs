@@ -6207,3 +6207,107 @@ async fn llmnr_collisions_preserve_frames_and_stream_sensor_isolation() {
     send.finish().unwrap();
     harness.shutdown(b"done").await;
 }
+
+/// Run explicitly with `--ignored --nocapture` on the same host before and
+/// after changing realtime queueing. Times storage and notification together.
+#[tokio::test]
+#[ignore = "manual store-and-notify throughput measurement"]
+async fn network_store_rate_with_one_subscriber() {
+    const RECORDS: i64 = 100_000;
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(directory.path(), &DbOptions::default()).unwrap();
+    let store = db.http_store().unwrap();
+    let sensor = "rate-sensor";
+    let network_key = super::NetworkKey::new(sensor, RequestStreamRecord::Http);
+    let raw = http_event("/throughput");
+    let (sender, mut receiver) =
+        crate::comm::stream_channel::stream_channel("rate-subscriber".to_string());
+    let channels = std::collections::HashMap::from([(
+        StreamChannelKey::SemiSupervised {
+            publisher_sensor: "rate-subscriber".to_string(),
+            target_sensor: sensor.to_string(),
+            record_type: RequestStreamRecord::Http,
+        },
+        sender,
+    )]);
+    for round in 0..5 {
+        let started = std::time::Instant::now();
+        for sequence in 0..RECORDS {
+            let timestamp = round * RECORDS + sequence;
+            let key = StorageKey::builder()
+                .start_key(sensor)
+                .end_key(timestamp)
+                .build()
+                .key();
+            let (_, notified) = super::store_and_notify(
+                &store,
+                &key,
+                &raw,
+                timestamp,
+                true,
+                Some((&network_key, &channels)),
+                sensor,
+            )
+            .await
+            .unwrap();
+            notified.unwrap();
+            receiver.try_recv().unwrap();
+        }
+        eprintln!(
+            "store-and-notify round {round}: {:.0} records/s ({RECORDS} records in {:?})",
+            f64::from(i32::try_from(RECORDS).unwrap()) / started.elapsed().as_secs_f64(),
+            started.elapsed()
+        );
+    }
+}
+
+#[tokio::test]
+async fn closed_subscribers_before_a_reader_do_not_interrupt_storage_or_acknowledgements() {
+    use crate::comm::stream_channel::{ConnectionQueue, stream_channel};
+
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let (closed, receiver) = stream_channel("closed".to_string());
+    drop(receiver);
+    let queues = ConnectionQueue::with_limits("slow".to_string(), None, 64, 128, 64);
+    let (slow, _receiver) = queues.channel("slow".to_string(), true);
+    slow.send(Vec::new()).unwrap();
+    assert!(slow.send(Vec::new()).is_err());
+    let (reader, mut subscription) = stream_channel("reader".to_string());
+    let mut channels = std::collections::HashMap::new();
+    for id in ["a", "b", "c"] {
+        channels.insert(
+            StreamChannelKey::TimeSeriesGenerator {
+                id: id.to_string(),
+                target_sensor: test_sensor_name(),
+                record_type: RequestStreamRecord::Http,
+            },
+            reader.clone(),
+        );
+    }
+    // Replacing values keeps the iteration order: the healthy reader is
+    // deliberately after both an ordinary closed channel and a slow one.
+    let keys: Vec<_> = channels.keys().cloned().collect();
+    let mut ordered_keys = keys.into_iter();
+    channels.insert(ordered_keys.next().unwrap(), closed);
+    channels.insert(ordered_keys.next().unwrap(), slow);
+    *harness.server.stream_direct_channels.write().await = channels;
+
+    let (mut send, mut recv) = harness.open_bi().await;
+    send_record_header(&mut send, RawEventKind::Http)
+        .await
+        .unwrap();
+    let start = next_timestamp();
+    let records: Vec<_> = (0..10)
+        .map(|offset| (start + offset, http_event("/kept")))
+        .collect();
+    for record in &records {
+        let ack =
+            send_batch_and_receive_ack(&mut send, &mut recv, std::slice::from_ref(record)).await;
+        assert_eq!(ack, record.0);
+    }
+    assert_eq!(drain_forwarded(&mut subscription), records);
+    let stored = stored_timestamps_and_values(&harness.db.http_store().unwrap());
+    assert_eq!(stored, records);
+    send.finish().unwrap();
+    harness.shutdown(b"done").await;
+}
