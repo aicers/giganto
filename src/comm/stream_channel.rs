@@ -835,6 +835,116 @@ mod connection_tests {
     }
 
     #[tokio::test]
+    async fn time_series_bytes_do_not_consume_a_semi_supervised_budget() {
+        let queues = budget(100);
+        let (engine, mut engine_rx) = queues.channel("engine".to_string(), true);
+        let (generator, generator_rx) = queues.channel("generator".to_string(), false);
+        generator.send(vec![1; 136]).unwrap();
+        engine.send(vec![2; 36]).unwrap();
+        assert!(!queues.is_slow());
+        assert_eq!(engine_rx.recv().await, Some(vec![2; 36]));
+
+        // Removing a generator with pending frames releases only its bytes.
+        engine.send(vec![3; 36]).unwrap();
+        drop(generator_rx);
+        assert!(generator.send(Vec::new()).is_err());
+        assert!(!queues.is_slow());
+        assert_eq!(engine_rx.recv().await, Some(vec![3; 36]));
+
+        // An overflowing single frame must also close an otherwise empty queue.
+        assert!(engine.send(vec![4; 37]).is_err());
+        assert!(queues.is_slow());
+        assert_eq!(engine_rx.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn waiting_receivers_wake_on_the_last_sender_or_connection_end() {
+        let queues = budget(100);
+        let (sender, mut receiver) = queues.channel("waiting".to_string(), true);
+        let other = sender.clone();
+        let receive = receiver.recv();
+        tokio::pin!(receive);
+        assert!(futures_util::poll!(&mut receive).is_pending());
+        drop(sender);
+        assert!(futures_util::poll!(&mut receive).is_pending());
+        drop(other);
+        assert_eq!(
+            futures_util::poll!(&mut receive),
+            std::task::Poll::Ready(None)
+        );
+
+        let (sender, mut receiver) = queues.channel("finished".to_string(), true);
+        let receive = receiver.recv();
+        tokio::pin!(receive);
+        assert!(futures_util::poll!(&mut receive).is_pending());
+        queues.finish();
+        assert_eq!(
+            futures_util::poll!(&mut receive),
+            std::task::Poll::Ready(None)
+        );
+        assert!(sender.send(Vec::new()).is_err());
+        let (late_sender, mut late_receiver) = queues.channel("late".to_string(), true);
+        assert!(late_sender.send(Vec::new()).is_err());
+        assert_eq!(late_receiver.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_pending_receive_preserves_the_next_frame() {
+        let queues = budget(100);
+        let (sender, mut receiver) = queues.channel("cancelled-receive".to_string(), true);
+        {
+            let receive = receiver.recv();
+            tokio::pin!(receive);
+            assert!(futures_util::poll!(&mut receive).is_pending());
+        }
+        sender.send(vec![1; 36]).unwrap();
+        assert_eq!(receiver.recv().await, Some(vec![1; 36]));
+        drop(sender);
+        assert_eq!(receiver.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn periodic_reports_use_the_interval_peak_and_reset_after_reporting() {
+        let (logs, _guard) = capture_logs();
+        let queues = budget(1);
+        let (sender, mut receiver) = queues.channel("reporting-tsg".to_string(), false);
+        let reports = || {
+            logs.contents()
+                .lines()
+                .filter(|line| {
+                    line.contains(" INFO ") && line.contains("Time series subscriber queue")
+                })
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+
+        sender.send(Vec::new()).unwrap();
+        queues.report();
+        assert!(reports().is_empty(), "the report cutoff is exclusive");
+        sender.send(Vec::new()).unwrap();
+        receiver.recv().await.unwrap();
+        receiver.recv().await.unwrap();
+        queues.report();
+        let lines = reports();
+        assert_eq!(lines.len(), 1);
+        assert!(lines.first().unwrap().contains("queued_bytes=0"));
+        assert!(lines.first().unwrap().contains("peak_bytes=128"));
+        queues.report();
+        assert_eq!(
+            reports().len(),
+            1,
+            "the old peak must not be reported again"
+        );
+
+        sender.send(vec![1; 1]).unwrap();
+        queues.report();
+        queues.report();
+        let lines = reports();
+        assert_eq!(lines.len(), 3, "a queue above the cutoff is still reported");
+        assert!(lines.last().unwrap().contains("peak_bytes=65"));
+    }
+
+    #[tokio::test]
     async fn time_series_warns_at_doublings_resets_and_reports_interval_and_lifetime_peaks() {
         let (logs, _guard) = capture_logs();
         let queues = budget(1);
