@@ -12220,3 +12220,526 @@ async fn tcp_syn_and_dhcpv6_all_sensor_streams_deliver_both_sensors() {
     })
     .await;
 }
+
+#[tokio::test]
+// Keep the QUIC fixture, blocked-write observations and cleanup in one test.
+#[allow(clippy::too_many_lines)]
+async fn byte_limit_closes_a_blocked_quic_send_and_discards_its_queue() {
+    /// All the client will ever accept on the subscription's stream: enough
+    /// for the stream start message, far short of one record. Reading the
+    /// window back below grants one more window's worth, which is still short
+    /// of a record, so the write stays parked once it is.
+    const STREAM_WINDOW: u32 = 64;
+
+    init_crypto();
+
+    let temp_dir = tempfile::tempdir().expect("create publish temp dir");
+    let db =
+        Database::open(temp_dir.path(), &DbOptions::default()).expect("open publish test database");
+    let channels = new_stream_direct_channels();
+    let certs = build_test_certs();
+
+    let server = Server::new(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0), &certs);
+    let endpoint = Endpoint::server(server.server_config, server.server_address)
+        .expect("blocked send endpoint");
+    let server_addr = endpoint.local_addr().expect("blocked send local addr");
+
+    let mut client_config = config_client(&certs).expect("publish test client config");
+    let mut transport = quinn::TransportConfig::default();
+    transport.stream_receive_window(quinn::VarInt::from_u32(STREAM_WINDOW));
+    transport.keep_alive_interval(Some(StdDuration::from_secs(5)));
+    client_config.transport_config(Arc::new(transport));
+    let mut client_endpoint =
+        Endpoint::client("[::]:0".parse().expect("failed to parse endpoint addr"))
+            .expect("failed to create endpoint");
+    client_endpoint.set_default_client_config(client_config);
+
+    let connecting = client_endpoint
+        .connect(server_addr, NODE1.server_name())
+        .expect("connecting to the blocked send endpoint");
+    let (server_conn, client_conn) = tokio::join!(
+        async {
+            endpoint
+                .accept()
+                .await
+                .expect("incoming connection")
+                .await
+                .expect("server side connection")
+        },
+        async { connecting.await.expect("client side connection") },
+    );
+
+    let (logs, _guard) = crate::test_bootroot::capture_logs();
+    let queues = crate::comm::stream_channel::ConnectionQueue::with_limits(
+        "blocked-test-client".to_string(),
+        Some(server_conn.clone()),
+        1024 * 1024,
+        128,
+        64,
+    );
+    let subscription = tokio::spawn(super::process_stream_with_queue(
+        db.clone(),
+        server_conn.clone(),
+        queues.clone(),
+        Some(SENSOR_SEMI_SUPERVISED_ONE.to_string()),
+        None,
+        RequestStreamRecord::Conn,
+        RequestSemiSupervisedStream {
+            start: 0,
+            sensor: Some(vec![SENSOR_SEMI_SUPERVISED_TWO.to_string()]),
+        },
+        channels.clone(),
+        CancellationToken::new(),
+    ));
+
+    wait_for_registered_sensors(
+        &channels,
+        "subscription did not register its channel key",
+        |sensors| sensors == [SENSOR_SEMI_SUPERVISED_TWO.to_string()],
+    )
+    .await;
+
+    notify_direct_stream(
+        &NetworkKey::new(SENSOR_SEMI_SUPERVISED_TWO, RequestStreamRecord::Conn),
+        &gen_conn_raw_event(),
+        next_timestamp(),
+        SENSOR_SEMI_SUPERVISED_TWO,
+        &*channels.read().await,
+    )
+    .expect("queue a realtime record");
+
+    // Reading the whole window back is what this test waits on rather than a
+    // sleep: the client can only be handed that many bytes if the subscription
+    // wrote until the window was out, which is the write it has to be parked
+    // in. The credit that read returns is one window against the records still
+    // queued, so the write remains parked when the byte limit closes it.
+    let mut stream = tokio::time::timeout(StdDuration::from_secs(5), client_conn.accept_uni())
+        .await
+        .expect("the subscription should have opened its stream")
+        .expect("accept the subscription's stream");
+    let mut window = vec![0_u8; usize::try_from(STREAM_WINDOW).unwrap()];
+    tokio::time::timeout(StdDuration::from_secs(5), stream.read_exact(&mut window))
+        .await
+        .expect("the subscription should have filled the client's receive window")
+        .expect("read the filled window");
+
+    let sender = channels.read().await.values().next().unwrap().clone();
+    assert_eq!(
+        sender.pending(),
+        0,
+        "the frame is held by the blocked writer"
+    );
+    sender.set_byte_limit(1024);
+    // Two frames separately fit, but their combined bytes exhaust the queue.
+    while !queues.is_slow() {
+        notify_direct_stream(
+            &NetworkKey::new(SENSOR_SEMI_SUPERVISED_TWO, RequestStreamRecord::Conn),
+            &gen_conn_raw_event(),
+            next_timestamp(),
+            SENSOR_SEMI_SUPERVISED_TWO,
+            &*channels.read().await,
+        )
+        .unwrap();
+        assert!(sender.queued_bytes() <= 1024);
+    }
+    let closed = tokio::time::timeout(StdDuration::from_secs(5), client_conn.closed())
+        .await
+        .unwrap();
+    match closed {
+        quinn::ConnectionError::ApplicationClosed(close) => {
+            assert_eq!(
+                close.error_code,
+                crate::comm::stream_channel::SUBSCRIBER_TOO_SLOW
+            );
+            assert_eq!(&close.reason[..], b"subscriber too slow");
+        }
+        error => panic!("unexpected close: {error:?}"),
+    }
+    assert_eq!(sender.queued_bytes(), 0);
+    assert_eq!(sender.pending(), 0);
+    tokio::time::timeout(StdDuration::from_secs(5), subscription)
+        .await
+        .expect(
+            "a subscription blocked in a QUIC write did not return on the slow-subscriber close",
+        )
+        .expect("subscription task panicked")
+        .expect("subscription returned an error");
+
+    assert!(server_conn.close_reason().is_some());
+    let contents = logs.contents();
+    let warnings: Vec<_> = contents
+        .lines()
+        .filter(|line| line.contains("Closing connection: subscriber too slow"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{contents}");
+    assert!(warnings[0].contains("blocked-test-client"));
+    assert!(warnings[0].contains("queued_bytes="));
+    assert!(warnings[0].contains("largest="));
+    assert!(warnings[0].contains("close_count=1"));
+    assert_eq!(
+        registered_target_sensors(&channels).await,
+        Vec::<String>::new(),
+        "a subscription released from a blocked write still owes its cleanup"
+    );
+
+    client_conn.close(0_u32.into(), b"blocked_send_done");
+    client_endpoint.wait_idle().await;
+}
+
+#[tokio::test]
+// Keep the close, independent reader and reconnect assertions in one scenario.
+#[allow(clippy::too_many_lines)]
+async fn slow_subscriber_close_is_normal_and_reconnect_receives_only_new_records() {
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let (logs, _guard) = crate::test_bootroot::capture_logs();
+            let mut slow_stream = start_semi_supervised_subscription(
+                &mut harness.publish,
+                RequestStreamRecord::Conn,
+                &[SENSOR_SEMI_SUPERVISED_ONE],
+            )
+            .await;
+            let slow_sender = harness
+                .stream_direct_channels
+                .read()
+                .await
+                .values()
+                .next()
+                .unwrap()
+                .clone();
+            slow_sender.set_byte_limit(1024);
+
+            // A different identity has independent routing and connection accounting.
+            let mut reader = TestClient::with_certs(
+                harness.server_addr,
+                NODE1.server_name(),
+                &NODE2.build_certs(),
+            )
+            .await;
+            let mut reader_stream = start_semi_supervised_subscription(
+                &mut reader,
+                RequestStreamRecord::Conn,
+                &[SENSOR_SEMI_SUPERVISED_ONE],
+            )
+            .await;
+            let (mut range_send, mut range_recv) = harness.publish.conn.open_bi().await.unwrap();
+            range_send.write_all(&[0]).await.unwrap();
+            let first = next_timestamp();
+            let mut expected = Vec::new();
+            for offset in 0..12 {
+                let timestamp = first + offset;
+                let raw = insert_conn_stream(&harness.db, SENSOR_SEMI_SUPERVISED_ONE, timestamp);
+                notify_direct_stream(
+                    &NetworkKey::new(SENSOR_SEMI_SUPERVISED_ONE, RequestStreamRecord::Conn),
+                    &raw,
+                    timestamp,
+                    SENSOR_SEMI_SUPERVISED_ONE,
+                    &*harness.stream_direct_channels.read().await,
+                )
+                .unwrap();
+                expected.push((timestamp, raw));
+            }
+            let closed =
+                tokio::time::timeout(StdDuration::from_secs(5), harness.publish.conn.closed())
+                    .await
+                    .unwrap();
+            assert!(
+                matches!(closed, quinn::ConnectionError::ApplicationClosed(close)
+            if close.error_code == crate::comm::stream_channel::SUBSCRIBER_TOO_SLOW
+                && close.reason.as_ref() == b"subscriber too slow")
+            );
+            assert_eq!(slow_sender.queued_bytes(), 0);
+            assert!(range_recv.read(&mut [0; 1]).await.is_err());
+            // Let the forwarding task clean up before checking its map entries.
+            tokio::time::timeout(StdDuration::from_secs(5), async {
+                loop {
+                    if harness
+                        .stream_direct_channels
+                        .read()
+                        .await
+                        .values()
+                        .all(|sender| !sender.same_channel(&slow_sender))
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                receive_semi_supervised_data(&mut slow_stream)
+                    .await
+                    .is_err()
+            );
+            for (timestamp, raw) in &expected {
+                let frame = tokio::time::timeout(
+                    StdDuration::from_secs(5),
+                    receive_semi_supervised_data(&mut reader_stream),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(
+                    decode_semi_supervised_frame(&frame),
+                    (
+                        *timestamp,
+                        SENSOR_SEMI_SUPERVISED_ONE.to_string(),
+                        raw.clone()
+                    )
+                );
+            }
+            assert!(reader.conn.close_reason().is_none());
+            let during_disconnect = first + 20;
+            insert_conn_stream(&harness.db, SENSOR_SEMI_SUPERVISED_ONE, during_disconnect);
+            let mut reconnect = TestClient::new(harness.server_addr, NODE1.server_name()).await;
+            // The start helper requests start=0. Stored and previously queued
+            // records must still not be replayed for a semi-supervised engine.
+            let mut new_stream = start_semi_supervised_subscription(
+                &mut reconnect,
+                RequestStreamRecord::Conn,
+                &[SENSOR_SEMI_SUPERVISED_ONE],
+            )
+            .await;
+            let after = first + 30;
+            let raw = insert_conn_stream(&harness.db, SENSOR_SEMI_SUPERVISED_ONE, after);
+            notify_direct_stream(
+                &NetworkKey::new(SENSOR_SEMI_SUPERVISED_ONE, RequestStreamRecord::Conn),
+                &raw,
+                after,
+                SENSOR_SEMI_SUPERVISED_ONE,
+                &*harness.stream_direct_channels.read().await,
+            )
+            .unwrap();
+            let frame = tokio::time::timeout(
+                StdDuration::from_secs(5),
+                receive_semi_supervised_data(&mut new_stream),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                decode_semi_supervised_frame(&frame),
+                (after, SENSOR_SEMI_SUPERVISED_ONE.to_string(), raw)
+            );
+            let stored: Vec<_> = harness
+                .db
+                .conn_store()
+                .unwrap()
+                .iter_forward()
+                .map(|row| row.unwrap())
+                .collect();
+            assert_eq!(stored.len(), expected.len() + 2);
+            reader.close(b"done").await;
+            reconnect.close(b"done").await;
+            let contents = logs.contents();
+            let warnings: Vec<_> = contents
+                .lines()
+                .filter(|line| line.contains("Closing connection: subscriber too slow"))
+                .collect();
+            assert_eq!(warnings.len(), 1, "{contents}");
+            assert!(
+                !contents
+                    .lines()
+                    .any(|line| line.contains("ERROR") && line.contains("failed")),
+                "{contents}"
+            );
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn endpoint_notifications_after_a_slow_close_log_closed_channels_at_debug() {
+    use crate::comm::stream_channel::ConnectionQueue;
+    let (logs, _guard) = start_leveled_log_capture();
+    let queues = ConnectionQueue::with_limits("slow-endpoint".to_string(), None, 64, 128, 64);
+    let (sender, _receiver) = queues.channel("endpoint-subscriber".to_string(), true);
+    sender.send(Vec::new()).unwrap();
+    assert!(sender.send(Vec::new()).is_err());
+    let channels = new_stream_direct_channels();
+    channels.write().await.insert(
+        StreamChannelKey::SemiSupervised {
+            publisher_sensor: "engine".to_string(),
+            target_sensor: "endpoint".to_string(),
+            record_type: RequestStreamRecord::Amsi,
+        },
+        sender,
+    );
+    super::notify_endpoint_stream(
+        &channels,
+        vec![(
+            RequestStreamRecord::Amsi,
+            crate::storage::endpoint::EndpointRecordRow {
+                column_family: "endpoint amsi",
+                sensor: "endpoint".to_string(),
+                timestamp: 1,
+                value: vec![1],
+            },
+        )],
+    )
+    .await;
+    assert!(channels.read().await.is_empty());
+    assert!(
+        captured_lines_at(&logs, "DEBUG")
+            .iter()
+            .any(|line| line.contains("Endpoint subscriber channel is closed"))
+    );
+    assert!(
+        !captured_lines_at(&logs, "WARN")
+            .iter()
+            .any(|line| line.contains("Endpoint subscriber channel is closed"))
+    );
+}
+
+#[test]
+fn publish_task_errors_use_debug_only_after_a_slow_subscriber_close() {
+    use crate::comm::stream_channel::ConnectionQueue;
+
+    let (logs, _guard) = start_leveled_log_capture();
+    let queues = ConnectionQueue::with_limits("task-error-client".to_string(), None, 64, 128, 64);
+    let (sender, _receiver) = queues.channel("engine".to_string(), true);
+    let error = anyhow::anyhow!("connection closed").context("range request interrupted");
+    let label = "publish-request-task-error-client";
+
+    super::log_publish_task_error(&queues, label, &error);
+    let errors = captured_lines_at(&logs, "ERROR");
+    assert_eq!(errors.len(), 1);
+    assert!(errors.first().unwrap().contains(label));
+    assert!(
+        errors
+            .first()
+            .unwrap()
+            .contains("range request interrupted: connection closed")
+    );
+    assert_eq!(captured_lines_at(&logs, "DEBUG"), Vec::<String>::new());
+
+    sender.send(Vec::new()).unwrap();
+    assert!(sender.send(Vec::new()).is_err());
+    super::log_publish_task_error(&queues, label, &error);
+    assert_eq!(captured_lines_at(&logs, "ERROR"), errors);
+    let debug = captured_lines_at(&logs, "DEBUG");
+    assert_eq!(debug.len(), 1);
+    let line = debug.first().unwrap();
+    assert!(line.contains(label));
+    assert!(line.contains("ended after closing a slow subscriber"));
+    assert!(line.contains("range request interrupted: connection closed"));
+}
+
+#[tokio::test]
+async fn finishing_the_queue_ends_a_waiting_forwarder_with_the_connection_open() {
+    use crate::comm::stream_channel::ConnectionQueue;
+
+    let RangeStream {
+        mut send,
+        client_conn,
+        _server_conn: server_conn,
+        _server_endpoint,
+        _client_endpoint: client_endpoint,
+    } = setup_range_stream("finished.subscriber.queue").await;
+    let queues = ConnectionQueue::with_limits("finished-client".to_string(), None, 64, 128, 64);
+    let (sender, mut receiver) = queues.channel("finished-engine".to_string(), true);
+    let token = CancellationToken::new();
+    {
+        let forward = super::forward_realtime_records(
+            &mut send,
+            &mut receiver,
+            &server_conn,
+            &token,
+            "finished-engine",
+        );
+        tokio::pin!(forward);
+        assert!(futures_util::poll!(&mut forward).is_pending());
+        queues.finish();
+        tokio::time::timeout(StdDuration::from_secs(5), forward)
+            .await
+            .expect("queue cleanup must wake the forwarding task");
+    }
+    assert!(!token.is_cancelled());
+    assert!(server_conn.close_reason().is_none());
+    assert!(sender.send(Vec::new()).is_err());
+    assert_eq!(sender.pending(), 0);
+    client_conn.close(0_u32.into(), b"queue_finish_done");
+    client_endpoint.wait_idle().await;
+}
+
+#[tokio::test]
+async fn slow_close_cancels_replay_and_frees_its_realtime_queue() {
+    const ID: u32 = 220_301;
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let (paused_tx, paused_rx) = oneshot::channel();
+            let (resume_tx, resume_rx) = oneshot::channel();
+            REPLAY_END_HOOKS
+                .get_or_init(StdMutex::default)
+                .lock()
+                .unwrap()
+                .insert(generator_stream_id(ID), (paused_tx, resume_rx));
+            let _generator =
+                subscribe_conn_generator(&mut harness.publish, conn_generator_request(ID, 0)).await;
+            tokio::time::timeout(StdDuration::from_secs(5), paused_rx)
+                .await
+                .unwrap()
+                .unwrap();
+            let _engine = start_semi_supervised_subscription(
+                &mut harness.publish,
+                RequestStreamRecord::Conn,
+                &[SENSOR_SEMI_SUPERVISED_ONE],
+            )
+            .await;
+            let engine_sender = harness
+                .stream_direct_channels
+                .read()
+                .await
+                .iter()
+                .find(|(key, _)| key.is_semi_supervised())
+                .unwrap()
+                .1
+                .clone();
+            let generator_sender = harness
+                .stream_direct_channels
+                .read()
+                .await
+                .iter()
+                .find(|(key, _)| !key.is_semi_supervised())
+                .unwrap()
+                .1
+                .clone();
+            notify_direct_stream(
+                &NetworkKey::new(
+                    SENSOR_TIME_SERIES_GENERATOR_THREE,
+                    RequestStreamRecord::Conn,
+                ),
+                &gen_conn_raw_event(),
+                next_timestamp(),
+                SENSOR_TIME_SERIES_GENERATOR_THREE,
+                &*harness.stream_direct_channels.read().await,
+            )
+            .unwrap();
+            assert_eq!(generator_sender.pending(), 1);
+            engine_sender.set_byte_limit(64);
+            notify_direct_stream(
+                &NetworkKey::new(SENSOR_SEMI_SUPERVISED_ONE, RequestStreamRecord::Conn),
+                &gen_conn_raw_event(),
+                next_timestamp(),
+                SENSOR_SEMI_SUPERVISED_ONE,
+                &*harness.stream_direct_channels.read().await,
+            )
+            .unwrap();
+            tokio::time::timeout(StdDuration::from_secs(5), async {
+                while !harness.stream_direct_channels.read().await.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(generator_sender.pending(), 0);
+            assert_eq!(engine_sender.pending(), 0);
+            assert!(
+                resume_tx.send(()).is_err(),
+                "the stalled replay future was dropped"
+            );
+        })
+    })
+    .await;
+}

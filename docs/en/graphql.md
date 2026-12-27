@@ -1198,8 +1198,37 @@ publish-stream-<sensor>-ProcessCreate: dropped 120 endpoint ProcessCreate record
 
 <!-- markdownlint-enable MD013 -->
 
-Records forwarded from the sensor-port ingest are never dropped, and count
-toward the 4,096 frames of a `FileCreate` or `FileDelete` subscriber's channel.
+Records forwarded from the sensor-port ingest are never individually dropped
+for a subscriber. They count toward the 4,096 frames of a `FileCreate` or
+`FileDelete` subscriber's channel.
+
+All semi-supervised subscriptions on one publish connection share a 1 GiB
+queue limit, counting each frame's length plus 64 bytes of overhead. Endpoint
+frames count toward this byte limit too; their separate 4,096-frame limit
+and drop reporting still apply. If another frame would exceed the byte limit,
+Giganto closes the entire connection with application error code 2 and reason
+`subscriber too slow`, and frees its queued records. Other streams, including
+range requests, end with the connection. Storage and acknowledgements never
+wait for a subscriber, and stored records and other connections are unaffected.
+
+The engine reconnects to an empty queue and receives records stored from then
+on. Its subscription's `start` is not used to replay records: queued records at
+the close and records stored during the interruption are missing from its
+realtime input. The engine can retrieve them using range requests and retry
+range requests interrupted by the close.
+
+Giganto logs one warning for the close, including the client's name and
+address, queued bytes, the three largest subscriptions, and this client's
+number of such closes since Giganto started. If the warning repeats, check
+the load on the client's host and the network between it and Giganto.
+
+Time series generator queues have no byte limit and never cause this close.
+They replay from the last written window after reconnecting. Giganto instead
+warns when a connection's queue reaches 128 MiB and whenever it doubles from
+the size of the last warning, naming the client and three largest
+subscriptions. These warning steps reset below 64 MiB. Every 10 minutes it
+reports current and interval peak bytes if the peak exceeded 1 MiB; at the
+end of the connection it always reports the lifetime peak in bytes.
 
 ## Sysmon service, configuration and error events
 
