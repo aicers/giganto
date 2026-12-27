@@ -157,7 +157,9 @@ mod tests {
 
     #[test]
     fn migrate_data_dir_opens_releases_with_this_format() {
-        for marker in ["0.42.0".to_string(), current_minor_version().to_string()] {
+        // Every minor release from 0.42 to the current one.
+        for minor in 42..=current_minor_version().minor {
+            let marker = Version::new(0, minor, 0).to_string();
             let version_dir = tempfile::tempdir().unwrap();
             let version_path = mock_version_file(&version_dir, &marker);
 

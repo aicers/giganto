@@ -1362,6 +1362,41 @@ struct FtpCommandRawEvent {
     user: String,
 }
 
+/// Represents a login attempt of an FTP connection. It never carries a password.
+///
+/// An attempt begins with a `USER` command, or with a `PASS` command while no
+/// attempt is open. It ends with the reply that accepts or refuses it, or
+/// without one, for example when another `USER` arrives first or when the
+/// connection ends.
+#[derive(SimpleObject, Debug)]
+#[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
+#[cfg_attr(feature = "cluster", graphql_client_type(names = [
+    ftp_raw_events::FtpRawEventsFtpRawEventsEdgesNodeLogins,
+    network_session::NetworkSessionNetworkSessionRecordsOnFtpRawEventLogins,
+    network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnFtpRawEventLogins
+]))]
+struct FtpLogin {
+    /// Time
+    ///
+    /// The time of the command that began the attempt. It can lie before the
+    /// `startTime` of the record, because an attempt is in the record that was
+    /// being written when it ended. The Unix epoch when unknown.
+    time: DateTime,
+    /// User
+    ///
+    /// The username sent, whether or not the server accepted it. Empty when
+    /// unknown, as for an attempt that began with `PASS`.
+    user: String,
+    /// Reply Code
+    ///
+    /// The code of the reply that ended the attempt, as sent. A code from `200`
+    /// to `299` means that the server accepted the login, and one of `400` or
+    /// higher that it did not, whatever the reason. Codes from `100` to `199`
+    /// and from `300` to `399`, such as `331`, do not end an attempt. Empty when
+    /// no reply that ends the attempt was seen, so its result is unknown.
+    reply_code: String,
+}
+
 /// Represents an event extracted from the FTP protocol.
 #[derive(SimpleObject, Debug)]
 #[cfg_attr(feature = "cluster", derive(ConvertGraphQLEdgesNode))]
@@ -1413,6 +1448,20 @@ struct FtpRawEvent {
     /// Commands and their responses
     #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
     commands: Vec<FtpCommandRawEvent>,
+    /// Login Attempts
+    ///
+    /// The login attempts seen in the span of this record, in the order in which
+    /// they began. When `omittedLogins` is not 0, the missing ones can lie
+    /// anywhere before, between or after them. An empty list with an
+    /// `omittedLogins` of 0 means that no attempt was seen or that the sensor
+    /// does not record them, not that nobody logged in.
+    #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
+    logins: Vec<FtpLogin>,
+    /// Omitted Login Attempts
+    ///
+    /// The number of attempts of this record that `logins` leaves out. They can
+    /// lie anywhere in the list, not only at its end.
+    omitted_logins: StringNumberU64,
     /// Input Port
     ///
     /// The device name of the sensor's input port on which the traffic was
@@ -3792,6 +3841,16 @@ impl FromKeyValue<Ftp> for FtpRawEvent {
                     user: cmd.user,
                 })
                 .collect(),
+            logins: val
+                .logins
+                .into_iter()
+                .map(|login| FtpLogin {
+                    time: DateTime::from_timestamp_nanos(login.time),
+                    user: login.user,
+                    reply_code: login.reply_code,
+                })
+                .collect(),
+            omitted_logins: val.omitted_logins.into(),
             input_port: val.origin.input_port,
             channel_vlan: val.origin.channel_vlan,
             vlan: val.origin.vlan,

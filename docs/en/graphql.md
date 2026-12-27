@@ -16,9 +16,10 @@ The GraphQL Playground is available at `https://<HOST>:<PORT>/graphql/playground
 
 ## Network records
 
-The network record format is that of giganto-client 0.42.0. Giganto also reads
-the records that its releases 0.42 and 0.43 stored, whose format is that of
-giganto-client 0.39.0. Older encodings are incompatible; deployments reinstall
+The network record format is that of giganto-client 0.43.0. Giganto also reads
+the records that its earlier releases stored: those of 0.42 and 0.43, whose
+format is that of giganto-client 0.39.0, and those of 0.44, whose format is that
+of giganto-client 0.42.0. Older encodings are incompatible; deployments reinstall
 without migration or fallback decoding. Giganto stores and returns the values as
 received and neither computes, corrects nor validates them.
 
@@ -28,13 +29,19 @@ the record's field names in snake_case, and CSV exports append the values as
 columns of the client's record text form, where a missing value, an empty
 string and an empty list are all `-`.
 
-Records of six kinds also carry values that queries, exports and responses to
-publish range reads leave out: the number of the record among those of its
-connection for FTP and NFS, and the number of entries left out at the end of the
-lists for DCE/RPC (contexts and requests), LDAP, MQTT and HTTP. Only stream
-subscribers receive them, as fields of the record; records stored by releases
-0.42 and 0.43 have the number 1 and the count 0 there. The columns of CSV exports
-and range responses are those of these two releases.
+Records of six kinds also carry values that queries and JSON exports leave out:
+the number of the record among those of its connection for FTP and NFS, and the
+number of entries left out at the end of the lists for DCE/RPC (contexts and
+requests), LDAP, MQTT and HTTP. Stream subscribers receive them as fields of the
+record. Records stored by releases 0.42 and 0.43 have the number 1 and the count
+0 there.
+
+A row of a CSV export and of a response to a publish range read has exactly the
+columns that giganto-client 0.43.0 writes for the record, after the storage time
+and the sensor. The values above are therefore columns there, directly before
+the last three. In releases 0.42 to 0.44 the rows did not have them. For FTP,
+`logins` and `omitted_logins` come between the number of the record and the last
+three columns.
 
 ### Capture origin
 
@@ -508,6 +515,10 @@ The query fails when:
 | `HttpRawEvent` | `fileSha256` | `[String!]!` |
 | `FtpCommandRawEvent` | `time` | `DateTime!` |
 | `FtpCommandRawEvent` | `fileSha256`, `user` | `String!` |
+| `FtpRawEvent` | `logins` | `[FtpLogin!]!` |
+| `FtpRawEvent` | `omittedLogins` | `StringNumberU64!` |
+| `FtpLogin` | `time` | `DateTime!` |
+| `FtpLogin` | `user`, `replyCode` | `String!` |
 | `SmtpRawEvent` | `messageSha256` | `String!` |
 | `LdapRawEvent` | `times` | `[DateTime!]!` |
 | `RadiusRawEvent` | `acctSessionTime` | `StringNumberU32` |
@@ -532,6 +543,26 @@ The query fails when:
   the SHA-256 of the transferred file, and the user logged in when the command
   was issued. An unknown time is the Unix epoch, and the others are empty when
   unknown.
+- `logins` of an FTP event lists the login attempts seen in the span of the
+  record, in the order in which they began. An attempt begins with a `USER`
+  command, or with a `PASS` command while no attempt is open. It ends with the
+  reply that accepts or refuses it, or without one, for example when another
+  `USER` arrives first or when the connection ends. It never carries a password.
+- `time` of an attempt is the time of the command that began it, and the Unix
+  epoch when unknown. It can lie before the `startTime` of the record, because an
+  attempt is in the record that was being written when it ended. `user` is the
+  username sent, whether or not the server accepted it, and is empty when
+  unknown, as for an attempt that began with `PASS`.
+- `replyCode` of an attempt is the code of the reply that ended it. A code from
+  `200` to `299` means that the server accepted the login, and one of `400` or
+  higher that it did not, whatever the reason. Codes from `100` to `199` and from
+  `300` to `399`, such as `331`, do not end an attempt. It is empty when no reply
+  that ends the attempt was seen, and the result is then unknown.
+- `omittedLogins` is the number of attempts of the record that `logins` leaves
+  out. They can lie anywhere before, between or after the listed ones. An empty
+  `logins` with an `omittedLogins` of 0 means that no attempt was seen or that the
+  sensor does not record them, not that nobody logged in. FTP records stored by
+  releases 0.42 to 0.44 have these values.
 - `messageSha256` is the SHA-256 of the whole mail message, not of an
   attachment. It is empty when unknown.
 - `times` holds the time of each LDAP operation at the same position as in
@@ -545,7 +576,9 @@ The query fails when:
   255, and is an empty list when unknown. `maxMsgSize` is option 57, or `null`.
 
 In JSON exports, integers are numbers and times are integer nanoseconds like
-`start_time`; an unknown FTP command time is `0`. `framed_ipv6_addrs`,
+`start_time`; an unknown time of an FTP command or login attempt is `0`.
+`logins` is an array of objects with `time`, `user` and `reply_code`, and
+`omitted_logins` is a number. `framed_ipv6_addrs`,
 `framed_ipv6_prefixes` and `framed_interface_id` use the same text as GraphQL. A
 missing optional value is `null`, an empty list `[]`, and an empty string `""`.
 The new keys follow the existing ones, before the three origin keys.
@@ -612,6 +645,14 @@ In `reply_msg`, `file` and `user`, `%` is written as `%25`, `,` as `%2C`, `(` as
 To read the column, remove the outer parentheses, split it on `),(` and each
 command on `,`, and then reverse the escaping in one pass. GraphQL and JSON
 carry the original values.
+
+### FTP login attempts in CSV
+
+The `logins` column joins the attempts with `,`, each as
+`(time,user,reply_code)`. An empty list is `-`. `time` has the form of the time
+of a command. `user` and `reply_code` are escaped like `user` of a command, and
+the column is read in the same way. Tabs and line breaks in them become spaces.
+The `omitted_logins` column after it is a number.
 
 ## Statistics export
 

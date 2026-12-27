@@ -2024,6 +2024,8 @@ pub(super) fn insert_ftp_raw_event(store: &RawEventStore<Ftp>, sensor: &str, tim
             user: String::new(),
         }],
         part: 1,
+        logins: Vec::new(),
+        omitted_logins: 0,
         origin: CaptureOrigin::default(),
     };
     let ser_ftp_body = bincode::serialize(&ftp_body).unwrap();
