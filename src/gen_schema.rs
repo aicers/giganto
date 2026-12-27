@@ -9,6 +9,8 @@ mod settings;
 mod storage;
 #[cfg(test)]
 mod test_bootroot;
+#[cfg(test)]
+mod test_ports;
 mod tls_reload;
 mod version_req;
 mod web;

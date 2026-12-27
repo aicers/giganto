@@ -1,0 +1,79 @@
+//! Loopback addresses that a test has to name before a listener is bound to
+//! them, for example in a configuration file.
+//!
+//! Their ports are never ones that the kernel hands out by itself. A port that
+//! it chose for port 0 and that was released again can go to any other socket
+//! before the test binds it.
+
+use std::{
+    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+    process,
+    sync::atomic::{AtomicU32, Ordering},
+};
+
+/// The ports to choose from. The ones that the kernel hands out begin above
+/// them, at 32768 on Linux and at 49152 on macOS.
+const FIRST_PORT: u16 = 20_000;
+const PORT_COUNT: u16 = 12_000;
+
+/// How far apart processes with neighboring ids begin. It has no factor in
+/// common with `PORT_COUNT`, so that no two of them begin at the same port.
+const PROCESS_STRIDE: u32 = 199;
+
+/// How many ports this process has looked at.
+static LOOKED_AT: AtomicU32 = AtomicU32::new(0);
+
+/// Returns an address that is free for TCP and UDP and that no other caller in
+/// this process gets.
+pub(crate) fn free_addr() -> SocketAddr {
+    let begin = process::id() % u32::from(PORT_COUNT) * PROCESS_STRIDE;
+    for _ in 0..PORT_COUNT {
+        let step = LOOKED_AT.fetch_add(1, Ordering::Relaxed);
+        let offset = u16::try_from((begin + step) % u32::from(PORT_COUNT)).expect("below u16::MAX");
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, FIRST_PORT + offset));
+        if TcpListener::bind(addr).is_ok() && UdpSocket::bind(addr).is_ok() {
+            return addr;
+        }
+    }
+    panic!(
+        "no free port from {FIRST_PORT} to {}",
+        FIRST_PORT + PORT_COUNT - 1
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashSet, thread};
+
+    use super::*;
+
+    #[test]
+    fn every_caller_gets_a_port_of_its_own_that_the_kernel_never_hands_out() {
+        let addrs: Vec<_> = thread::scope(|scope| {
+            let callers: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| (0..25).map(|_| free_addr()).collect::<Vec<_>>()))
+                .collect();
+            callers
+                .into_iter()
+                .flat_map(|caller| caller.join().expect("no caller panics"))
+                .collect()
+        });
+        assert_eq!(addrs.iter().collect::<HashSet<_>>().len(), 200);
+        for addr in &addrs {
+            assert!((FIRST_PORT..FIRST_PORT + PORT_COUNT).contains(&addr.port()));
+        }
+
+        // The kernel hands out ports in the meantime, and none of these.
+        let handed_out: Vec<_> = (0..200)
+            .map(|_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind any port"))
+            .collect();
+        for socket in &handed_out {
+            let port = socket.local_addr().expect("local address").port();
+            assert!(port >= FIRST_PORT + PORT_COUNT, "{port}");
+        }
+        for addr in addrs {
+            let _udp = UdpSocket::bind(addr).expect("the port is still free for UDP");
+            let _tcp = TcpListener::bind(addr).expect("the port is still free for TCP");
+        }
+    }
+}

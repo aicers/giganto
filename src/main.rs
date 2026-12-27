@@ -8,6 +8,8 @@ mod settings;
 mod storage;
 #[cfg(test)]
 mod test_bootroot;
+#[cfg(test)]
+mod test_ports;
 mod tls_reload;
 mod version_req;
 mod web;
@@ -2178,7 +2180,10 @@ mod tests {
         use tokio::time::sleep;
 
         use super::*;
-        use crate::tls_reload::{CertPaths, ReloadHandle, load_tls_material};
+        use crate::{
+            test_ports::free_addr,
+            tls_reload::{CertPaths, ReloadHandle, load_tls_material},
+        };
 
         static INSTALL_PROVIDER: Once = Once::new();
 
@@ -2199,12 +2204,6 @@ mod tests {
 
         fn test_schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
             Schema::build(Query, EmptyMutation, EmptySubscription).finish()
-        }
-
-        fn free_addr() -> SocketAddr {
-            let listener =
-                std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve port");
-            listener.local_addr().expect("local addr")
         }
 
         fn write_pki(dir: &std::path::Path) -> (String, String, String) {
@@ -4009,6 +4008,7 @@ mod tests {
         use crate::{
             cancellation::{DrainOutcome, SpawnError},
             settings::Config,
+            test_ports::free_addr,
         };
 
         static INSTALL_PROVIDER: Once = Once::new();
@@ -4131,47 +4131,6 @@ mod tests {
         /// so no port has to be reserved and nothing depends on which it picks.
         fn ephemeral_addr() -> SocketAddr {
             SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
-        }
-
-        /// A loopback address a test can name in advance.
-        ///
-        /// The listener is bound only to learn which port the kernel handed
-        /// out and is dropped before the address is returned, so the caller
-        /// gets an address it can either bind itself or hand to code that
-        /// will.
-        fn free_addr() -> SocketAddr {
-            let listener =
-                std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve port");
-            listener.local_addr().expect("local addr")
-        }
-
-        /// `N` loopback addresses QUIC listeners can be named at in advance.
-        ///
-        /// [`free_addr`] reserves its port with a TCP listener, and ingest,
-        /// publish and peer all bind UDP: the two port namespaces are
-        /// separate, so a port free for one says nothing about the other. The
-        /// sockets are bound only to learn which ports the kernel handed out
-        /// and are released together at the end of this call, before any
-        /// address is used and so before any lifecycle starts, leaving the
-        /// listeners that are told to bind them free to do so.
-        ///
-        /// All `N` are held at once rather than reserved one at a time,
-        /// because the kernel is free to hand the same port back the moment it
-        /// is released: a caller that asked twice could be given one port for
-        /// two listeners, and the second bind would fail on an address a test
-        /// had already promised to something else.
-        fn free_udp_addrs<const N: usize>() -> [SocketAddr; N] {
-            let reserved: Vec<std::net::UdpSocket> = (0..N)
-                .map(|_| {
-                    std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve udp port")
-                })
-                .collect();
-            reserved
-                .iter()
-                .map(|socket| socket.local_addr().expect("local addr"))
-                .collect::<Vec<_>>()
-                .try_into()
-                .expect("one address per reserved socket")
         }
 
         fn test_settings(dir: &Path) -> Settings {
@@ -7028,9 +6987,9 @@ mod tests {
 
         /// Everything both configuration-update drives need.
         ///
-        /// The QUIC addresses are pinned together with `free_udp_addrs()` and
-        /// GraphQL with `free_addr()` so both generations can reuse the same
-        /// ports. The peer subsystem is configured so its listener is bound.
+        /// The addresses are pinned with `free_addr()` so both generations can
+        /// reuse the same ports. The peer subsystem is configured so its
+        /// listener is bound.
         /// The configuration file has to exist: peer reads it on startup, and
         /// a configuration update backs it up before rewriting it.
         struct ConfigUpdateFixture {
@@ -7044,7 +7003,7 @@ mod tests {
             let notify_terminate = Arc::new(Notify::new());
             let process = test_process_context(dir, Arc::clone(&notify_terminate));
             let mut settings = test_settings(dir);
-            let [ingest_addr, publish_addr, peer_addr] = free_udp_addrs::<3>();
+            let [ingest_addr, publish_addr, peer_addr] = std::array::from_fn(|_| free_addr());
             let graphql_addr = free_addr();
             settings.config.visible.graphql_srv_addr = graphql_addr;
             settings.config.visible.ingest_srv_addr = ingest_addr;
@@ -7912,10 +7871,8 @@ mod tests {
             let support_process = process_context_from(support_pki, Arc::clone(&support_terminate));
             let target_process = process_context_from(target_pki, Arc::clone(&target_terminate));
 
-            // Reserve each node's QUIC addresses together. The target's are
-            // selected only after all support listeners have bound theirs.
             let [support_peer_addr, support_ingest_addr, support_publish_addr] =
-                free_udp_addrs::<3>();
+                std::array::from_fn(|_| free_addr());
 
             let mut support_settings = test_settings(support_dir.path());
             support_settings.config.visible.graphql_srv_addr = free_addr();
@@ -7973,8 +7930,6 @@ mod tests {
                     let support_ingest_ready = format!("Ingest listening on {support_ingest_addr}");
                     let support_publish_ready =
                         format!("Publish listening on {support_publish_addr}");
-                    // Wait for all support ports to be bound before selecting
-                    // the target ports, so the two nodes cannot pick the same port.
                     wait_for_logs(
                         &logs,
                         &[
@@ -7985,7 +7940,7 @@ mod tests {
                     )
                     .await;
                     let [target_peer_addr, target_ingest_addr, target_publish_addr] =
-                        free_udp_addrs::<3>();
+                        std::array::from_fn(|_| free_addr());
 
                     let mut target_settings = test_settings(target_dir.path());
                     target_settings.config.visible.graphql_srv_addr = free_addr();
@@ -9314,7 +9269,7 @@ mod tests {
                 let (process, cert) =
                     bootroot_process(dir.path(), &ca, Arc::clone(&notify_terminate));
                 let mut settings = test_settings(dir.path());
-                let [ingest_addr, publish_addr, peer_addr] = free_udp_addrs::<3>();
+                let [ingest_addr, publish_addr, peer_addr] = std::array::from_fn(|_| free_addr());
                 let graphql_addr = free_addr();
                 let endpoint_addr = free_addr();
                 settings.config.visible.ingest_srv_addr = ingest_addr;
