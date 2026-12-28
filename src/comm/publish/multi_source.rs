@@ -64,9 +64,7 @@ use crate::comm::{
 use crate::datetime::DateTime;
 use crate::graphql::TIMESTAMP_SIZE;
 use crate::storage::read::{LOOKUP_KEYS, read_step};
-use crate::storage::{
-    Database, Direction, RawEventStore, StorageKey, StoreSnapshot, decode_record,
-};
+use crate::storage::{Database, RawEventStore, StorageKey, StoreSnapshot, decode_record};
 use crate::tls_reload::TlsWatch;
 
 /// How long a multi-source read or a re-read with status waits on a peer at
@@ -108,13 +106,15 @@ type FrameResult = Result<(i64, Vec<u8>), String>;
 trait EventStore<'db>: Send + Sync {
     /// Returns the events of `source` from `start` (inclusive) to `end`
     /// (exclusive), in time order, as `(timestamp, frame)` pairs.
+    /// A malformed key yields `None`, keeping skipped rows visible to the
+    /// blocking-step budget without emitting a frame or failing the source.
     fn range_frames(
         &self,
         source: &str,
         mid_key: Option<&[u8]>,
         start: i64,
         end: i64,
-    ) -> Box<dyn Iterator<Item = FrameResult> + Send + 'db>;
+    ) -> Box<dyn Iterator<Item = Option<FrameResult>> + Send + 'db>;
 
     /// Looks up the events of `source` at `timestamps`, returning a frame for
     /// each stored event and an error for each one that could not be read or
@@ -137,25 +137,29 @@ where
         mid_key: Option<&[u8]>,
         start: i64,
         end: i64,
-    ) -> Box<dyn Iterator<Item = FrameResult> + Send + 'db> {
+    ) -> Box<dyn Iterator<Item = Option<FrameResult>> + Send + 'db> {
         let prefix = StorageKey::builder()
             .start_key(source)
             .mid_key(mid_key.map(<[u8]>::to_vec))
             .build()
             .key();
         let source = source.to_owned();
-        let iter = self.snapshot().timestamp_range_iter(
+        let prefix_len = prefix.len();
+        let iter = self.snapshot().timestamp_range_scan(
             &prefix,
             Some(DateTime::from_timestamp_nanos(start)),
             Some(DateTime::from_timestamp_nanos(end)),
-            None,
-            Direction::Forward,
         );
-        Box::new(iter.map(move |item| {
-            let (key, value) = item.map_err(|e| format!("reading the store failed: {e:#}"))?;
-            let timestamp = key_timestamp(&key)
-                .ok_or_else(|| "the store holds a key without a timestamp".to_string())?;
-            encode_frame(&value, timestamp, &source)
+        Box::new(iter.map(move |item| match item {
+            Ok((key, _)) if key.len() < prefix_len + TIMESTAMP_SIZE => None,
+            item => Some((|| {
+                let (key, value) = item.map_err(|e| format!("reading the store failed: {e:#}"))?;
+                let value = decode_record::<T>(&value)
+                    .map_err(|e| format!("reading the store failed: {e:#}"))?;
+                let timestamp = key_timestamp(&key)
+                    .ok_or_else(|| "the store holds a key without a timestamp".to_string())?;
+                encode_frame(&value, timestamp, &source)
+            })()),
         }))
     }
 
@@ -602,6 +606,7 @@ async fn serve_multi_source_range(
         let events = stream::unfold(rows, |mut rows| async move {
             read_step(|| rows.next()).await.map(|row| (row, rows))
         })
+        .filter_map(std::future::ready)
         .map(move |event| {
             event.map(|(timestamp, frame)| SourceEvent {
                 timestamp,

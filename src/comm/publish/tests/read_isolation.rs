@@ -603,3 +603,62 @@ async fn blocked_replay_releases_ingest_lock_and_preserves_snapshot_boundary() {
 fn blocked_lookup_keeps_four_workers_responsive() {
     exercise(4, 5, true);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn malformed_range_keys_observe_disconnect_between_parts() {
+    use crate::storage::read::RANGE_RECORDS;
+
+    for code in [MessageCode::ReqRange, MessageCode::MultiSourceRange] {
+        let harness = setup_test_harness().await;
+        let store = harness.db.conn_store().unwrap();
+        for index in 0..RANGE_RECORDS * 3 {
+            let mut key = StorageKey::builder()
+                .start_key(BLOCKED_SENSOR)
+                .build()
+                .key();
+            key.push(0x81);
+            key.extend_from_slice(&u16::try_from(index).unwrap().to_be_bytes());
+            store.append(&key, b"invalid").unwrap();
+        }
+        let gate = harness.db.gate_reads(BLOCKED_SENSOR, RANGE_RECORDS / 2);
+        let (mut send, _recv) = harness.publish.conn.open_bi().await.unwrap();
+        if matches!(code, MessageCode::ReqRange) {
+            send_range_data_request(
+                &mut send,
+                code,
+                RequestRange {
+                    sensor: BLOCKED_SENSOR.to_owned(),
+                    kind: "conn".to_owned(),
+                    start: i64::MIN,
+                    end: 0,
+                    count: usize::MAX,
+                },
+            )
+            .await
+            .unwrap();
+        } else {
+            send_range_data_request(
+                &mut send,
+                code,
+                RequestMultiSourceRange {
+                    kind: "conn".to_owned(),
+                    sources: vec![(BLOCKED_SENSOR.to_owned(), i64::MIN)],
+                    end: 0,
+                    count: usize::MAX,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        within("malformed keys reaching the store gate", gate.blocked()).await;
+        harness.publish.conn.close(0_u32.into(), b"done");
+        harness.publish.conn.closed().await;
+        gate.open();
+        harness.server_handle.shutdown().await;
+        assert!(
+            gate.calls() <= RANGE_RECORDS + 1,
+            "a disconnected range read scanned {} raw records",
+            gate.calls() - 1
+        );
+    }
+}

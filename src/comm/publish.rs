@@ -75,9 +75,7 @@ use crate::server::{
     extract_cert_from_conn, service_fqdn_from_cert,
 };
 use crate::storage::read::{LOOKUP_KEYS, range_part, read_step};
-use crate::storage::{
-    Database, Direction, RawEventStore, StorageKey, StoreSnapshot, decode_record,
-};
+use crate::storage::{Database, RawEventStore, StorageKey, StoreSnapshot, decode_record};
 use crate::tls_reload::{self, TlsWatch};
 use crate::version_req::version_req;
 
@@ -1450,12 +1448,10 @@ where
                 .build()
                 .key();
             let mut iter = read_for_stream(sender, || {
-                snapshot.timestamp_range_raw_iter(
+                snapshot.timestamp_range_scan(
                     &prefix,
                     Some(DateTime::from_timestamp_nanos(msg.start_time())),
                     None,
-                    None,
-                    Direction::Forward,
                 )
             })
             .await?;
@@ -1466,6 +1462,9 @@ where
                 }
                 for item in part {
                     let (key, val) = item.context("Failed to read database")?;
+                    if key.len() < prefix.len() + TIMESTAMP_SIZE {
+                        continue;
+                    }
                     let val = decode_record::<T>(&val)?;
                     let (Some(orig_addr), Some(resp_addr)) = (val.orig_addr(), val.resp_addr())
                     else {
@@ -3171,13 +3170,10 @@ where
 
     let prefix = key_builder.build().key();
     let mut iter = read_for_stream(send, || {
-        store.timestamp_range_raw_iter(
+        store.timestamp_range_scan(
             &prefix,
             Some(DateTime::from_timestamp_nanos(request_range.start)),
             Some(DateTime::from_timestamp_nanos(request_range.end)),
-            None,
-            Direction::Forward,
-            false,
         )
     })
     .await?;
@@ -3187,9 +3183,12 @@ where
         if part.is_empty() {
             break;
         }
-        remaining -= part.len();
         for item in part {
             let (key, val) = item.context("Failed to read Database")?;
+            if key.len() < prefix.len() + TIMESTAMP_SIZE {
+                continue;
+            }
+            remaining -= 1;
             let timestamp = i64::from_be_bytes(key[(key.len() - TIMESTAMP_SIZE)..].try_into()?);
             let val = decode_record::<T>(&val)?;
             send_range_data(send, Some((val, timestamp, &request_range.sensor))).await?;

@@ -1418,6 +1418,32 @@ impl<'db, T> RawEventStore<'db, T> {
             direction,
             include_cursor,
             None,
+            false,
+        )
+    }
+
+    /// Returns raw publish rows, including malformed keys for read budgeting.
+    ///
+    /// Callers skip keys shorter than `prefix.len() + TIMESTAMP_SIZE` after
+    /// counting them, so a run of skipped keys cannot monopolize a read place.
+    pub(crate) fn timestamp_range_scan(
+        &self,
+        prefix: &[u8],
+        start: Option<DateTime>,
+        end: Option<DateTime>,
+    ) -> impl Iterator<Item = Result<RawValue, rocksdb::Error>> + 'db + use<'db, T>
+    where
+        T: 'db,
+    {
+        self.timestamp_range_raw_iter_with_snapshot(
+            prefix,
+            start,
+            end,
+            None,
+            Direction::Forward,
+            false,
+            None,
+            true,
         )
     }
 
@@ -1433,6 +1459,7 @@ impl<'db, T> RawEventStore<'db, T> {
         direction: Direction,
         include_cursor: bool,
         snapshot: Option<Arc<Snapshot<'db>>>,
+        include_malformed: bool,
     ) -> impl Iterator<Item = Result<RawValue, rocksdb::Error>> + 'db + use<'db, T>
     where
         T: 'db,
@@ -1550,7 +1577,7 @@ impl<'db, T> RawEventStore<'db, T> {
                     return true;
                 };
                 let Some(bytes) = key.get(prefix.len()..prefix.len() + TIMESTAMP_SIZE) else {
-                    return false;
+                    return include_malformed;
                 };
                 let timestamp = i64::from_be_bytes(
                     bytes
@@ -1793,6 +1820,7 @@ impl<T> StoreSnapshot<'_, T> {
 
 impl<'db, T: 'db> StoreSnapshot<'db, T> {
     /// Returns raw rows in timestamp order from this consistent view.
+    #[cfg(test)]
     pub(crate) fn timestamp_range_raw_iter(
         &self,
         prefix: &[u8],
@@ -1817,12 +1845,43 @@ impl<'db, T: 'db> StoreSnapshot<'db, T> {
             direction,
             false,
             Some(Arc::clone(&self.snapshot)),
+            false,
+        )
+    }
+
+    /// Returns raw publish rows from this view, including malformed keys.
+    ///
+    /// See [`RawEventStore::timestamp_range_scan`] for read budgeting.
+    pub(crate) fn timestamp_range_scan(
+        &self,
+        prefix: &[u8],
+        start: Option<DateTime>,
+        end: Option<DateTime>,
+    ) -> impl Iterator<Item = Result<RawValue, rocksdb::Error>> + Send + 'db + use<'db, T> {
+        RawEventStore::<T> {
+            db: self.db,
+            cf: self.cf,
+            append_unique_max_probes: APPEND_UNIQUE_MAX_PROBES,
+            phantom: PhantomData,
+            #[cfg(test)]
+            read_gates: self.read_gates,
+        }
+        .timestamp_range_raw_iter_with_snapshot(
+            prefix,
+            start,
+            end,
+            None,
+            Direction::Forward,
+            false,
+            Some(Arc::clone(&self.snapshot)),
+            true,
         )
     }
 }
 
 impl<'db, T: DeserializeOwned> StoreSnapshot<'db, T> {
     /// Returns decoded rows in timestamp order from this consistent view.
+    #[cfg(test)]
     pub(crate) fn timestamp_range_iter(
         &self,
         prefix: &[u8],
@@ -3291,6 +3350,51 @@ mod tests {
         assert!(done);
         assert_eq!(last, [format!("42/{:04}", super::read::RANGE_RECORDS)]);
         assert!(first.last().unwrap() < last.first().unwrap());
+    }
+
+    #[test]
+    fn publish_range_parts_count_keys_without_timestamps() {
+        let (_dir, db) = setup_db();
+        let store = db.conn_store().unwrap();
+        let prefix = b"sensor\0";
+        for index in 0..=super::read::RANGE_RECORDS {
+            let mut key = prefix.to_vec();
+            key.push(0x81);
+            key.extend_from_slice(&u16::try_from(index).unwrap().to_be_bytes());
+            store.append(&key, b"invalid").unwrap();
+        }
+        let mut iter = store.timestamp_range_scan(prefix, None, None);
+        assert_eq!(
+            super::read::range_part(&mut iter, usize::MAX).len(),
+            super::read::RANGE_RECORDS,
+            "skipped keys must consume the raw record budget"
+        );
+        assert_eq!(super::read::range_part(&mut iter, usize::MAX).len(), 1);
+        let snapshot = store.snapshot();
+        let mut iter = snapshot.timestamp_range_scan(prefix, None, None);
+        assert_eq!(
+            super::read::range_part(&mut iter, usize::MAX).len(),
+            super::read::RANGE_RECORDS
+        );
+        assert_eq!(super::read::range_part(&mut iter, usize::MAX).len(), 1);
+        assert_eq!(
+            store
+                .timestamp_range_iter(prefix, None, None, None, super::Direction::Forward)
+                .count(),
+            0
+        );
+        let mut key = prefix.to_vec();
+        key.extend_from_slice(&[0x81, 0, 0]);
+        store
+            .append(&key, &vec![0; super::read::RANGE_BYTES])
+            .unwrap();
+        let mut iter = store.timestamp_range_scan(prefix, None, None);
+        assert_eq!(super::read::range_part(&mut iter, usize::MAX).len(), 1);
+        assert_eq!(
+            super::read::range_part(&mut iter, usize::MAX).len(),
+            super::read::RANGE_RECORDS,
+            "malformed keys must also consume the byte budget"
+        );
     }
 
     #[test]

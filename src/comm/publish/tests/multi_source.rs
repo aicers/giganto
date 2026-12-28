@@ -3822,3 +3822,51 @@ async fn range_parts_keep_response_order_at_record_boundaries() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn range_parts_skip_malformed_keys_without_consuming_response_count() {
+    use crate::storage::read::RANGE_RECORDS;
+
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let store = harness.db.conn_store().unwrap();
+            for index in 0..=RANGE_RECORDS {
+                let mut key = StorageKey::builder().start_key("src1").build().key();
+                key.push(0x81);
+                key.extend_from_slice(&u16::try_from(index).unwrap().to_be_bytes());
+                store.append(&key, b"invalid").unwrap();
+            }
+            insert_conn(&harness.db, "src1", &[-1]);
+            let result = harness
+                .publish
+                .send_range_request::<(i64, String, Vec<u8>)>(
+                    MessageCode::ReqRange,
+                    RequestRange {
+                        sensor: "src1".to_owned(),
+                        kind: "conn".to_owned(),
+                        start: i64::MIN,
+                        end: 0,
+                        count: 1,
+                    },
+                )
+                .await;
+            assert_eq!(result.len(), 2);
+            assert_eq!(result.first().unwrap().as_ref().unwrap().0, -1);
+            assert!(result.last().unwrap().is_none());
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::MultiSourceRange,
+                RequestMultiSourceRange {
+                    kind: "conn".to_owned(),
+                    sources: vec![("src1".to_owned(), i64::MIN)],
+                    end: 0,
+                    count: 1,
+                },
+            )
+            .await;
+            assert_eq!(order(&events), [(-1, "src1")]);
+            assert_eq!(statuses(status), served(&["src1"]));
+        })
+    })
+    .await;
+}
