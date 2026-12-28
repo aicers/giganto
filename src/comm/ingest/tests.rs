@@ -4814,7 +4814,7 @@ async fn cancellation_releases_a_handler_blocked_writing_an_ack() {
 /// release the handler.
 struct DirectRequestHandler {
     _server_endpoint: Endpoint,
-    _server_conn: Connection,
+    server_conn: Connection,
     _client_endpoint: Endpoint,
     client_conn: Connection,
     send: quinn::SendStream,
@@ -4885,7 +4885,7 @@ async fn spawn_direct_request_handler(
 
     DirectRequestHandler {
         _server_endpoint: server_endpoint,
-        _server_conn: server_conn,
+        server_conn,
         _client_endpoint: client_endpoint,
         client_conn,
         send,
@@ -6416,6 +6416,130 @@ async fn an_undecodable_packet_source_announcement_is_refused_without_replacing_
         Some(announcement)
     );
     harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn a_stopped_announcement_response_reports_the_sensor_after_storing() {
+    use giganto_client::ingest::packet_source::{PacketSourceAnnouncement, PacketSources};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+    let handler = spawn_direct_request_handler(db.clone(), 1024).await;
+    let (mut send, mut recv) = handler.client_conn.open_bi().await.unwrap();
+    let announcement = PacketSourceAnnouncement {
+        sources: PacketSources::Itself,
+        vlan_split_ports: vec![],
+    };
+    send_raw(&mut send, &bincode::serialize(&announcement).unwrap())
+        .await
+        .unwrap();
+    let (server_send, server_recv) = handler.server_conn.accept_bi().await.unwrap();
+    recv.stop(0_u32.into()).unwrap();
+    assert_eq!(server_send.stopped().await.unwrap(), Some(0_u32.into()));
+    let sensor = test_sensor_name();
+    let error = super::store_packet_source_announcement(
+        server_send,
+        server_recv,
+        &db,
+        &sensor,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("answering packet source announcement of {sensor}"))
+    );
+    assert_eq!(db.packet_sources(&sensor).unwrap(), Some(announcement));
+    handler.token.cancel();
+    with_timeout("direct handler shutdown", SHUTDOWN_TIMEOUT, handler.handle)
+        .await
+        .unwrap()
+        .unwrap();
+    handler.client_conn.close(0_u32.into(), b"done");
+}
+
+#[tokio::test]
+async fn a_packet_source_worker_panic_is_reported_without_replacing_the_announcement() {
+    use giganto_client::ingest::packet_source::{
+        AnnouncementError, PacketSourceAnnouncement, PacketSources, send_packet_source_announcement,
+    };
+
+    let harness = TestHarness::new().await;
+    let previous = PacketSourceAnnouncement {
+        sources: PacketSources::Itself,
+        vlan_split_ports: vec!["port".into()],
+    };
+    send_packet_source_announcement(&harness.client.conn, &previous)
+        .await
+        .unwrap();
+    harness.db.panic_packet_source_writes(true);
+    let replacement = PacketSourceAnnouncement {
+        sources: PacketSources::Groups(vec![]),
+        vlan_split_ports: vec![],
+    };
+    let error = send_packet_source_announcement(&harness.client.conn, &replacement)
+        .await
+        .unwrap_err();
+    let AnnouncementError::Refused(message) = error else {
+        panic!("worker panic must be returned as a refusal: {error}");
+    };
+    assert!(message.contains(&format!(
+        "joining packet source write for {}",
+        test_sensor_name()
+    )));
+    assert_eq!(
+        harness.db.packet_sources(&test_sensor_name()).unwrap(),
+        Some(previous)
+    );
+    harness.db.panic_packet_source_writes(false);
+    send_packet_source_announcement(&harness.client.conn, &replacement)
+        .await
+        .unwrap();
+    assert_eq!(
+        harness.db.packet_sources(&test_sensor_name()).unwrap(),
+        Some(replacement)
+    );
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn cancelling_an_incomplete_packet_source_announcement_does_not_acknowledge_or_store_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+    let handler = spawn_direct_request_handler(db.clone(), 1024).await;
+    let (mut send, mut recv) = handler.client_conn.open_bi().await.unwrap();
+    // Announce a body without supplying it, so reading the announcement is pending.
+    send.write_all(&100_u32.to_le_bytes()).await.unwrap();
+    let (server_send, server_recv) = handler.server_conn.accept_bi().await.unwrap();
+    let token = CancellationToken::new();
+    token.cancel();
+    super::store_packet_source_announcement(
+        server_send,
+        server_recv,
+        &db,
+        &test_sensor_name(),
+        &token,
+    )
+    .await
+    .unwrap();
+    assert!(
+        with_timeout(
+            "cancelled announcement response",
+            SHUTDOWN_TIMEOUT,
+            giganto_client::publish::recv_ack_response(&mut recv),
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(db.packet_sources(&test_sensor_name()).unwrap(), None);
+    handler.token.cancel();
+    with_timeout("direct handler shutdown", SHUTDOWN_TIMEOUT, handler.handle)
+        .await
+        .unwrap()
+        .unwrap();
+    handler.client_conn.close(0_u32.into(), b"done");
 }
 
 #[tokio::test]

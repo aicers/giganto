@@ -267,7 +267,7 @@ use giganto_client::ingest::packet_source::{PacketSourceAnnouncement, PacketSour
 
 #[tokio::test(flavor = "current_thread")]
 #[serial_test::serial(publish_cluster)]
-async fn an_unreadable_announcement_does_not_stop_other_peer_filters_or_close_the_control_stream() {
+async fn an_unreadable_announcement_does_not_stop_other_filters_or_close_the_control_stream() {
     init_crypto();
     let (sensors, mut received) = setup_local_pcap_sensor(OWN_SENSOR).await;
     let node = Node::start(&NODE1, Ipv4Addr::LOCALHOST.into(), sensors);
@@ -275,6 +275,7 @@ async fn an_unreadable_announcement_does_not_stop_other_peer_filters_or_close_th
         .put_cf_for_test("packet sources", ORPHAN_SENSOR.as_bytes(), &[255; 4])
         .unwrap();
     let mut peer = node.connect_as(TestNode::Node2).await;
+    let mut engine = node.connect_as(TestNode::Reconverge).await;
     let (logs, _guard) = start_leveled_log_capture();
     for form in REQUEST_FORMS {
         let corrupt = build_filter_for_sensor(ORPHAN_SENSOR, 1, 2);
@@ -289,17 +290,110 @@ async fn an_unreadable_announcement_does_not_stop_other_peer_filters_or_close_th
             recv_with_timeout(&mut received, "healthy filter", TIMEOUT).await,
             healthy
         );
+        let corrupt = build_filter_for_sensor(ORPHAN_SENSOR, 5, 6);
+        let healthy = build_filter_for_sensor(OWN_SENSOR, 7, 8);
+        form.send(&mut engine, vec![corrupt, healthy.clone()]).await;
+        assert_eq!(
+            recv_with_timeout(&mut received, "healthy engine filter", TIMEOUT).await,
+            healthy
+        );
     }
     peer.close(b"done").await;
+    engine.close(b"done").await;
     node.shutdown().await;
     let errors = captured_lines_at(&logs, "ERROR");
-    assert_eq!(errors.len(), 4, "{errors:?}");
+    assert_eq!(errors.len(), 6, "{errors:?}");
     assert!(
         errors
             .iter()
             .all(|line| line.contains(ORPHAN_SENSOR) && line.contains("decoding packet sources")),
         "{errors:?}"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial(publish_cluster)]
+async fn a_recording_sensor_disconnecting_after_acceptance_does_not_cause_another_relay() {
+    let (sensors, _received) = setup_local_pcap_sensor(PEER_SENSOR).await;
+    let (first, second) = start_two_nodes(sensors.clone(), new_pcap_sensors()).await;
+    let routing = super::super::pcap::Routing {
+        db: first.db.clone(),
+        sensors: sensors.clone(),
+        peers: first.peers.clone(),
+        idents: first.peer_idents.clone(),
+        tls: build_test_tls_watch(&NODE1.build_certs()),
+    };
+    assert!(routing.handles(PEER_SENSOR).await.unwrap());
+    sensors.write().await.clear();
+    let (logs, _guard) = start_leveled_log_capture();
+    routing
+        .recording(build_filter_for_sensor(PEER_SENSOR, 10, 20), true)
+        .await;
+    let errors = captured_lines_at(&logs, "ERROR");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|line| line.contains(PEER_SENSOR) && line.contains("no node took the request"))
+    );
+    assert_eq!(
+        count_lines(&captured_lines_at(&logs, "INFO"), "Connected to "),
+        0,
+        "a peer request must not be forwarded after the recording sensor disconnects"
+    );
+    first.shutdown().await;
+    second.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial(publish_cluster)]
+async fn peer_setup_failures_name_the_phase_and_do_not_prevent_local_delivery() {
+    let (sensors, mut received) = setup_local_pcap_sensor(OWN_SENSOR).await;
+    let (first, second) = start_two_nodes(sensors.clone(), new_pcap_sensors()).await;
+    for (phase, hostname, invalid_certs) in [
+        ("configuring TLS", NODE2.server_name(), true),
+        ("starting PCAP connection", "", false),
+        ("connecting PCAP node", "wrong-peer.example", false),
+    ] {
+        let mut certs = (*NODE1.build_certs()).clone();
+        if invalid_certs {
+            certs.certs.clear();
+        }
+        *first.peer_idents.write().await = HashSet::from([PeerIdentity {
+            addr: peer_service_addr(second.addr),
+            hostname: hostname.into(),
+        }]);
+        let routing = super::super::pcap::Routing {
+            db: first.db.clone(),
+            sensors: sensors.clone(),
+            peers: first.peers.clone(),
+            idents: first.peer_idents.clone(),
+            tls: build_test_tls_watch(&Arc::new(certs)),
+        };
+        let (logs, _guard) = start_leveled_log_capture();
+        let healthy = build_filter_for_sensor(OWN_SENSOR, 30, 40);
+        tokio::join!(
+            routing.recording(build_filter_for_sensor(PEER_SENSOR, 10, 20), false),
+            routing.recording(healthy.clone(), false),
+        );
+        assert_eq!(
+            recv_with_timeout(&mut received, "local request after peer failure", TIMEOUT).await,
+            healthy
+        );
+        let errors = captured_lines_at(&logs, "ERROR");
+        assert_eq!(
+            count_lines(
+                &errors,
+                &format!("PCAP recording sensor {PEER_SENSOR}: no node took the request")
+            ),
+            1,
+            "{phase}: {errors:?}"
+        );
+        let debug = captured_lines_at(&logs, "DEBUG");
+        assert_eq!(count_lines(&debug, phase), 1, "{phase}: {debug:?}");
+    }
+    first.shutdown().await;
+    second.shutdown().await;
 }
 
 /// A sensor retaining the complete wire request, including its routing flags.
@@ -358,6 +452,93 @@ impl Drop for PacketSensor {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial(publish_cluster)]
+async fn a_closed_tracker_refuses_a_storing_request_without_asking_the_sensor() {
+    use giganto_client::publish::range::StoringNodePcapRequest;
+
+    init_crypto();
+    let sensors = new_pcap_sensors();
+    let mut sensor = PacketSensor::attach(&sensors, OWN_SENSOR, Answer::Accept).await;
+    let (server, client, _server_endpoint, _client_endpoint) =
+        setup_quic_loopback("pcap.shutdown", "storing request").await;
+    let (mut send, mut recv) = client.open_bi().await.unwrap();
+    send_range_data_request(
+        &mut send,
+        MessageCode::PcapToStoringNode,
+        StoringNodePcapRequest {
+            storing_sensor: OWN_SENSOR.into(),
+            request: SensorPcapRequest {
+                filter: build_filter_for_sensor(PEER_SENSOR, 10, 20),
+                on_behalf: true,
+                compare_vlans: true,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let stream = server.accept_bi().await.unwrap();
+    let tracker = TaskTracker::new();
+    tracker.close().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+    let (peers, idents) = new_peers_data(None);
+    let (logs, _guard) = start_leveled_log_capture();
+    super::super::handle_request(
+        stream,
+        db,
+        sensors,
+        build_ingest_sensors_from_list(&[]),
+        peers,
+        idents,
+        build_test_tls_watch(&NODE1.build_certs()),
+        tracker.clone(),
+        "storing-shutdown".into(),
+        true,
+        tracker.root_token().clone(),
+    )
+    .await
+    .unwrap();
+    recv_ack_response(&mut recv).await.unwrap();
+    assert_eq!(tracker.pending_count(), 0);
+    assert!(sensor.rx.try_recv().is_err());
+    assert_eq!(
+        count_lines(
+            &captured_lines_at(&logs, "WARN"),
+            "Rejected PCAP storing request"
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_request_does_not_start_recording_sensor_work() {
+    init_crypto();
+    let (mut send, _server_endpoint, _client_endpoint) = build_ack_stream("pcap.cancelled").await;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+    let tracker = TaskTracker::new();
+    let token = tracker.root_token().clone();
+    token.cancel();
+    let (peers, idents) = new_peers_data(None);
+    super::super::process_pcap_extract_filters(
+        db,
+        vec![build_filter_for_sensor(OWN_SENSOR, 10, 20)],
+        new_pcap_sensors(),
+        peers,
+        idents,
+        build_test_tls_watch(&NODE1.build_certs()),
+        &mut send,
+        "cancelled-recording",
+        false,
+        &tracker,
+        &token,
+    )
+    .await
+    .unwrap();
+    assert_eq!(tracker.pending_count(), 0);
 }
 
 #[tokio::test]

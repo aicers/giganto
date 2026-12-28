@@ -321,6 +321,8 @@ pub struct Database {
     #[cfg(test)]
     packet_sources_write_fault: Arc<AtomicBool>,
     #[cfg(test)]
+    packet_sources_write_panic: Arc<AtomicBool>,
+    #[cfg(test)]
     read_gates: Arc<read_gate::ReadGates>,
 }
 
@@ -360,6 +362,8 @@ impl Database {
             entry_id_write_fault: Arc::default(),
             #[cfg(test)]
             packet_sources_write_fault: Arc::default(),
+            #[cfg(test)]
+            packet_sources_write_panic: Arc::default(),
             #[cfg(test)]
             read_gates: Arc::default(),
         })

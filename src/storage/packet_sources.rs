@@ -25,6 +25,13 @@ impl Database {
             .store(fail, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Sets the isolated store's announcement-worker panic for tests.
+    #[cfg(test)]
+    pub(crate) fn panic_packet_source_writes(&self, panic: bool) {
+        self.packet_sources_write_panic
+            .store(panic, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Replaces a sensor's complete announcement independently of connection metadata.
     ///
     /// # Errors
@@ -35,6 +42,13 @@ impl Database {
         sensor: &str,
         announcement: &PacketSourceAnnouncement,
     ) -> Result<()> {
+        #[cfg(test)]
+        assert!(
+            !self
+                .packet_sources_write_panic
+                .load(std::sync::atomic::Ordering::Relaxed),
+            "injected packet source worker panic for {sensor}"
+        );
         #[cfg(test)]
         if self
             .packet_sources_write_fault
@@ -93,9 +107,10 @@ mod tests {
     use crate::storage::{Database, DbOptions};
 
     #[test]
-    fn announcement_changes_survive_an_ungraceful_restart() {
+    fn announcement_changes_survive_process_restarts() {
         const CHILD_DIR: &str = "GIGANTO_PACKET_SOURCE_RESTART_DIR";
         const CHILD_DELETE: &str = "GIGANTO_PACKET_SOURCE_RESTART_DELETE";
+        const CHILD_CRASH: &str = "GIGANTO_PACKET_SOURCE_RESTART_CRASH";
         const READY: &str = "announcement operation completed\n";
         let replacement = PacketSourceAnnouncement {
             sources: PacketSources::Groups(vec![]),
@@ -111,12 +126,15 @@ mod tests {
             let mut stdout = std::io::stdout().lock();
             stdout.write_all(READY.as_bytes()).unwrap();
             stdout.flush().unwrap();
-            // The parent kills this process without running RocksDB's destructor.
-            loop {
-                std::thread::park();
+            if env::var_os(CHILD_CRASH).is_some() {
+                // The parent kills this process without running RocksDB's destructor.
+                loop {
+                    std::thread::park();
+                }
             }
+            return;
         }
-        for delete in [false, true] {
+        for (delete, crash) in [(false, false), (true, false), (false, true), (true, true)] {
             let dir = tempfile::tempdir().unwrap();
             {
                 let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
@@ -134,13 +152,17 @@ mod tests {
             child
                 .args([
                     "--exact",
-                    "storage::packet_sources::tests::announcement_changes_survive_an_ungraceful_restart",
+                    "storage::packet_sources::tests::announcement_changes_survive_process_restarts",
                     "--nocapture",
                 ])
                 .env(CHILD_DIR, dir.path())
-                .env_remove(CHILD_DELETE);
+                .env_remove(CHILD_DELETE)
+                .env_remove(CHILD_CRASH);
             if delete {
                 child.env(CHILD_DELETE, "1");
+            }
+            if crash {
+                child.env(CHILD_CRASH, "1");
             }
             let mut child = child.stdout(Stdio::piped()).spawn().unwrap();
             let mut stdout = BufReader::new(child.stdout.take().unwrap());
@@ -148,16 +170,93 @@ mod tests {
             while !output.ends_with(READY) {
                 assert_ne!(stdout.read_line(&mut output).unwrap(), 0, "{output}");
             }
-            child.kill().unwrap();
-            assert!(!child.wait().unwrap().success());
+            if crash {
+                child.kill().unwrap();
+            } else {
+                // Drain libtest's result before waiting so the graceful child
+                // can finish and prove the exact test actually completed.
+                std::io::Read::read_to_string(&mut stdout, &mut output).unwrap();
+                assert!(output.contains("1 passed"), "{output}");
+            }
+            assert_eq!(child.wait().unwrap().success(), !crash);
             assert!(output.contains("running 1 test"), "{output}");
             let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
             assert_eq!(
                 db.packet_sources("recording").unwrap(),
                 (!delete).then(|| replacement.clone()),
-                "announcement change must survive without the database destructor"
+                "announcement change must survive a process restart (crash: {crash})"
             );
         }
+    }
+
+    #[test]
+    fn an_unreadable_database_row_reports_the_recording_sensor() {
+        let dir = tempfile::tempdir().unwrap();
+        let faulty_dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let mut options = rocksdb::Options::default();
+        options.create_if_missing(true);
+        options.create_missing_column_families(true);
+        // A failing merge leaves a row RocksDB itself cannot read, rather
+        // than bytes that only the announcement decoder cannot understand.
+        let mut cf_options = rocksdb::Options::default();
+        cf_options.set_merge_operator_associative("unreadable announcement", |_, _, _| None);
+        db.db = std::sync::Arc::new(
+            rocksdb::DB::open_cf_descriptors(
+                &options,
+                faulty_dir.path(),
+                [rocksdb::ColumnFamilyDescriptor::new(
+                    super::PACKET_SOURCES_CF,
+                    cf_options,
+                )],
+            )
+            .unwrap(),
+        );
+        let cf = db.get_cf_handle(super::PACKET_SOURCES_CF).unwrap();
+        db.db.merge_cf(cf, "recording", b"unreadable").unwrap();
+        let error = db.packet_sources("recording").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("reading packet sources of recording")
+        );
+        assert!(error.chain().count() > 1, "{error:#}");
+    }
+
+    #[test]
+    fn read_only_storage_refuses_changes_without_losing_the_announcement() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let original = PacketSourceAnnouncement {
+            sources: PacketSources::Itself,
+            vlan_split_ports: vec!["port".into()],
+        };
+        db.store_packet_sources("recording", &original).unwrap();
+        db.shutdown().unwrap();
+        let options = rocksdb::Options::default();
+        let families = rocksdb::DB::list_cf(&options, dir.path()).unwrap();
+        db.db = std::sync::Arc::new(
+            rocksdb::DB::open_cf_for_read_only(&options, dir.path(), families, false).unwrap(),
+        );
+        let replacement = PacketSourceAnnouncement {
+            sources: PacketSources::Groups(vec![]),
+            vlan_split_ports: vec![],
+        };
+        let error = db
+            .store_packet_sources("recording", &replacement)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("storing packet sources of recording")
+        );
+        let error = db.delete_packet_sources("recording").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("deleting packet sources of recording")
+        );
+        assert_eq!(db.packet_sources("recording").unwrap(), Some(original));
     }
 
     #[test]

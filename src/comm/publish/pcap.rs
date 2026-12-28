@@ -65,10 +65,9 @@ impl Routing {
     /// Routes one filter, preventing a peer's request from circulating between recording nodes.
     pub(super) async fn recording(&self, filter: PcapFilter, from_peer: bool) {
         self.route_recording(&filter, from_peer).await;
-        debug!(
-            "Finished PCAP recording sensor {} at {}",
-            filter.sensor, filter.start_time
-        );
+        let sensor = &filter.sensor;
+        let start = filter.start_time;
+        debug!("Finished PCAP recording sensor {sensor} at {start}");
     }
 
     async fn route_recording(&self, filter: &PcapFilter, from_peer: bool) {
@@ -88,10 +87,8 @@ impl Routing {
             if local {
                 self.sources(filter, announcement.as_ref()).await;
             } else {
-                error!(
-                    "PCAP recording sensor {}: no node took the request",
-                    filter.sensor
-                );
+                let sensor = &filter.sensor;
+                error!("PCAP recording sensor {sensor}: no node took the request");
             }
             return;
         }
@@ -158,10 +155,8 @@ impl Routing {
             } else {
                 "no node took the request"
             };
-            error!(
-                "PCAP recording sensor {}, storing sensor {sensor}: {reason}",
-                body.request.filter.sensor
-            );
+            let recording = &body.request.filter.sensor;
+            error!("PCAP recording sensor {recording}, storing sensor {sensor}: {reason}");
         }
     }
 
@@ -259,16 +254,12 @@ impl Drop for CloseEndpoint {
 /// Requests packets from a connected storing sensor with a ten-second deadline.
 pub(super) async fn sensor_request(conn: &Connection, sensor: &str, request: &SensorPcapRequest) {
     let result = timeout(REQUEST_TIMEOUT, pcap_extract_request(conn, request)).await;
+    let recording = &request.filter.sensor;
+    let context = format_args!("PCAP recording sensor {recording}, storing sensor {sensor}");
     match result {
         Ok(Ok(())) => {}
-        Ok(Err(error)) => error!(
-            "PCAP recording sensor {}, storing sensor {sensor}: sensor refused or failed: {error}",
-            request.filter.sensor
-        ),
-        Err(_) => error!(
-            "PCAP recording sensor {}, storing sensor {sensor}: sensor did not answer within 10 seconds",
-            request.filter.sensor
-        ),
+        Ok(Err(error)) => error!("{context}: sensor refused or failed: {error}"),
+        Err(_) => error!("{context}: sensor did not answer within 10 seconds"),
     }
 }
 
