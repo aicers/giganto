@@ -5757,6 +5757,7 @@ mod tests {
     fn packet_retention_key(sensor: &str, event_timestamp: i64, packet_timestamp: i64) -> Vec<u8> {
         let mut key = conn_key(sensor, event_timestamp);
         key.push(0x00);
+        key.extend_from_slice(b"requested-sensor\0");
         key.extend_from_slice(&packet_timestamp.to_be_bytes());
         key
     }
@@ -5772,10 +5773,16 @@ mod tests {
             ("s10", vec![-1, cutoff - 1]),
         ] {
             for timestamp in timestamps {
-                let key = packet_retention_key(sensor, timestamp, cutoff + 1);
-                db.put_cf_for_test("packet", &key, b"packet").unwrap();
-                if sensor == "s10" || timestamp >= cutoff {
-                    expected.push(key);
+                for requested in ["other", "other-long"] {
+                    let mut key = conn_key(sensor, timestamp);
+                    key.push(0);
+                    key.extend_from_slice(requested.as_bytes());
+                    key.push(0);
+                    key.extend_from_slice(&(cutoff + 1).to_be_bytes());
+                    db.put_cf_for_test("packet", &key, b"packet").unwrap();
+                    if sensor == "s10" || timestamp >= cutoff {
+                        expected.push(key);
+                    }
                 }
             }
         }

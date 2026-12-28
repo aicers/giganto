@@ -168,7 +168,10 @@ impl EndpointStatusQuery {
     ) -> Result<Vec<EndpointLoss>> {
         let db = ctx.data::<Database>()?.clone();
         let tracker = ctx.data::<TaskTracker>()?;
-        let losses = read_off_runtime(tracker, move || db.endpoint_losses_since(since.0)).await?;
+        let losses = read_off_runtime(tracker, "endpoint history", move || {
+            db.endpoint_losses_since(since.0)
+        })
+        .await?;
         Ok(losses.into_iter().map(Into::into).collect())
     }
 
@@ -186,7 +189,10 @@ impl EndpointStatusQuery {
     ) -> Result<Vec<EndpointDuplicateKeyEvent>> {
         let db = ctx.data::<Database>()?.clone();
         let tracker = ctx.data::<TaskTracker>()?;
-        let events = read_off_runtime(tracker, move || db.endpoint_events_since(since.0)).await?;
+        let events = read_off_runtime(tracker, "endpoint history", move || {
+            db.endpoint_events_since(since.0)
+        })
+        .await?;
         Ok(events
             .into_iter()
             .map(EndpointDuplicateKeyEvent::from)
@@ -241,12 +247,13 @@ impl EndpointStatusQuery {
     }
 }
 
-/// Runs a history read on Tokio's blocking pool, under the generation's
+/// Runs a store read on Tokio's blocking pool, under the generation's
 /// top-level tracker, and awaits its result.
 ///
-/// `endpointLosses` scans the whole retained loss column family whatever
-/// `since` is, and `endpointEvents` reads an unpaged range; the 30-day
-/// retention bounds their age, not their size. Run on an async worker, either
+/// Packet counts scan every packet in a request. `endpointLosses` scans the
+/// whole retained loss column family whatever `since` is, and
+/// `endpointEvents` reads an unpaged range; the 30-day
+/// retention bounds their age, not their size. Run on an async worker, any
 /// read would hold that worker for the whole scan, stalling the ingestion,
 /// timers and requests scheduled on it.
 ///
@@ -259,26 +266,30 @@ impl EndpointStatusQuery {
 /// generation drains before it shuts the store down; the supervisor ignores
 /// cancellation, because there is nothing it could cancel. It hands the result
 /// to the request, and logs a failure nobody is left to receive.
-async fn read_off_runtime<T, F>(tracker: &TaskTracker, read: F) -> Result<T>
+pub(super) async fn read_off_runtime<T, F>(
+    tracker: &TaskTracker,
+    operation: &'static str,
+    read: F,
+) -> Result<T>
 where
     F: FnOnce() -> anyhow::Result<T> + Send + 'static,
     T: Send + 'static,
 {
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
     tracker
-        .spawn("endpoint-history-read", |_cancel| async move {
+        .spawn(operation, |_cancel| async move {
             let result = match tokio::task::spawn_blocking(read).await {
                 Ok(result) => result.map_err(|e| format!("{e:#}")),
-                Err(e) => Err(format!("the endpoint history read did not finish: {e}")),
+                Err(e) => Err(format!("the {operation} read did not finish: {e}")),
             };
             if let Err(Err(e)) = result_tx.send(result) {
-                tracing::warn!("endpoint history read for a dropped request failed: {e}");
+                tracing::warn!("{operation} read for a dropped request failed: {e}");
             }
         })
-        .map_err(|e| format!("could not start the endpoint history read: {e}"))?;
+        .map_err(|e| format!("could not start the {operation} read: {e}"))?;
     result_rx
         .await
-        .map_err(|_| "the endpoint history read ended without a result")?
+        .map_err(|_| format!("the {operation} read ended without a result"))?
         .map_err(Into::into)
 }
 

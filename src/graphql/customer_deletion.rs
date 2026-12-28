@@ -5765,10 +5765,22 @@ mod tests {
                 .iter()
                 .map(|core| event_key(sensor, &[&core.to_be_bytes()[..], &[0], &time].concat()))
                 .collect(),
-            "packet" => vec![event_key(
-                sensor,
-                &[&time[..], &[0], &25_i64.to_be_bytes()].concat(),
-            )],
+            "packet" => ["other", "other-long"]
+                .into_iter()
+                .map(|requested| {
+                    event_key(
+                        sensor,
+                        &[
+                            &time[..],
+                            &[0],
+                            requested.as_bytes(),
+                            &[0],
+                            &25_i64.to_be_bytes(),
+                        ]
+                        .concat(),
+                    )
+                })
+                .collect(),
             _ => vec![event_key(sensor, &time)],
         }
     }
@@ -6077,7 +6089,11 @@ mod tests {
             assert!(!runtime.3.read().await.contains_key(channel));
         }
         for cf in PIGLET_COLUMN_FAMILIES {
-            assert_eq!(db.entries_for_test(cf).unwrap().len(), 2, "{cf}");
+            assert_eq!(
+                db.entries_for_test(cf).unwrap().len(),
+                2 * record_keys(cf, left, 30).len(),
+                "{cf}"
+            );
         }
 
         // Retention finds what is left through the rows.

@@ -1592,3 +1592,33 @@ start. `customerDataDeletionResult` lists the names of both lists in
 
 The periods are stored in a column family of their own, so earlier releases
 cannot open a database this release has opened.
+
+## Session packets
+
+`packets(filter: PacketFilter!, localOnly: Boolean, first: Int, after: String,
+last: Int, before: String)` returns a paged packet connection. `pcap(filter:
+PacketFilter!, localOnly: Boolean)` returns `requestTime` and `parsedPcap` for
+the first ten decodable packets in the range.
+Both filters require `sensor` (the storing sensor that sent the records),
+`requestedSensor` (the sensor that recorded the session), and `requestTime`.
+The optional `packetTime: {start, end}` range and paging order use storage key
+times; the end is exclusive.
+
+Different packets received at the same nanosecond are kept at successive free
+nanoseconds in the key, within the collision limit. Identical retransmissions
+are stored once. Returned `packetTime` and timestamps in `parsedPcap` retain
+the packet's original time. Retention uses request time and storing sensor.
+
+`packetCounts(requestedSensor: String!, requestTime: DateTime!, sensors:
+[String!]!, localOnly: Boolean): [PacketCount!]!` returns one entry per distinct
+storing sensor in input order, including zeros when none are stored. Each entry
+has `sensor`, `count`, and `size`; count and size are decimal strings, and size
+is the sum of packet bytes before Base64 encoding. An empty sensor list returns
+an empty list. Like `packets` and `pcap`, counts skip records that cannot be
+decoded. A store read failure or required peer failure fails the whole query
+instead of returning partial counts.
+
+For all three queries, omitted or false `localOnly` reads each storing sensor
+from the node responsible for it. With `localOnly: true`, only this node's store
+is read, even if the sensor has moved to another node. No peer is contacted.
+Callers querying every node themselves should use this flag.

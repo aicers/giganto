@@ -1776,7 +1776,14 @@ async fn packet_key_includes_ingest_timestamp_and_packet_timestamp() {
     let (key, _value) = wait_for_raw_event_kv(&harness.db, RAW_EVENT_KIND_PACKET).await;
     let expected_key = StorageKey::builder()
         .start_key(&test_sensor_name())
-        .mid_key(Some(timestamp.to_be_bytes().to_vec()))
+        .mid_key(Some(
+            [
+                timestamp.to_be_bytes().as_slice(),
+                b"\0",
+                body.requested_sensor.as_bytes(),
+            ]
+            .concat(),
+        ))
         .end_key(body.packet_timestamp)
         .build()
         .key();
@@ -2790,7 +2797,7 @@ async fn a_resent_batch_is_stored_and_forwarded_once() {
 }
 
 #[tokio::test]
-async fn periodic_time_series_and_packet_writes_still_overwrite() {
+async fn periodic_series_overwrites_and_packets_keep_collisions() {
     let harness = TestHarness::with_ack_transmission(1).await;
     let timestamp = next_timestamp();
 
@@ -2848,12 +2855,58 @@ async fn periodic_time_series_and_packet_writes_still_overwrite() {
         ],
     )
     .await;
+    send_batch_and_receive_ack(
+        &mut send,
+        &mut recv,
+        &[
+            (timestamp, packets[0].clone()),
+            (timestamp, packets[1].clone()),
+        ],
+    )
+    .await;
     send.finish().expect("failed to shutdown stream");
     assert_eq!(
         stored_timestamps_and_values(&harness.db.packet_store().unwrap()),
-        vec![(packet_timestamp, packets[1].clone())]
+        vec![
+            (packet_timestamp, packets[0].clone()),
+            (packet_timestamp + 1, packets[1].clone())
+        ]
     );
 
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn packets_for_two_requested_sensors_stay_separate() {
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let timestamp = next_timestamp();
+    let (mut send, mut recv) = harness.open_bi().await;
+    send_record_header(&mut send, RawEventKind::Packet)
+        .await
+        .unwrap();
+    let records: Vec<_> = ["r", "requested-long"]
+        .into_iter()
+        .map(|sensor| {
+            (
+                timestamp,
+                bincode::serialize(&Packet {
+                    packet_timestamp: timestamp,
+                    packet: vec![1],
+                    requested_sensor: sensor.to_string(),
+                })
+                .unwrap(),
+            )
+        })
+        .collect();
+    send_batch_and_receive_ack(&mut send, &mut recv, &records).await;
+    send_batch_and_receive_ack(&mut send, &mut recv, &records).await;
+    send.finish().unwrap();
+    let stored = stored_kvs(&harness.db.packet_store().unwrap());
+    assert_eq!(stored.len(), 2);
+    for ((key, value), (_, expected)) in stored.iter().zip(&records) {
+        assert_eq!(key_timestamp(key), timestamp);
+        assert_eq!(value, expected);
+    }
     harness.shutdown(b"done").await;
 }
 

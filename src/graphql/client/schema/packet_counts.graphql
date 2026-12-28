@@ -1,0 +1,7 @@
+query PacketCounts($requestedSensor: String!, $requestTime: DateTime!, $sensors: [String!]!, $localOnly: Boolean) {
+  packetCounts(requestedSensor: $requestedSensor, requestTime: $requestTime, sensors: $sensors, localOnly: $localOnly) {
+    sensor
+    count
+    size
+  }
+}
