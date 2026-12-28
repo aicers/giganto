@@ -4,6 +4,9 @@ mod decode;
 pub mod deletion_coordination;
 pub(crate) mod endpoint;
 mod migration;
+pub(crate) mod read;
+#[cfg(test)]
+mod read_gate;
 pub(crate) mod sensor_periods;
 
 use std::{
@@ -252,7 +255,7 @@ impl<'db, T> RetentionStores<'db, T> {
             standard_cfs: Vec::new(),
             non_standard_cfs: Vec::new(),
             periodic_time_series: RawEventStore::new(
-                &db.db,
+                db,
                 db.get_cf_handle(PERIODIC_TIME_SERIES_CF)?,
                 db.append_unique_max_probes,
             ),
@@ -314,6 +317,8 @@ pub struct Database {
     /// shared by every clone.
     #[cfg(test)]
     entry_id_write_fault: Arc<AtomicBool>,
+    #[cfg(test)]
+    read_gates: Arc<read_gate::ReadGates>,
 }
 
 impl Database {
@@ -350,7 +355,15 @@ impl Database {
             append_unique_max_probes: APPEND_UNIQUE_MAX_PROBES,
             #[cfg(test)]
             entry_id_write_fault: Arc::default(),
+            #[cfg(test)]
+            read_gates: Arc::default(),
         })
+    }
+
+    /// Blocks reads of this database's sensor after `after` read calls.
+    #[cfg(test)]
+    pub(crate) fn gate_reads(&self, sensor: &str, after: usize) -> read_gate::ReadGate {
+        self.read_gates.close(sensor, after)
     }
 
     /// Sets the append-unique probe limit for stores created from this database.
@@ -415,14 +428,14 @@ impl Database {
             if NON_STANDARD_CFS.contains(&store) {
                 let cf = self.get_cf_handle(store)?;
                 stores.non_standard_cfs.push(RawEventStore::new(
-                    &self.db,
+                    self,
                     cf,
                     self.append_unique_max_probes,
                 ));
             } else {
                 let cf = self.get_cf_handle(store)?;
                 stores.standard_cfs.push(RawEventStore::new(
-                    &self.db,
+                    self,
                     cf,
                     self.append_unique_max_probes,
                 ));
@@ -462,151 +475,91 @@ impl Database {
     /// Returns the raw event store for connections.
     pub fn conn_store(&self) -> Result<RawEventStore<'_, Conn>> {
         let cf = self.get_cf_handle("conn")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the raw event store for dns.
     pub fn dns_store(&self) -> Result<RawEventStore<'_, Dns>> {
         let cf = self.get_cf_handle("dns")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the raw event store for `malformed_dns`.
     pub fn malformed_dns_store(&self) -> Result<RawEventStore<'_, ClientMalformedDns>> {
         let cf = self.get_cf_handle("malformed_dns")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the raw event store for log.
     pub fn log_store(&self) -> Result<RawEventStore<'_, Log>> {
         let cf = self.get_cf_handle("log")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the raw event store for http.
     pub fn http_store(&self) -> Result<RawEventStore<'_, Http>> {
         let cf = self.get_cf_handle("http")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the raw event store for rdp.
     pub fn rdp_store(&self) -> Result<RawEventStore<'_, Rdp>> {
         let cf = self.get_cf_handle("rdp")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the raw event store for periodic time series.
     pub fn periodic_time_series_store(&self) -> Result<RawEventStore<'_, PeriodicTimeSeries>> {
         let cf = self.get_cf_handle(PERIODIC_TIME_SERIES_CF)?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the raw event store for smtp.
     pub fn smtp_store(&self) -> Result<RawEventStore<'_, Smtp>> {
         let cf = self.get_cf_handle("smtp")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the raw event store for ntlm.
     pub fn ntlm_store(&self) -> Result<RawEventStore<'_, Ntlm>> {
         let cf = self.get_cf_handle("ntlm")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the raw event store for kerberos.
     pub fn kerberos_store(&self) -> Result<RawEventStore<'_, Kerberos>> {
         let cf = self.get_cf_handle("kerberos")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the raw event store for ssh.
     pub fn ssh_store(&self) -> Result<RawEventStore<'_, Ssh>> {
         let cf = self.get_cf_handle("ssh")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the raw event store for dce rpc.
     pub fn dce_rpc_store(&self) -> Result<RawEventStore<'_, DceRpc>> {
         let cf = self.get_cf_handle("dce rpc")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for statistics
     pub fn statistics_store(&self) -> Result<RawEventStore<'_, Statistics>> {
         let cf = self.get_cf_handle("statistics")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for operation log
     pub fn op_log_store(&self) -> Result<RawEventStore<'_, OpLog>> {
         let cf = self.get_cf_handle("oplog")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for packet
     pub fn packet_store(&self) -> Result<RawEventStore<'_, Packet>> {
         let cf = self.get_cf_handle("packet")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for connection sensors
@@ -753,81 +706,49 @@ impl Database {
     /// Returns the store for Ftp
     pub fn ftp_store(&self) -> Result<RawEventStore<'_, Ftp>> {
         let cf = self.get_cf_handle("ftp")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for Mqtt
     pub fn mqtt_store(&self) -> Result<RawEventStore<'_, Mqtt>> {
         let cf = self.get_cf_handle("mqtt")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for ldap
     pub fn ldap_store(&self) -> Result<RawEventStore<'_, Ldap>> {
         let cf = self.get_cf_handle("ldap")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for tls
     pub fn tls_store(&self) -> Result<RawEventStore<'_, Tls>> {
         let cf = self.get_cf_handle("tls")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for smb
     pub fn smb_store(&self) -> Result<RawEventStore<'_, Smb>> {
         let cf = self.get_cf_handle("smb")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for nfs
     pub fn nfs_store(&self) -> Result<RawEventStore<'_, Nfs>> {
         let cf = self.get_cf_handle("nfs")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for bootp
     pub fn bootp_store(&self) -> Result<RawEventStore<'_, Bootp>> {
         let cf = self.get_cf_handle("bootp")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for dhcp
     pub fn dhcp_store(&self) -> Result<RawEventStore<'_, Dhcp>> {
         let cf = self.get_cf_handle("dhcp")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for ARP frames.
@@ -837,11 +758,7 @@ impl Database {
     /// Returns an error if the ARP column family cannot be opened.
     pub fn arp_store(&self) -> Result<RawEventStore<'_, Arp>> {
         let cf = self.get_cf_handle("arp")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for `DHCPv6` messages.
@@ -851,11 +768,7 @@ impl Database {
     /// Returns an error if the dhcpv6 column family cannot be opened.
     pub(crate) fn dhcpv6_store(&self) -> Result<RawEventStore<'_, Dhcpv6>> {
         let cf = self.get_cf_handle("dhcpv6")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for TCP SYN fingerprints.
@@ -865,11 +778,7 @@ impl Database {
     /// Returns an error if the tcp syn column family cannot be opened.
     pub(crate) fn tcp_syn_store(&self) -> Result<RawEventStore<'_, TcpSyn>> {
         let cf = self.get_cf_handle("tcp syn")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for mDNS messages.
@@ -879,11 +788,7 @@ impl Database {
     /// Returns an error if the mdns column family cannot be opened.
     pub(crate) fn mdns_store(&self) -> Result<RawEventStore<'_, Mdns>> {
         let cf = self.get_cf_handle("mdns")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
     /// Returns the store for NBNS messages.
     ///
@@ -892,11 +797,7 @@ impl Database {
     /// Returns an error if the nbns column family cannot be opened.
     pub(crate) fn nbns_store(&self) -> Result<RawEventStore<'_, Nbns>> {
         let cf = self.get_cf_handle("nbns")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
     /// Returns the store for SSDP messages.
     ///
@@ -905,11 +806,7 @@ impl Database {
     /// Returns an error if the ssdp column family cannot be opened.
     pub(crate) fn ssdp_store(&self) -> Result<RawEventStore<'_, Ssdp>> {
         let cf = self.get_cf_handle("ssdp")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for `IPv6` neighbor discovery packets.
@@ -919,11 +816,7 @@ impl Database {
     /// Returns an error if the ndp column family cannot be opened.
     pub(crate) fn ndp_store(&self) -> Result<RawEventStore<'_, Ndp>> {
         let cf = self.get_cf_handle("ndp")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for LLMNR messages.
@@ -933,211 +826,127 @@ impl Database {
     /// Returns an error if the llmnr column family cannot be opened.
     pub(crate) fn llmnr_store(&self) -> Result<RawEventStore<'_, Llmnr>> {
         let cf = self.get_cf_handle("llmnr")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for radius
     pub fn radius_store(&self) -> Result<RawEventStore<'_, Radius>> {
         let cf = self.get_cf_handle("radius")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for icmp
     pub fn icmp_store(&self) -> Result<RawEventStore<'_, Icmp>> {
         let cf = self.get_cf_handle("icmp")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `ProcessCreate` (#1).
     pub fn process_create_store(&self) -> Result<RawEventStore<'_, ProcessCreate>> {
         let cf = self.get_cf_handle("process create")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `FileCreateTime` (#2).
     pub fn file_create_time_store(&self) -> Result<RawEventStore<'_, FileCreationTimeChanged>> {
         let cf = self.get_cf_handle("file create time")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `NetworkConnect` (#3).
     pub fn network_connect_store(&self) -> Result<RawEventStore<'_, NetworkConnection>> {
         let cf = self.get_cf_handle("network connect")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `ProcessTerminate` (#5).
     pub fn process_terminate_store(&self) -> Result<RawEventStore<'_, ProcessTerminated>> {
         let cf = self.get_cf_handle("process terminate")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `ImageLoad` (#7).
     pub fn image_load_store(&self) -> Result<RawEventStore<'_, ImageLoaded>> {
         let cf = self.get_cf_handle("image load")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `FileCreate` (#11).
     pub fn file_create_store(&self) -> Result<RawEventStore<'_, FileCreate>> {
         let cf = self.get_cf_handle("file create")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `RegistryValueSet` (#13).
     pub fn registry_value_set_store(&self) -> Result<RawEventStore<'_, RegistryValueSet>> {
         let cf = self.get_cf_handle("registry value set")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `RegistryKeyRename` (#14).
     pub fn registry_key_rename_store(&self) -> Result<RawEventStore<'_, RegistryKeyValueRename>> {
         let cf = self.get_cf_handle("registry key rename")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `FileCreateStreamHash` (#15).
     pub fn file_create_stream_hash_store(&self) -> Result<RawEventStore<'_, FileCreateStreamHash>> {
         let cf = self.get_cf_handle("file create stream hash")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `PipeEvent` (#17).
     pub fn pipe_event_store(&self) -> Result<RawEventStore<'_, PipeEvent>> {
         let cf = self.get_cf_handle("pipe event")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `DnsQuery` (#22).
     pub fn dns_query_store(&self) -> Result<RawEventStore<'_, DnsEvent>> {
         let cf = self.get_cf_handle("dns query")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `FileDelete` (#23).
     pub fn file_delete_store(&self) -> Result<RawEventStore<'_, FileDelete>> {
         let cf = self.get_cf_handle("file delete")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `ProcessTamper` (#25).
     pub fn process_tamper_store(&self) -> Result<RawEventStore<'_, ProcessTampering>> {
         let cf = self.get_cf_handle("process tamper")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `FileDeleteDetected` (#26).
     pub fn file_delete_detected_store(&self) -> Result<RawEventStore<'_, FileDeleteDetected>> {
         let cf = self.get_cf_handle("file delete detected")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for event `netflow5`.
     pub fn netflow5_store(&self) -> Result<RawEventStore<'_, Netflow5>> {
         let cf = self.get_cf_handle("netflow5")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for event `netflow9`.
     pub fn netflow9_store(&self) -> Result<RawEventStore<'_, Netflow9>> {
         let cf = self.get_cf_handle("netflow9")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for security log.
     pub fn secu_log_store(&self) -> Result<RawEventStore<'_, SecuLog>> {
         let cf = self.get_cf_handle("seculog")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `DriverLoad` (#6).
     pub fn driver_load_store(&self) -> Result<RawEventStore<'_, DriverLoad>> {
         let cf = self.get_cf_handle("driver load")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `SysmonServiceStateChange`.
@@ -1145,11 +954,7 @@ impl Database {
         &self,
     ) -> Result<RawEventStore<'_, SysmonServiceStateChange>> {
         let cf = self.get_cf_handle("sysmon service state change")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `SysmonConfigChange`.
@@ -1157,91 +962,55 @@ impl Database {
         &self,
     ) -> Result<RawEventStore<'_, SysmonConfigChange>> {
         let cf = self.get_cf_handle("sysmon config change")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `SysmonError`.
     pub(crate) fn sysmon_error_store(&self) -> Result<RawEventStore<'_, SysmonError>> {
         let cf = self.get_cf_handle("sysmon error")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `CreateRemoteThread` (#8).
     pub fn create_remote_thread_store(&self) -> Result<RawEventStore<'_, CreateRemoteThread>> {
         let cf = self.get_cf_handle("create remote thread")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `RawAccessRead` (#9).
     pub fn raw_access_read_store(&self) -> Result<RawEventStore<'_, RawAccessRead>> {
         let cf = self.get_cf_handle("raw access read")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `ProcessAccess` (#10).
     pub fn process_access_store(&self) -> Result<RawEventStore<'_, ProcessAccess>> {
         let cf = self.get_cf_handle("process access")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for sysmon event `RegistryObjectAddDel` (#12).
     pub fn registry_object_add_del_store(&self) -> Result<RawEventStore<'_, RegistryObjectAddDel>> {
         let cf = self.get_cf_handle("registry object add del")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for endpoint Windows event log records.
     pub fn endpoint_windows_event_log_store(&self) -> Result<RawEventStore<'_, WindowsEventLog>> {
         let cf = self.get_cf_handle("endpoint windows event log")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for endpoint journald records.
     pub fn endpoint_journald_store(&self) -> Result<RawEventStore<'_, Journald>> {
         let cf = self.get_cf_handle("endpoint journald")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for endpoint auditd records.
     pub fn endpoint_auditd_store(&self) -> Result<RawEventStore<'_, Auditd>> {
         let cf = self.get_cf_handle("endpoint auditd")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the endpoint verdict store.
@@ -1252,11 +1021,7 @@ impl Database {
         &self,
     ) -> Result<RawEventStore<'_, giganto_client::ingest::endpoint_verdict::EndpointVerdict>> {
         let cf = self.get_cf_handle("endpoint verdict")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for endpoint Amsi records.
@@ -1266,11 +1031,7 @@ impl Database {
     /// Returns an error if the endpoint Amsi column family is unavailable.
     pub(crate) fn endpoint_amsi_store(&self) -> Result<RawEventStore<'_, Amsi>> {
         let cf = self.get_cf_handle("endpoint amsi")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for endpoint Etw records.
@@ -1280,11 +1041,7 @@ impl Database {
     /// Returns an error if the endpoint Etw column family is unavailable.
     pub(crate) fn endpoint_etw_store(&self) -> Result<RawEventStore<'_, Etw>> {
         let cf = self.get_cf_handle("endpoint etw")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for macOS endpoint process execution records.
@@ -1296,11 +1053,7 @@ impl Database {
         &self,
     ) -> Result<RawEventStore<'_, MacosProcessExec>> {
         let cf = self.get_cf_handle("endpoint macos process exec")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for macOS endpoint process exit records.
@@ -1312,11 +1065,7 @@ impl Database {
         &self,
     ) -> Result<RawEventStore<'_, MacosProcessExit>> {
         let cf = self.get_cf_handle("endpoint macos process exit")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for macOS endpoint file records.
@@ -1326,11 +1075,7 @@ impl Database {
     /// Returns an error if the `endpoint macos file` column family is unavailable.
     pub(crate) fn endpoint_macos_file_store(&self) -> Result<RawEventStore<'_, MacosFile>> {
         let cf = self.get_cf_handle("endpoint macos file")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for macOS endpoint network records.
@@ -1340,11 +1085,7 @@ impl Database {
     /// Returns an error if the `endpoint macos network` column family is unavailable.
     pub(crate) fn endpoint_macos_network_store(&self) -> Result<RawEventStore<'_, MacosNetwork>> {
         let cf = self.get_cf_handle("endpoint macos network")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for other macOS endpoint event records.
@@ -1354,11 +1095,7 @@ impl Database {
     /// Returns an error if the `endpoint macos event` column family is unavailable.
     pub(crate) fn endpoint_macos_event_store(&self) -> Result<RawEventStore<'_, MacosEvent>> {
         let cf = self.get_cf_handle("endpoint macos event")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 
     /// Returns the store for endpoint host state snapshots.
@@ -1368,11 +1105,7 @@ impl Database {
     /// Returns an error if the endpoint host state column family is unavailable.
     pub(crate) fn endpoint_host_state_store(&self) -> Result<RawEventStore<'_, HostState>> {
         let cf = self.get_cf_handle("endpoint host state")?;
-        Ok(RawEventStore::new(
-            &self.db,
-            cf,
-            self.append_unique_max_probes,
-        ))
+        Ok(RawEventStore::new(self, cf, self.append_unique_max_probes))
     }
 }
 
@@ -1410,6 +1143,8 @@ pub(crate) enum UniqueAppend {
 pub struct RawEventStore<'db, T> {
     db: &'db DB,
     cf: &'db ColumnFamily,
+    #[cfg(test)]
+    read_gates: &'db read_gate::ReadGates,
     append_unique_max_probes: i64,
     phantom: PhantomData<T>,
 }
@@ -1420,13 +1155,15 @@ unsafe impl<T> Send for RawEventStore<'_, T> {}
 
 impl<'db, T> RawEventStore<'db, T> {
     fn new(
-        db: &'db DB,
+        db: &'db Database,
         cf: &'db ColumnFamily,
         append_unique_max_probes: i64,
     ) -> RawEventStore<'db, T> {
         RawEventStore {
-            db,
+            db: &db.db,
             cf,
+            #[cfg(test)]
+            read_gates: &db.read_gates,
             append_unique_max_probes,
             phantom: PhantomData,
         }
@@ -1469,6 +1206,8 @@ impl<'db, T> RawEventStore<'db, T> {
             db: self.db,
             cf: self.cf,
             snapshot: Arc::new(self.db.snapshot()),
+            #[cfg(test)]
+            read_gates: self.read_gates,
             phantom: PhantomData,
         }
     }
@@ -1564,6 +1303,8 @@ impl<'db, T> RawEventStore<'db, T> {
         sensor: &str,
         timestamps: &[i64],
     ) -> Vec<(i64, String, Vec<u8>)> {
+        #[cfg(test)]
+        self.read_gates.enter(sensor.as_bytes());
         let mut timestamps = timestamps.to_vec();
         timestamps.sort_unstable();
         let keys = timestamps
@@ -1605,6 +1346,8 @@ impl<'db, T> RawEventStore<'db, T> {
         mid_key: Option<&[u8]>,
         timestamps: &[i64],
     ) -> Vec<(i64, CheckedValue)> {
+        #[cfg(test)]
+        self.read_gates.enter(sensor.as_bytes());
         let mut timestamps = timestamps.to_vec();
         timestamps.sort_unstable();
         timestamps.dedup();
@@ -1625,6 +1368,10 @@ impl<'db, T> RawEventStore<'db, T> {
             .iter()
             .zip(self.db.batched_multi_get_cf(self.cf, keys, true))
             .map(|(timestamp, result)| {
+                #[cfg(test)]
+                if let Some(error) = self.read_gates.failure(sensor.as_bytes(), *timestamp) {
+                    return (*timestamp, Err(error));
+                }
                 (
                     *timestamp,
                     result.map(|value| value.map(|value| value.deref().to_vec())),
@@ -1663,6 +1410,39 @@ impl<'db, T> RawEventStore<'db, T> {
     where
         T: 'db,
     {
+        self.timestamp_range_raw_iter_with_snapshot(
+            prefix,
+            start,
+            end,
+            cursor,
+            direction,
+            include_cursor,
+            None,
+        )
+    }
+
+    // The extra snapshot parameter keeps live and snapshot reads on exactly
+    // the same signed bounds and cursor algorithm.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn timestamp_range_raw_iter_with_snapshot(
+        &self,
+        prefix: &[u8],
+        start: Option<DateTime>,
+        end: Option<DateTime>,
+        cursor: Option<&[u8]>,
+        direction: Direction,
+        include_cursor: bool,
+        snapshot: Option<Arc<Snapshot<'db>>>,
+    ) -> impl Iterator<Item = Result<RawValue, rocksdb::Error>> + 'db + use<'db, T>
+    where
+        T: 'db,
+    {
+        #[cfg(test)]
+        let gate_sensor = key_first_component(prefix).unwrap_or(prefix).to_vec();
+        #[cfg(test)]
+        let gates = self.read_gates;
+        #[cfg(test)]
+        gates.enter(&gate_sensor);
         // One past the last representable timestamp: an exclusive end that
         // keeps a record at `i64::MAX`.
         let after_last = i128::from(i64::MAX) + 1;
@@ -1730,6 +1510,9 @@ impl<'db, T> RawEventStore<'db, T> {
                 Some(key)
             };
             let mut options = ReadOptions::default();
+            if let Some(snapshot) = &snapshot {
+                options.set_snapshot(snapshot);
+            }
             options.set_iterate_lower_bound(lower_key.clone());
             if let Some(key) = &upper_key {
                 options.set_iterate_upper_bound(key.clone());
@@ -1754,14 +1537,14 @@ impl<'db, T> RawEventStore<'db, T> {
             };
             iterators.push(self.db.iterator_cf_opt(self.cf, options, mode));
         }
-        // Every iterator is created above, before this returns, and each
-        // takes its own implicit snapshot then. A caller that holds a write
-        // guard across this call, as `snapshot_and_register` does, relies on
-        // that: no write through the guard can fall between them.
         let mut failed = false;
         iterators
             .into_iter()
             .flatten()
+            .inspect(move |_| {
+                #[cfg(test)]
+                gates.enter(&gate_sensor);
+            })
             .filter(move |item| {
                 let Ok((key, _)) = item else {
                     return true;
@@ -1794,6 +1577,9 @@ impl<'db, T> RawEventStore<'db, T> {
                     };
                 }
                 true
+            })
+            .inspect(move |_| {
+                let _keep_snapshot_alive = &snapshot;
             })
             .take_while(move |item| {
                 let resume = !failed;
@@ -1909,6 +1695,8 @@ impl<'db, T: DeserializeOwned> RawEventStore<'db, T> {
 pub(crate) struct StoreSnapshot<'db, T> {
     db: &'db DB,
     cf: &'db ColumnFamily,
+    #[cfg(test)]
+    read_gates: &'db read_gate::ReadGates,
     /// Shared with every iterator made from this view, which keeps it alive
     /// for as long as any of them reads.
     snapshot: Arc<Snapshot<'db>>,
@@ -1934,20 +1722,50 @@ impl<T> StoreSnapshot<'_, T> {
     /// # Errors
     ///
     /// Returns an error if the store cannot be read.
+    #[cfg(test)]
     pub(crate) fn series_ids(&self, policy_id: &str) -> Result<Vec<String>> {
         let mut ids = Vec::new();
-        for (from, to) in policy_series_key_ranges(policy_id) {
+        let mut cursor = None;
+        loop {
+            let (part, done) = self.series_ids_part(policy_id, &mut cursor)?;
+            ids.extend(part);
+            if done {
+                return Ok(ids);
+            }
+        }
+    }
+
+    /// Reads a bounded part of the series index, resuming at `cursor`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if seeking or reading the series index fails.
+    pub(crate) fn series_ids_part(
+        &self,
+        policy_id: &str,
+        cursor: &mut Option<(usize, Vec<u8>)>,
+    ) -> Result<(Vec<String>, bool)> {
+        #[cfg(test)]
+        self.read_gates.enter(policy_id.as_bytes());
+        let ranges = policy_series_key_ranges(policy_id);
+        let (mut segment, mut from) = cursor.take().unwrap_or_else(|| (0, ranges[0].0.clone()));
+        let mut ids = Vec::new();
+        let mut records = 0;
+        let mut bytes = 0_usize;
+        while let Some((_, to)) = ranges.get(segment) {
             let mut read_options = self.read_options();
-            read_options.set_iterate_upper_bound(to);
+            read_options.set_iterate_upper_bound(to.as_slice());
             let mut iter = self.db.raw_iterator_cf_opt(self.cf, read_options);
             iter.seek(&from);
             while let Some(key) = iter.key() {
+                records += 1;
+                bytes = bytes
+                    .saturating_add(key.len())
+                    .saturating_add(iter.value().map_or(0, <[u8]>::len));
                 let next = if let Some(id) = key_first_component(key) {
                     if let Ok(id) = std::str::from_utf8(id) {
                         ids.push(id.to_owned());
                     }
-                    // `id 0x01` sorts after every `id 0x00 ...` key and
-                    // before the key of any other series.
                     let mut next = id.to_vec();
                     next.push(0x01);
                     next
@@ -1956,20 +1774,81 @@ impl<T> StoreSnapshot<'_, T> {
                     next.push(0x00);
                     next
                 };
+                if records >= read::RANGE_RECORDS || bytes >= read::RANGE_BYTES {
+                    *cursor = Some((segment, next));
+                    return Ok((ids, false));
+                }
                 iter.seek(&next);
             }
-            let status = iter.status();
-            status.with_context(|| format!("cannot read the series of policy {policy_id}"))?;
+            iter.status()
+                .with_context(|| format!("cannot read the series of policy {policy_id}"))?;
+            segment += 1;
+            if let Some((next, _)) = ranges.get(segment) {
+                from.clone_from(next);
+            }
         }
-        Ok(ids)
+        Ok((ids, true))
+    }
+}
+
+impl<'db, T: 'db> StoreSnapshot<'db, T> {
+    /// Returns raw rows in timestamp order from this consistent view.
+    pub(crate) fn timestamp_range_raw_iter(
+        &self,
+        prefix: &[u8],
+        start: Option<DateTime>,
+        end: Option<DateTime>,
+        cursor: Option<&[u8]>,
+        direction: Direction,
+    ) -> impl Iterator<Item = Result<RawValue, rocksdb::Error>> + Send + 'db + use<'db, T> {
+        RawEventStore::<T> {
+            db: self.db,
+            cf: self.cf,
+            append_unique_max_probes: APPEND_UNIQUE_MAX_PROBES,
+            phantom: PhantomData,
+            #[cfg(test)]
+            read_gates: self.read_gates,
+        }
+        .timestamp_range_raw_iter_with_snapshot(
+            prefix,
+            start,
+            end,
+            cursor,
+            direction,
+            false,
+            Some(Arc::clone(&self.snapshot)),
+        )
     }
 }
 
 impl<'db, T: DeserializeOwned> StoreSnapshot<'db, T> {
+    /// Returns decoded rows in timestamp order from this consistent view.
+    pub(crate) fn timestamp_range_iter(
+        &self,
+        prefix: &[u8],
+        start: Option<DateTime>,
+        end: Option<DateTime>,
+        cursor: Option<&[u8]>,
+        direction: Direction,
+    ) -> impl Iterator<Item = Result<KeyValue<T>>> + Send + 'db + use<'db, T>
+    where
+        T: 'db,
+    {
+        self.timestamp_range_raw_iter(prefix, start, end, cursor, direction)
+            .map(|row| {
+                let (key, value) = row?;
+                Ok((key, decode_record::<T>(&value)?))
+            })
+    }
+
     /// Returns the entries of this view from `from` (inclusive) to `to`
     /// (exclusive), in key order.
     #[must_use]
     pub(crate) fn boundary_iter(&self, from: &[u8], to: &[u8]) -> SnapshotIter<'db, T> {
+        #[cfg(test)]
+        let gate_sensor = key_first_component(from).unwrap_or(from).to_vec();
+        #[cfg(test)]
+        self.read_gates.enter(&gate_sensor);
         let mut read_options = self.read_options();
         read_options.set_iterate_upper_bound(to);
         SnapshotIter {
@@ -1979,6 +1858,10 @@ impl<'db, T: DeserializeOwned> StoreSnapshot<'db, T> {
                 rocksdb::IteratorMode::From(from, Direction::Forward),
             )),
             _snapshot: Arc::clone(&self.snapshot),
+            #[cfg(test)]
+            read_gates: self.read_gates,
+            #[cfg(test)]
+            gate_sensor,
         }
     }
 }
@@ -1991,12 +1874,18 @@ impl<'db, T: DeserializeOwned> StoreSnapshot<'db, T> {
 pub(crate) struct SnapshotIter<'db, T> {
     inner: BoundaryIter<'db, T>,
     _snapshot: Arc<Snapshot<'db>>,
+    #[cfg(test)]
+    read_gates: &'db read_gate::ReadGates,
+    #[cfg(test)]
+    gate_sensor: Vec<u8>,
 }
 
 impl<T: DeserializeOwned> Iterator for SnapshotIter<'_, T> {
     type Item = anyhow::Result<KeyValue<T>>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        #[cfg(test)]
+        self.read_gates.enter(&self.gate_sensor);
         self.inner.next()
     }
 }
@@ -3377,11 +3266,102 @@ mod tests {
     }
 
     #[test]
+    fn series_index_parts_bound_discovery_before_decoding() {
+        let (_dir, db) = setup_db();
+        let store = db.periodic_time_series_store().unwrap();
+        for index in 0..=super::read::RANGE_RECORDS {
+            let series = format!("42/{index:04}");
+            store
+                .append(
+                    &StorageKey::builder()
+                        .start_key(&series)
+                        .end_key(-1)
+                        .build()
+                        .key(),
+                    b"undecodable",
+                )
+                .unwrap();
+        }
+        let snapshot = store.snapshot();
+        let mut cursor = None;
+        let (first, done) = snapshot.series_ids_part("42", &mut cursor).unwrap();
+        assert!(!done);
+        assert_eq!(first.len(), super::read::RANGE_RECORDS);
+        let (last, done) = snapshot.series_ids_part("42", &mut cursor).unwrap();
+        assert!(done);
+        assert_eq!(last, [format!("42/{:04}", super::read::RANGE_RECORDS)]);
+        assert!(first.last().unwrap() < last.first().unwrap());
+    }
+
+    #[test]
+    fn snapshot_timestamp_ranges_match_store_and_keep_one_view() {
+        let (_dir, db) = setup_db();
+        let store = RawEventStore::<i64>::new(&db, db.get_cf_handle("conn").unwrap(), 1);
+        let prefix = b"sensor\0";
+        for time in [i64::MIN, -2, -1, 0, 1, 2, i64::MAX] {
+            store
+                .append(
+                    &StorageKey::builder()
+                        .start_key("sensor")
+                        .end_key(time)
+                        .build()
+                        .key(),
+                    &bincode::serialize(&time).unwrap(),
+                )
+                .unwrap();
+        }
+        let snapshot = store.snapshot();
+        for direction in [super::Direction::Forward, super::Direction::Reverse] {
+            for start in [None, Some(-2), Some(0), Some(1)] {
+                for end in [None, Some(-1), Some(0), Some(2)] {
+                    let start = start.map(DateTime::from_timestamp_nanos);
+                    let end = end.map(DateTime::from_timestamp_nanos);
+                    let expected = store
+                        .timestamp_range_iter(prefix, start, end, None, direction)
+                        .collect::<anyhow::Result<Vec<_>>>()
+                        .unwrap();
+                    let actual = snapshot
+                        .timestamp_range_iter(prefix, start, end, None, direction)
+                        .collect::<anyhow::Result<Vec<_>>>()
+                        .unwrap();
+                    assert_eq!(actual, expected);
+                    for (cursor, _) in &expected {
+                        let expected = store
+                            .timestamp_range_iter(prefix, start, end, Some(cursor), direction)
+                            .collect::<anyhow::Result<Vec<_>>>()
+                            .unwrap();
+                        let actual = snapshot
+                            .timestamp_range_iter(prefix, start, end, Some(cursor), direction)
+                            .collect::<anyhow::Result<Vec<_>>>()
+                            .unwrap();
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
+        }
+        store
+            .append(
+                &StorageKey::builder()
+                    .start_key("sensor")
+                    .end_key(3)
+                    .build()
+                    .key(),
+                &bincode::serialize(&3_i64).unwrap(),
+            )
+            .unwrap();
+        let values: Vec<_> = snapshot
+            .timestamp_range_iter(prefix, None, None, None, super::Direction::Forward)
+            .map(|row| row.unwrap().1)
+            .collect();
+        assert_eq!(values, [i64::MIN, -2, -1, 0, 1, 2, i64::MAX]);
+    }
+
+    #[test]
     #[allow(clippy::too_many_lines)]
     fn legacy_timestamp_ranges_and_cursors_cross_epoch() {
         let (_dir, db) = setup_db();
         for (prefix, cf) in [(b"sensor\0".as_slice(), "conn"), (b"".as_slice(), "oplog")] {
-            let store = RawEventStore::<i64>::new(&db.db, db.get_cf_handle(cf).unwrap(), 1);
+            let store = RawEventStore::<i64>::new(&db, db.get_cf_handle(cf).unwrap(), 1);
             for timestamp in [-2_i64, -1, 0, 1, 2] {
                 let key = if prefix.is_empty() {
                     StorageKey::timestamp_builder()
@@ -3517,7 +3497,7 @@ mod tests {
     #[test]
     fn timestamp_range_iter_resumes_between_records_of_one_timestamp() {
         let (_dir, db) = setup_db();
-        let store = RawEventStore::<u64>::new(&db.db, db.get_cf_handle("oplog").unwrap(), 1);
+        let store = RawEventStore::<u64>::new(&db, db.get_cf_handle("oplog").unwrap(), 1);
         let key = |timestamp: i64, sequence: u64| {
             StorageKey::timestamp_builder()
                 .start_key(timestamp)
@@ -5816,7 +5796,7 @@ mod tests {
                     assert!(slot.replace(Some(operation)).is_none());
                 });
                 let store = RawEventStore::<()>::new(
-                    &db.db,
+                    &db,
                     db.get_cf_handle(cf).unwrap(),
                     db.append_unique_max_probes,
                 );

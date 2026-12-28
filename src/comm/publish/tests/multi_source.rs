@@ -3677,3 +3677,148 @@ async fn llmnr_collision_reads_select_storage_times_and_preserve_receipt_times()
     })
     .await;
 }
+
+#[tokio::test]
+async fn lookup_parts_preserve_order_duplicates_and_middle_failure() {
+    use crate::storage::read::LOOKUP_KEYS;
+
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let end = i64::try_from(LOOKUP_KEYS * 3).unwrap();
+            let timestamps: Vec<_> = (0..end).collect();
+            insert_conn(&harness.db, "src1", &timestamps);
+            for count in [0, 1, LOOKUP_KEYS, LOOKUP_KEYS + 1, LOOKUP_KEYS * 3] {
+                let mut input = timestamps[..count].to_vec();
+                input.reverse();
+                input.extend_from_within(..);
+                let request = raw_data_request("conn", &[("src1", &input), ("src1", &input)]);
+                let (events, status) = request_with_status::<u8, _>(
+                    &harness.publish,
+                    MessageCode::RawDataWithStatus,
+                    request,
+                )
+                .await;
+                assert_eq!(
+                    events.iter().map(|event| event.0).collect::<Vec<_>>(),
+                    timestamps[..count]
+                );
+                assert_eq!(statuses(status), served(&["src1"]));
+            }
+            let gate = harness.db.gate_reads("src1", usize::MAX);
+            let failed = i64::try_from(LOOKUP_KEYS + 10).unwrap();
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+            let error_text = error.to_string();
+            gate.fail_lookup_at(failed, error);
+            let request = raw_data_request("conn", &[("src1", &timestamps)]);
+            let (events, status) = request_with_status::<u8, _>(
+                &harness.publish,
+                MessageCode::RawDataWithStatus,
+                request,
+            )
+            .await;
+            assert_eq!(
+                events.iter().map(|event| event.0).collect::<Vec<_>>(),
+                timestamps
+                    .iter()
+                    .copied()
+                    .filter(|time| *time != failed)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(gate.calls(), 3);
+            let status = statuses(status);
+            assert!(
+                matches!(&status.first().unwrap().1, SourceStatus::Failed(reason) if reason.contains(&error_text))
+            );
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn legacy_lookup_parts_keep_repeated_timestamps_and_source_order() {
+    use crate::storage::read::LOOKUP_KEYS;
+
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let times: Vec<_> = (0..i64::try_from(LOOKUP_KEYS + 1).unwrap()).collect();
+            insert_conn(&harness.db, "src1", &times);
+            insert_conn(&harness.db, "src 1", &times);
+            let mut input = times.clone();
+            input.extend_from_within(..);
+            input.reverse();
+            let request = raw_data_request(
+                "conn",
+                &[("src 1", &input), ("src1", &input), ("src 1", &[0])],
+            );
+            let (mut send, mut recv) = harness.publish.conn.open_bi().await.unwrap();
+            send_range_data_request(&mut send, MessageCode::RawData, request)
+                .await
+                .unwrap();
+            let mut expected = Vec::new();
+            for sensor in ["src 1", "src1"] {
+                for time in &times {
+                    expected.extend([(*time, sensor), (*time, sensor)]);
+                }
+            }
+            expected.push((0, "src 1"));
+            for (time, sensor) in expected {
+                let event = receive_range_data::<Option<(i64, String, Vec<u8>)>>(&mut recv)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((event.0, event.1.as_str()), (time, sensor));
+            }
+            assert!(
+                receive_range_data::<Option<(i64, String, Vec<u8>)>>(&mut recv)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn range_parts_keep_response_order_at_record_boundaries() {
+    use crate::storage::read::RANGE_RECORDS;
+
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let times: Vec<_> = (0..=i64::try_from(RANGE_RECORDS).unwrap()).collect();
+            insert_conn(&harness.db, "src1", &times);
+            insert_conn(&harness.db, "src 1", &times);
+            for count in [1, RANGE_RECORDS, RANGE_RECORDS + 1] {
+                let request = RequestRange {
+                    sensor: "src1".to_owned(),
+                    kind: "conn".to_owned(),
+                    start: 0,
+                    end: i64::MAX,
+                    count,
+                };
+                let result = harness
+                    .publish
+                    .send_range_request::<(i64, String, Vec<u8>)>(MessageCode::ReqRange, request)
+                    .await;
+                let actual: Vec<_> = result.into_iter().flatten().map(|event| event.0).collect();
+                assert_eq!(actual, times[..count]);
+                let request = multi_source_request("conn", &[("src1", 0), ("src 1", 0)], count);
+                let (events, status) = request_with_status::<u8, _>(
+                    &harness.publish,
+                    MessageCode::MultiSourceRange,
+                    request,
+                )
+                .await;
+                let expected: Vec<_> = times
+                    .iter()
+                    .flat_map(|time| [(*time, "src1"), (*time, "src 1")])
+                    .take(count)
+                    .collect();
+                assert_eq!(order(&events), expected);
+                assert_eq!(statuses(status), served(&["src1", "src 1"]));
+            }
+        })
+    })
+    .await;
+}
