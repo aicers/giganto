@@ -1,11 +1,13 @@
 query Packets(
   $filter: PacketFilter!
+  $localOnly: Boolean
   $first: Int
   $after: String
   $last: Int
   $before: String
 ) {
   packets(
+    localOnly: $localOnly
     filter: $filter
     first: $first
     after: $after

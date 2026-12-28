@@ -1,5 +1,5 @@
-query Pcap($filter: PacketFilter!) {
-  pcap(filter: $filter) {
+query Pcap($filter: PacketFilter!, $localOnly: Boolean) {
+  pcap(filter: $filter, localOnly: $localOnly) {
     requestTime
     parsedPcap
   }

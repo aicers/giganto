@@ -1661,6 +1661,7 @@ pub(crate) mod tests {
             r#"query($time: TimeRange) {
                 pcap(filter: {
                     sensor: "src1"
+                    requestedSensor: "requested"
                     requestTime: "1970-01-01T00:00:00Z"
                     packetTime: $time
                 }) { parsedPcap }

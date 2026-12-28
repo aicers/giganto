@@ -6811,6 +6811,12 @@ type PacketConnection {
 	nodes: [Packet!]!
 }
 
+type PacketCount {
+	sensor: String!
+	count: StringNumberU64!
+	size: StringNumberU64!
+}
+
 """
 An edge in a connection.
 """
@@ -6827,6 +6833,7 @@ type PacketEdge {
 
 input PacketFilter {
 	sensor: String!
+	requestedSensor: String!
 	requestTime: DateTime!
 	packetTime: TimeRange
 }
@@ -7282,8 +7289,9 @@ type Query {
 	contains fields that are invalid for the selected protocol.
 	"""
 	export(exportType: String!, filter: ExportFilter!): String!
-	packets(filter: PacketFilter!, after: String, before: String, first: Int, last: Int): PacketConnection!
-	pcap(filter: PacketFilter!): Pcap!
+	packetCounts(requestedSensor: String!, requestTime: DateTime!, sensors: [String!]!, localOnly: Boolean): [PacketCount!]!
+	packets(filter: PacketFilter!, after: String, before: String, first: Int, last: Int, localOnly: Boolean): PacketConnection!
+	pcap(filter: PacketFilter!, localOnly: Boolean): Pcap!
 	periodicTimeSeries(filter: TimeSeriesFilter!, after: String, before: String, first: Int, last: Int): TimeSeriesConnection!
 	"""
 	Returns the current visible Giganto configuration.

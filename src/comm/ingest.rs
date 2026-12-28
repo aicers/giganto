@@ -1455,7 +1455,7 @@ async fn handle_data<T>(
     // are unique by construction, or collisions this does not cover.
     let keeps_colliding_events = !matches!(
         raw_event_kind,
-        RawEventKind::PeriodicTimeSeries | RawEventKind::Packet | RawEventKind::OpLog
+        RawEventKind::PeriodicTimeSeries | RawEventKind::OpLog
     );
     // A Time Series Generator writes a grouping policy's per-IP rows and the
     // window-completion marker that vouches for them in one frame, and a
@@ -1601,7 +1601,12 @@ async fn handle_data<T>(
                             };
                             StorageKey::builder()
                                 .start_key(&sensor)
-                                .mid_key(Some(timestamp.to_be_bytes().to_vec()))
+                                .mid_key(Some({
+                                    let mut prefix = timestamp.to_be_bytes().to_vec();
+                                    prefix.push(0);
+                                    prefix.extend_from_slice(packet.requested_sensor.as_bytes());
+                                    prefix
+                                }))
                                 .end_key(packet.packet_timestamp)
                                 .build()
                         }

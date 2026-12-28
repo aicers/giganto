@@ -1074,3 +1074,11 @@ pub struct EndpointMacosEventRawEvents;
     response_derives = "Clone, PartialEq"
 )]
 pub struct EndpointVerdictEvents;
+
+#[derive(GraphQLQuery)]
+#[graphql(
+    schema_path = "src/graphql/client/schema/schema.graphql",
+    query_path = "src/graphql/client/schema/packet_counts.graphql",
+    response_derives = "Debug, Clone, PartialEq"
+)]
+pub(crate) struct PacketCounts;
