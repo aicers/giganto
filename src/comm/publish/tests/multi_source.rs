@@ -145,6 +145,50 @@ async fn merge_keeps_going_past_a_failing_input() {
     assert_eq!(failures, vec![Some("broken".to_string()), None]);
 }
 
+/// Stops accepting events as soon as the first frame has been emitted.
+struct StoppingSink {
+    closed: bool,
+    written: Vec<(i64, usize)>,
+}
+
+impl EventSink for StoppingSink {
+    fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    fn emit(&mut self, event: SourceEvent) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.written.push((event.timestamp, event.source));
+        self.closed = true;
+        std::future::ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn merge_stops_before_reading_from_a_closed_consumer() {
+    for closed in [true, false] {
+        let polls = std::sync::atomic::AtomicUsize::new(0);
+        let input = stream::poll_fn(|_| {
+            polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::task::Poll::Ready(Some(ok(1, 0)))
+        });
+        let mut sink = StoppingSink {
+            closed,
+            written: Vec::new(),
+        };
+        let error = merge_source_events(&mut [input], 100, &mut sink)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("publish response stream stopped")
+        );
+        let expected = usize::from(!closed);
+        assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), expected);
+        assert_eq!(sink.written.len(), expected);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -848,6 +892,7 @@ async fn time_series_range_crosses_epoch_in_order() {
     for (start, end, expected) in [
         (-2, 2, vec![-2, -1, 0, 1]),
         (-3, 0, vec![-3, -2, -1]),
+        (-3, -1, vec![-3, -2]),
         (0, 2, vec![0, 1]),
         (1, 1, vec![]),
     ] {
@@ -872,6 +917,72 @@ async fn time_series_range_crosses_epoch_in_order() {
             expected
         );
     }
+}
+
+#[tokio::test]
+async fn time_series_discovery_reports_store_errors_and_obeys_on_break() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(temp_dir.path(), &DbOptions::default()).unwrap();
+    insert_time_series(&db, POLICY, &[1]);
+    insert_time_series(&db, OTHER_POLICY, &[1]);
+    db.corrupt_cf_for_test(PERIODIC_TIME_SERIES_CF).unwrap();
+    let store = db.periodic_time_series_store().unwrap();
+    let snapshot = store.snapshot();
+    let sources = [(POLICY.to_string(), 0), (OTHER_POLICY.to_string(), 0)];
+
+    for on_break in [OnBreak::Continue, OnBreak::Stop] {
+        let mut sink = Collected::default();
+        let failures = read_time_series(
+            &snapshot,
+            &sources,
+            MULTI_SOURCE_END,
+            100,
+            on_break,
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sink.0, Vec::new());
+        let reason = failures.first().unwrap().as_deref().unwrap();
+        assert!(reason.contains(&format!("finding the series of policy {POLICY} failed")));
+        assert!(reason.contains("Corruption"), "{reason}");
+        if on_break == OnBreak::Stop {
+            assert_eq!(failures.get(1), Some(&None));
+        } else {
+            let reason = failures.get(1).unwrap().as_deref().unwrap();
+            assert!(reason.contains(OTHER_POLICY), "{reason}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn time_series_discovery_does_not_read_for_a_closed_consumer() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(temp_dir.path(), &DbOptions::default()).unwrap();
+    insert_time_series(&db, POLICY, &[1]);
+    let gate = db.gate_reads(POLICY, usize::MAX);
+    let store = db.periodic_time_series_store().unwrap();
+    let mut sink = StoppingSink {
+        closed: true,
+        written: Vec::new(),
+    };
+    let error = read_time_series(
+        &store.snapshot(),
+        &[(POLICY.to_string(), 0)],
+        MULTI_SOURCE_END,
+        100,
+        OnBreak::Continue,
+        &mut sink,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("publish response stream stopped")
+    );
+    assert_eq!(gate.calls(), 0);
+    assert_eq!(sink.written, Vec::new());
 }
 
 /// A read sees the store as it was when the request was served: neither a
