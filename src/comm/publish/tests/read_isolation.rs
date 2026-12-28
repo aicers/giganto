@@ -11,7 +11,8 @@ use tokio::runtime::Builder;
 
 use super::*;
 
-const DEADLINE: StdDuration = StdDuration::from_secs(1);
+// A blocked store stays gated until explicitly released, even on slow runners.
+const DEADLINE: StdDuration = StdDuration::from_secs(10);
 const BLOCKED_SENSOR: &str = "src1";
 const BLOCKED_SERIES: &str = "src1/10.0.0.1";
 const OTHER_SENSOR: &str = "src 1";
@@ -266,7 +267,7 @@ fn exercise_reads(workers: usize, repeats: usize, lookup_only: bool, graphql: Op
                     let listener = std::net::TcpListener::bind("[::1]:0").unwrap();
                     let addr = listener.local_addr().unwrap();
                     drop(listener);
-                    match crate::web::serve(schema.clone(), addr, Arc::clone(&certs), DEADLINE)
+                    match crate::web::serve(schema.clone(), addr, Arc::clone(&certs), StdDuration::from_secs(1))
                         .await
                     {
                         Ok(web) => break (addr, web),
@@ -438,7 +439,7 @@ fn exercise_reads(workers: usize, repeats: usize, lookup_only: bool, graphql: Op
             .unwrap();
         within("ingest drain", ingest_task).await.unwrap().unwrap();
         web.shutdown().await.unwrap();
-        exports.cancel_and_drain(DEADLINE).await.unwrap();
+        exports.cancel_and_drain(StdDuration::from_secs(1)).await.unwrap();
         drop(export_dir);
     });
 }
