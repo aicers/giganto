@@ -89,8 +89,6 @@ const SENSOR_INTERVAL: u64 = 60 * 60 * 24;
 // DCE/RPC records have more since 0.46. Records are stored and forwarded as received.
 // The upper bound is derived too, so a release pull request needs no hand edit.
 pub(crate) const INGEST_VERSION_REQ: &str = version_req!();
-/// The answer to a sensor that announces which sensors store its packets.
-const PACKET_SOURCE_ANNOUNCEMENT_REFUSED: &str = "packet source announcements are not supported";
 /// Names the ingest subsystem tracker in the drain progress log.
 const INGEST_DRAIN_LABEL: &str = "ingest";
 
@@ -614,7 +612,7 @@ async fn handle_request(
     }
     let code = u32::from_le_bytes(buf);
     if code == PACKET_SOURCE_ANNOUNCEMENT_CODE {
-        return refuse_packet_source_announcement(send, recv, &sensor, &token).await;
+        return store_packet_source_announcement(send, recv, &db, &sensor, &token).await;
     }
     match RawEventKind::try_from(code).context("unknown raw event kind")? {
         RawEventKind::Conn => {
@@ -1326,37 +1324,33 @@ async fn handle_request(
     Ok(())
 }
 
-/// Answers a packet source announcement with an error, storing nothing.
-///
-/// The announcement is read first: a sensor whose stream is stopped while it
-/// still writes sees a failed write instead of the refusal.
-///
-/// # Errors
-///
-/// Returns an error if the announcement cannot be read or the answer cannot be
-/// sent.
-async fn refuse_packet_source_announcement(
+/// Stores the complete announcement before acknowledging it to the sensor.
+async fn store_packet_source_announcement(
     mut send: SendStream,
     mut recv: RecvStream,
+    db: &Database,
     sensor: &str,
     token: &CancellationToken,
 ) -> Result<()> {
-    let refusal = async {
-        let received = receive_packet_source_announcement(&mut recv).await;
-        send_err(
-            &mut send,
-            &mut Vec::new(),
-            PACKET_SOURCE_ANNOUNCEMENT_REFUSED,
-        )
-        .await
-        .context("failed to refuse a packet source announcement")?;
-        received.context("failed to read a packet source announcement")?;
-        warn!("Refused a packet source announcement of {sensor}");
+    let store = async {
+        let result = match receive_packet_source_announcement(&mut recv).await {
+            Ok(announcement) => db.store_packet_sources(sensor, &announcement),
+            Err(error) => {
+                Err(anyhow!(error).context(format!("reading packet sources of {sensor}")))
+            }
+        };
+        let mut buf = Vec::new();
+        match result {
+            Ok(()) => giganto_client::publish::send_ok(&mut send, &mut buf, ()).await,
+            Err(error) => send_err(&mut send, &mut buf, format!("{error:#}")).await,
+        }
+        .with_context(|| format!("answering packet source announcement of {sensor}"))?;
+        send.finish()
+            .with_context(|| format!("finishing packet source answer to {sensor}"))?;
         Ok(())
     };
-    // Cancellation branch. The sensor sees the stream end without an answer,
-    // which it does not take for an accepted announcement.
-    token.run_until_cancelled(refusal).await.unwrap_or(Ok(()))
+    // Dropping an incomplete exchange leaves the sensor without an acknowledgement.
+    token.run_until_cancelled(store).await.unwrap_or(Ok(()))
 }
 
 /// Receives one raw frame, handing `recv` and `buf` back to the caller.

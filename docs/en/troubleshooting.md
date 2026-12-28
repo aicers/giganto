@@ -55,12 +55,42 @@
   entries from `peers`. Relay lookup uses the target IP regardless of service
   port; names differing only in ASCII letter case count as one name. The
   `not a DNS name` check applies only to GraphQL.
-- For PCAP extraction requests, look for `Requested pcap sensor <sensor> is not
-  connected to this node, and the request came from a peer, so it is not
-  relayed` at ERROR. A peer relayed the request here because it holds this node
-  to be in charge of the sensor. This can happen briefly while a sensor moves
-  between nodes. The request is dropped, so send it again once the sensor is
-  connected.
+
+## When session packets are missing
+
+Giganto asks every storing sensor in every group announced by the sensor that
+recorded the session. Each storing sensor must be connected to this node or to
+another node of the same cluster. A sensor named in several groups is asked
+once per handling node. Without an announcement, or with “the sensor itself”,
+Giganto asks the recording sensor. An empty list of groups asks nobody.
+Announcements survive disconnections and restarts until replaced or the
+customer's sensor data is deleted. Retention does not remove them.
+
+If the recording sensor is disconnected, the receiving node asks every peer
+that lists it, and also handles the request using its own stored announcement,
+if any. A peer handles a recording-node request only when that sensor is
+connected there or its announcement is stored there; it never forwards it to
+another recording node. This also applies to an engine-form request received
+from a peer. Storing-node requests are passed unchanged only to connected
+storing sensors. Both node messages require a peer's client certificate.
+
+- `PCAP recording sensor <recording>: no node lists the sensor` means neither
+  this node nor a listed peer can handle the recording sensor. For
+  `PCAP recording sensor <recording>, storing sensor <storing>: no node lists
+  the sensor`, check the storing sensor's connections and cluster membership.
+- `no node took the request` means all listed nodes refused, failed to connect
+  or failed to answer within 10 seconds. Check sensor connections, stored
+  announcements and peer connectivity. A refusal from an old node while a
+  sensor moves is normal and is not logged as an error when another node takes
+  the request.
+- `sensor refused or failed` names the recording and storing sensors whose
+  direct request failed. `sensor did not answer within 10 seconds` means the
+  storing sensor's exchange timed out. Check that sensor's packet capture
+  service. Other sensors, nodes and filters are asked concurrently and keep
+  running when one fails. Requests are not retried after the timeout.
+- `gave up PCAP request on shutdown` means an acknowledged request was stopped
+  by shutdown. The acknowledgement confirms acceptance, not packet delivery;
+  no later failure is sent to the engine. Send the request again if needed.
 
 ## When the process exits while it was serving
 

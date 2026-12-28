@@ -1653,6 +1653,7 @@ fn settle_period_sensors(
                 ingest_sensors.blocking_write().remove(sensor);
             }
             if goes_on {
+                db.delete_packet_sources(sensor)?;
                 runtime.remove(sensor);
             }
         }
@@ -1701,7 +1702,10 @@ fn delete_customer_data_from_db(
             db.delete_endpoint_history(endpoint_ids)
         },
         |endpoint_ids| endpoint_flows.lock().delete_endpoint_streams(endpoint_ids),
-        |sensor| db.sensors_store()?.delete(sensor),
+        |sensor| {
+            db.delete_packet_sources(sensor)?;
+            db.sensors_store()?.delete(sensor)
+        },
     )
 }
 
@@ -3712,6 +3716,8 @@ mod tests {
         );
     }
 
+    // Keep all runtime and persistent state assertions in one deletion scenario.
+    #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn multiple_runtime_targets_are_cleaned_without_affecting_other_state() {
         let piglet = "piglet.node1.example.test";
@@ -3719,6 +3725,19 @@ mod tests {
         let similar = "piglet.node1.example.test2";
         let unrelated = "piglet.other.example.test";
         let schema = TestSchema::new_with_ingest_sensors(&[piglet, reproduce, similar, unrelated]);
+
+        let announcement = giganto_client::ingest::packet_source::PacketSourceAnnouncement {
+            sources: giganto_client::ingest::packet_source::PacketSources::Groups(vec![vec![
+                piglet.into(),
+            ]]),
+            vlan_split_ports: vec!["port".into()],
+        };
+        for sensor in [piglet, reproduce, similar, unrelated] {
+            schema
+                .db
+                .store_packet_sources(sensor, &announcement)
+                .unwrap();
+        }
 
         schema.runtime_ingest_sensors.write().await.extend([
             (piglet.to_string(), DateTime::now()),
@@ -3788,6 +3807,16 @@ mod tests {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let completed = wait_for_terminal_job(&schema.db, 101).await;
         assert_eq!(completed.status, CustomerDataDeletionStatus::Succeeded);
+
+        for sensor in [piglet, reproduce] {
+            assert_eq!(schema.db.packet_sources(sensor).unwrap(), None);
+        }
+        for sensor in [similar, unrelated] {
+            assert_eq!(
+                schema.db.packet_sources(sensor).unwrap(),
+                Some(announcement.clone())
+            );
+        }
 
         let ingest_sensors = schema.ingest_sensors.read().await;
         assert!(!ingest_sensors.contains(piglet));

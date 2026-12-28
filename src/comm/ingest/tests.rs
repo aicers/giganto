@@ -3342,7 +3342,7 @@ async fn invalid_record_header() {
     let (mut send, mut recv) = harness.open_bi().await;
 
     // Send an unknown RawEventKind value as the header.
-    let invalid_header = u32::MAX.to_le_bytes();
+    let invalid_header = (u32::MAX - 1).to_le_bytes();
     send_bytes(&mut send, &invalid_header)
         .await
         .expect("failed to send data");
@@ -5674,40 +5674,51 @@ async fn sensor_ingest_does_not_accept_new_endpoint_kinds() {
     harness.shutdown(b"done").await;
 }
 
-/// A sensor that announces its packet sources is told that Giganto refuses the
-/// announcement, and can go on sending records on the same connection.
+/// Announcements replace the whole row before acknowledgement; records on
+/// another stream of the connection keep working.
 #[tokio::test]
-async fn packet_source_announcements_are_refused_with_an_error() {
+async fn packet_source_announcements_are_stored_before_acknowledgement() {
     use giganto_client::ingest::packet_source::{
-        AnnouncementError, PacketSourceAnnouncement, PacketSources, send_packet_source_announcement,
+        PacketSourceAnnouncement, PacketSources, send_packet_source_announcement,
     };
 
-    let harness = TestHarness::new().await;
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let (mut send, mut recv) = harness.open_bi().await;
+    send_record_header(&mut send, RawEventKind::Log)
+        .await
+        .unwrap();
     for sources in [
         PacketSources::Itself,
+        PacketSources::Groups(vec![]),
         PacketSources::Groups(vec![vec!["other".to_string(); 1_000]; 100]),
     ] {
         let announcement = PacketSourceAnnouncement {
             sources,
             vlan_split_ports: vec!["0000:3b:00.0".to_string()],
         };
-        let error = with_timeout(
+        with_timeout(
             "packet source announcement",
             SHUTDOWN_TIMEOUT,
             send_packet_source_announcement(&harness.client.conn, &announcement),
         )
         .await
-        .expect_err("the announcement must be refused");
-        assert!(
-            matches!(
-                &error,
-                AnnouncementError::Refused(reason)
-                    if reason == super::PACKET_SOURCE_ANNOUNCEMENT_REFUSED
-            ),
-            "{error:?}"
+        .expect("announcement must be stored");
+        assert_eq!(
+            harness.db.packet_sources(&test_sensor_name()).unwrap(),
+            Some(announcement)
+        );
+        let timestamp = next_timestamp();
+        let event = bincode::serialize(&Log {
+            kind: "beside announcement".into(),
+            log: vec![1],
+        })
+        .unwrap();
+        assert_eq!(
+            send_batch_and_receive_ack(&mut send, &mut recv, &[(timestamp, event)]).await,
+            timestamp
         );
     }
-    harness.open_bi().await;
+    send.finish().unwrap();
     harness.shutdown(b"done").await;
 }
 
@@ -6372,5 +6383,74 @@ async fn closed_subscribers_before_a_reader_do_not_interrupt_storage_or_acknowle
     let stored = stored_timestamps_and_values(&harness.db.http_store().unwrap());
     assert_eq!(stored, records);
     send.finish().unwrap();
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn an_undecodable_packet_source_announcement_is_refused_without_replacing_the_row() {
+    use giganto_client::ingest::packet_source::{
+        PACKET_SOURCE_ANNOUNCEMENT_CODE, PacketSourceAnnouncement, PacketSources,
+        send_packet_source_announcement,
+    };
+    let harness = TestHarness::new().await;
+    let announcement = PacketSourceAnnouncement {
+        sources: PacketSources::Itself,
+        vlan_split_ports: vec!["port".into()],
+    };
+    send_packet_source_announcement(&harness.client.conn, &announcement)
+        .await
+        .unwrap();
+    let (mut send, mut recv) = harness.open_bi().await;
+    send.write_all(&PACKET_SOURCE_ANNOUNCEMENT_CODE.to_le_bytes())
+        .await
+        .unwrap();
+    send_raw(&mut send, &[255; 4]).await.unwrap();
+    send.finish().unwrap();
+    assert!(
+        giganto_client::publish::recv_ack_response(&mut recv)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        harness.db.packet_sources(&test_sensor_name()).unwrap(),
+        Some(announcement)
+    );
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn a_packet_source_store_failure_is_an_error_and_keeps_the_previous_announcement() {
+    use giganto_client::ingest::packet_source::{
+        AnnouncementError, PacketSourceAnnouncement, PacketSources, send_packet_source_announcement,
+    };
+    let harness = TestHarness::new().await;
+    let previous = PacketSourceAnnouncement {
+        sources: PacketSources::Itself,
+        vlan_split_ports: vec!["port".into()],
+    };
+    send_packet_source_announcement(&harness.client.conn, &previous)
+        .await
+        .unwrap();
+    harness.db.fail_packet_source_writes(true);
+    let replacement = PacketSourceAnnouncement {
+        sources: PacketSources::Groups(vec![]),
+        vlan_split_ports: vec![],
+    };
+    let error = send_packet_source_announcement(&harness.client.conn, &replacement)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AnnouncementError::Refused(_)));
+    assert_eq!(
+        harness.db.packet_sources(&test_sensor_name()).unwrap(),
+        Some(previous)
+    );
+    harness.db.fail_packet_source_writes(false);
+    send_packet_source_announcement(&harness.client.conn, &replacement)
+        .await
+        .unwrap();
+    assert_eq!(
+        harness.db.packet_sources(&test_sensor_name()).unwrap(),
+        Some(replacement)
+    );
     harness.shutdown(b"done").await;
 }

@@ -56,7 +56,7 @@ use tokio::sync::{RwLock, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::fmt::MakeWriter;
 
-use super::{PcapRequest, Server, process_stream};
+use super::{Server, process_stream};
 use crate::test_bootroot::{TestNode, bootroot_cluster_certs, bootroot_cluster_server_name};
 use crate::{
     cancellation::{DrainOutcome, TaskTracker},
@@ -312,6 +312,7 @@ mod fixtures {
     #[derive(Clone, Default)]
     pub(super) struct LogCapture {
         pub(super) buffer: Arc<StdMutex<Vec<u8>>>,
+        pub(super) changed: Arc<tokio::sync::Notify>,
     }
 
     impl io::Write for LogCapture {
@@ -320,6 +321,7 @@ mod fixtures {
                 .lock()
                 .expect("log capture lock poisoned")
                 .extend_from_slice(buf);
+            self.changed.notify_one();
             Ok(buf.len())
         }
 
@@ -1178,7 +1180,10 @@ mod fixtures {
         // returned tracker leaves them running: dropping a token does not cancel it.
         let tracker = TaskTracker::new();
         let token = tracker.root_token().clone();
+        let pcap_dir = tempfile::tempdir().unwrap();
+        let pcap_db = Database::open(pcap_dir.path(), &DbOptions::default()).unwrap();
         crate::comm::publish::process_pcap_extract_filters(
+            pcap_db,
             filters,
             pcap_sensors,
             peers,
@@ -1258,13 +1263,11 @@ mod fixtures {
             if let Ok((mut send, mut recv)) = connection.accept_bi().await {
                 let mut ack_error = ack_error;
                 if let Ok((msg_code, data)) = receive_range_data_request(&mut recv).await
-                    && msg_code == MessageCode::Pcap
+                    && msg_code == MessageCode::PcapToRecordingNode
                 {
-                    match bincode::deserialize::<PcapRequest>(&data) {
-                        Ok(filters) => {
-                            for filter in filters {
-                                let _ = filter_tx.send(filter);
-                            }
+                    match bincode::deserialize::<PcapFilter>(&data) {
+                        Ok(filter) => {
+                            let _ = filter_tx.send(filter);
                         }
                         // A real peer refuses what it cannot decode.
                         Err(e) => ack_error = Some(e.to_string()),
@@ -8020,7 +8023,13 @@ async fn pcap_requests_for_recording_and_storing_nodes_are_refused() {
         _sensor_server_endpoint,
         _sensor_client_endpoint,
     } = setup_pcap_fixture(SENSOR).await;
-    let publish = &harness.publish;
+    let non_peer = TestClient::with_certs(
+        harness.server_addr,
+        NODE1.server_name(),
+        &bootroot_cluster_certs(TestNode::Reconverge),
+    )
+    .await;
+    let publish = &non_peer;
     let filter = build_filter_for_sensor(SENSOR, 12345, 13345);
     let request = SensorPcapRequest {
         filter: filter.clone(),
@@ -8801,10 +8810,7 @@ async fn process_pcap_extract_filters_skips_when_peer_name_missing() {
             run_process_pcap_extract_filters(vec![filter], pcap_sensors, peers, peer_idents).await;
 
         assert_no_peer_connection(&tracker, connection_rx).await;
-        let expected_log = format!(
-            "Peer giganto's server name cannot be identified for IP {}. addr: {peer_addr}, sensor: {SENSOR}",
-            peer_addr.ip()
-        );
+        let expected_log = format!("PCAP recording sensor {SENSOR}: no node took the request");
         assert_log_contains(&log_capture, &expected_log).await;
     })
     .await;
@@ -8835,10 +8841,7 @@ async fn process_pcap_extract_filters_skips_when_peer_name_ambiguous() {
         assert_no_peer_connection(&tracker, connection_rx).await;
         assert_log_contains(
             &log_capture,
-            &format!(
-                "More than one peer giganto server name matches IP {}",
-                peer_addr.ip()
-            ),
+            &format!("PCAP recording sensor {SENSOR}: no node took the request"),
         )
         .await;
     })
@@ -8874,10 +8877,7 @@ async fn process_pcap_extract_filters_logs_peer_ack_failure() {
         .await;
         assert_filter_matches(&received_filter, &filter);
 
-        let expected_log = format!(
-            "Failed to receive ack response from peer. addr: {peer_addr} name: {}",
-            NODE2.server_name()
-        );
+        let expected_log = format!("PCAP recording sensor {SENSOR}: no node took the request");
         assert_log_contains(&log_capture, &expected_log).await;
     })
     .await;
@@ -8902,10 +8902,7 @@ async fn process_pcap_extract_filters_logs_peer_connect_failure() {
     with_log_capture(|log_capture| async move {
         run_process_pcap_extract_filters(vec![filter], pcap_sensors, peers, peer_idents).await;
 
-        let expected_log = format!(
-            "Failed to connect to peer's publish module. addr: {peer_addr} name: {}",
-            NODE2.server_name()
-        );
+        let expected_log = format!("PCAP recording sensor {SENSOR}: no node took the request");
         assert_log_contains(&log_capture, &expected_log).await;
     })
     .await;
@@ -8929,8 +8926,7 @@ async fn process_pcap_extract_filters_skips_when_no_peer_in_charge() {
             run_process_pcap_extract_filters(vec![filter], pcap_sensors, peers, peer_idents).await;
 
         assert_no_peer_connection(&tracker, connection_rx).await;
-        let expected_log =
-            format!("Neither this node nor peers are in charge of requested pcap sensor {SENSOR}");
+        let expected_log = format!("PCAP recording sensor {SENSOR}: no node lists the sensor");
         assert_log_contains(&log_capture, &expected_log).await;
     })
     .await;
@@ -10003,7 +9999,10 @@ mod shutdown {
         tracker.close().expect("close the publish tracker");
 
         let (logs, _guard) = start_log_capture();
+        let pcap_dir = tempfile::tempdir().unwrap();
+        let pcap_db = Database::open(pcap_dir.path(), &DbOptions::default()).unwrap();
         crate::comm::publish::process_pcap_extract_filters(
+            pcap_db,
             vec![super::fixtures::build_filter_for_sensor(SENSOR, 10, 20)],
             new_pcap_sensors(),
             peers,
@@ -10644,7 +10643,10 @@ mod shutdown {
         let token = tracker.root_token().clone();
 
         let (logs, _guard) = start_log_capture();
+        let pcap_dir = tempfile::tempdir().unwrap();
+        let pcap_db = Database::open(pcap_dir.path(), &DbOptions::default()).unwrap();
         crate::comm::publish::process_pcap_extract_filters(
+            pcap_db,
             vec![super::fixtures::build_filter_for_sensor(SENSOR, 10, 20)],
             new_pcap_sensors(),
             peers,
@@ -10668,11 +10670,7 @@ mod shutdown {
             .expect("read the dial datagram");
 
         tracker.cancel_children();
-        assert_log_contains(
-            &logs,
-            "publish-pcap-relay-publish-request-cancelled gave up relaying a pcap request to peer",
-        )
-        .await;
+        assert_log_contains(&logs, "gave up PCAP request on shutdown").await;
 
         // The relay returns cooperatively, so the drain behind it empties.
         tokio::time::timeout(CANCEL_TIMEOUT, async {
@@ -10765,7 +10763,7 @@ mod shutdown {
             captured(&logs)
         );
         assert!(
-            captured(&logs).contains("gave up relaying a pcap request to peer"),
+            captured(&logs).contains("gave up PCAP request on shutdown"),
             "the relay should have reported what it gave up, got: {}",
             captured(&logs)
         );
@@ -10874,7 +10872,10 @@ mod shutdown {
         let token = tracker.root_token().clone();
 
         let (logs, _guard) = start_log_capture();
+        let pcap_dir = tempfile::tempdir().unwrap();
+        let pcap_db = Database::open(pcap_dir.path(), &DbOptions::default()).unwrap();
         crate::comm::publish::process_pcap_extract_filters(
+            pcap_db,
             vec![build_filter_for_sensor(SENSOR, 10, 20)],
             pcap_sensors,
             peers,
@@ -10893,11 +10894,7 @@ mod shutdown {
         // not run yet and this lands on its first check.
         tracker.cancel_children();
 
-        assert_log_contains(
-            &logs,
-            "publish-pcap-relay-publish-request-before-start gave up a pcap filter on shutdown",
-        )
-        .await;
+        assert_log_contains(&logs, "gave up PCAP request on shutdown").await;
         assert!(
             !matches!(
                 tokio::time::timeout(StdDuration::from_millis(200), filter_rx.recv()).await,
@@ -10944,7 +10941,10 @@ mod shutdown {
         let token = tracker.root_token().clone();
 
         let (logs, _guard) = start_log_capture();
+        let pcap_dir = tempfile::tempdir().unwrap();
+        let pcap_db = Database::open(pcap_dir.path(), &DbOptions::default()).unwrap();
         crate::comm::publish::process_pcap_extract_filters(
+            pcap_db,
             vec![build_filter_for_sensor(SENSOR, 30, 40)],
             pcap_sensors,
             peers,
@@ -10969,12 +10969,7 @@ mod shutdown {
         .await;
         tracker.cancel_children();
 
-        assert_log_contains(
-            &logs,
-            "publish-pcap-relay-publish-request-quiet-sensor gave up relaying a pcap request to a \
-             sensor",
-        )
-        .await;
+        assert_log_contains(&logs, "gave up PCAP request on shutdown").await;
 
         tokio::time::timeout(CANCEL_TIMEOUT, async {
             drain_with_report(&tracker, StdDuration::from_millis(100), "publish-test").await
@@ -11017,7 +11012,10 @@ mod shutdown {
 
         let filter = build_filter_for_sensor(SENSOR, 50, 60);
         let (logs, _guard) = start_log_capture();
+        let pcap_dir = tempfile::tempdir().unwrap();
+        let pcap_db = Database::open(pcap_dir.path(), &DbOptions::default()).unwrap();
         crate::comm::publish::process_pcap_extract_filters(
+            pcap_db,
             vec![filter.clone()],
             new_pcap_sensors(),
             peers,
@@ -11119,7 +11117,10 @@ mod shutdown {
         let token = tracker.root_token().clone();
 
         let (logs, _guard) = start_log_capture();
+        let pcap_dir = tempfile::tempdir().unwrap();
+        let pcap_db = Database::open(pcap_dir.path(), &DbOptions::default()).unwrap();
         crate::comm::publish::process_pcap_extract_filters(
+            pcap_db,
             vec![build_filter_for_sensor(SENSOR, 70, 80)],
             new_pcap_sensors(),
             peers,
@@ -11137,11 +11138,7 @@ mod shutdown {
         recv_with_timeout(&mut requested_rx, "the peer's pcap request", CANCEL_TIMEOUT).await;
         tracker.cancel_children();
 
-        assert_log_contains(
-            &logs,
-            "publish-pcap-relay-publish-request-unacknowledged gave up waiting for peer",
-        )
-        .await;
+        assert_log_contains(&logs, "gave up PCAP request on shutdown").await;
 
         tokio::time::timeout(CANCEL_TIMEOUT, async {
             drain_with_report(&tracker, StdDuration::from_millis(100), "publish-test").await
@@ -11274,7 +11271,7 @@ mod shutdown {
         .expect("sending a packet-capture request");
 
         assert_log_contains(&logs, "publish-req-stream-").await;
-        assert_log_contains(&logs, "failed: Failed to send ok").await;
+        assert_log_contains(&logs, "failed: acknowledging PCAP extraction").await;
 
         tracker.cancel_children();
     }

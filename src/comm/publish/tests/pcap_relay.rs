@@ -8,7 +8,7 @@ const PEER_SENSOR: &str = "pcap relay peer sensor";
 const ORPHAN_SENSOR: &str = "pcap relay orphan sensor";
 const TIMEOUT: StdDuration = StdDuration::from_secs(10);
 /// What the log says of a filter a peer sent for a sensor that is not here.
-const NOT_RELAYED: &str = "the request came from a peer";
+const NOT_RELAYED: &str = "no node took the request";
 
 /// The two ways a client sends a PCAP extraction request.
 #[derive(Clone, Copy, Debug)]
@@ -24,6 +24,14 @@ const REQUEST_FORMS: [RequestForm; 2] = [RequestForm::Stream, RequestForm::Messa
 impl RequestForm {
     /// Sends `filters` in this form and waits for the acknowledgement.
     async fn send(self, client: &mut TestClient, filters: Vec<PcapFilter>) {
+        self.send_result(client, filters).await.unwrap();
+    }
+
+    async fn send_result(
+        self,
+        client: &mut TestClient,
+        filters: Vec<PcapFilter>,
+    ) -> Result<(), PublishError> {
         let acknowledged = match self {
             Self::Stream => {
                 let request = StreamRequestPayload::PcapExtraction { filter: filters };
@@ -40,9 +48,7 @@ impl RequestForm {
                 tokio::time::timeout(TIMEOUT, recv_ack_response(&mut recv)).await
             }
         };
-        acknowledged
-            .unwrap_or_else(|_| panic!("{self:?} request was not answered"))
-            .unwrap_or_else(|e| panic!("{self:?} request was refused: {e}"));
+        acknowledged.unwrap_or_else(|_| panic!("{self:?} request was not answered"))
     }
 }
 
@@ -53,6 +59,7 @@ struct Node {
     peers: Peers,
     peer_idents: PeerIdents,
     handle: ServerHandle,
+    db: Database,
     _temp_dir: TempDir,
 }
 
@@ -65,7 +72,7 @@ impl Node {
         let (peers, peer_idents) = new_peers_data(None);
         let (addr, handle) = spawn_server(
             SocketAddr::new(ip, 0),
-            db,
+            db.clone(),
             pcap_sensors,
             new_stream_direct_channels(),
             build_ingest_sensors_from_list(&[]),
@@ -79,6 +86,7 @@ impl Node {
             peers,
             peer_idents,
             handle,
+            db,
             _temp_dir: temp_dir,
         }
     }
@@ -171,11 +179,11 @@ async fn each_filter_of_a_request_is_delivered_or_reported_on_its_own() {
         .await;
 
     assert_eq!(recv_with_timeout(&mut own_rx, "own", TIMEOUT).await, own);
-    // The filters of one request are relayed in order.
-    for filter in peer {
-        let received = recv_with_timeout(&mut peer_rx, "peer", TIMEOUT).await;
-        assert_eq!(received, filter);
-    }
+    let received = [
+        recv_with_timeout(&mut peer_rx, "peer", TIMEOUT).await,
+        recv_with_timeout(&mut peer_rx, "peer", TIMEOUT).await,
+    ];
+    assert!(peer.iter().all(|filter| received.contains(filter)));
 
     client.close(b"done").await;
     first.shutdown().await;
@@ -183,9 +191,7 @@ async fn each_filter_of_a_request_is_delivered_or_reported_on_its_own() {
 
     let errors = captured_lines_at(&logs, "ERROR");
     assert_eq!(errors.len(), 1, "{errors:?}");
-    let expected = format!(
-        "Neither this node nor peers are in charge of requested pcap sensor {ORPHAN_SENSOR}"
-    );
+    let expected = format!("PCAP recording sensor {ORPHAN_SENSOR}: no node lists the sensor");
     assert_eq!(count_lines(&errors, &expected), 1, "{errors:?}");
     let infos = captured_lines_at(&logs, "INFO");
     let dialed = "Connected to ";
@@ -233,10 +239,13 @@ async fn the_certificate_of_the_client_decides_whether_its_request_is_relayed() 
         let mut giganto = node.connect_as(TestNode::Node2).await;
         {
             let (logs, _guard) = start_leveled_log_capture();
-            form.send(&mut giganto, vec![filter.clone()]).await;
-            assert_log_contains(&logs, NOT_RELAYED).await;
+            assert!(
+                form.send_result(&mut giganto, vec![filter.clone()])
+                    .await
+                    .is_err()
+            );
             let errors = captured_lines_at(&logs, "ERROR");
-            assert_eq!(count_lines(&errors, PEER_SENSOR), 1, "{form:?}: {errors:?}");
+            assert!(errors.is_empty(), "{form:?}: {errors:?}");
         }
         assert!(
             peer.connection_rx.try_recv().is_err(),
@@ -252,4 +261,456 @@ async fn the_certificate_of_the_client_decides_whether_its_request_is_relayed() 
         reconverge.close(b"done").await;
         node.shutdown().await;
     }
+}
+
+use giganto_client::ingest::packet_source::{PacketSourceAnnouncement, PacketSources};
+
+/// A sensor retaining the complete wire request, including its routing flags.
+struct PacketSensor {
+    rx: mpsc::UnboundedReceiver<SensorPcapRequest>,
+    task: tokio::task::JoinHandle<()>,
+    _endpoints: (Endpoint, Endpoint),
+}
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Accept,
+    Refuse,
+    Silent,
+}
+
+impl PacketSensor {
+    async fn attach(sensors: &PcapSensors, name: &str, answer: Answer) -> Self {
+        let (server, client, server_endpoint, client_endpoint) =
+            setup_quic_loopback("packets.local", "packet sensor").await;
+        sensors.write().await.insert(name.to_owned(), vec![client]);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            while let Ok((mut send, mut recv)) = server.accept_bi().await {
+                let request =
+                    giganto_client::frame::recv::<SensorPcapRequest>(&mut recv, &mut Vec::new())
+                        .await
+                        .unwrap();
+                tx.send(request).unwrap();
+                match answer {
+                    Answer::Accept => send_ok(&mut send, &mut Vec::new(), ()).await.unwrap(),
+                    Answer::Refuse => send_err(&mut send, &mut Vec::new(), "unavailable")
+                        .await
+                        .unwrap(),
+                    Answer::Silent => {
+                        let _ = send.stopped().await;
+                        continue;
+                    }
+                }
+                send.finish().unwrap();
+            }
+        });
+        Self {
+            rx,
+            task,
+            _endpoints: (server_endpoint, client_endpoint),
+        }
+    }
+
+    async fn next(&mut self) -> SensorPcapRequest {
+        recv_with_timeout(&mut self.rx, "full packet request", TIMEOUT).await
+    }
+}
+
+impl Drop for PacketSensor {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn wait_for_completion(logs: &LogCapture, sensor: &str, start: i64) {
+    let expected = format!("Finished PCAP recording sensor {sensor} at {start}");
+    tokio::time::timeout(StdDuration::from_secs(15), async {
+        loop {
+            let changed = logs.changed.notified();
+            let found = {
+                let bytes = logs.buffer.lock().expect("log capture lock poisoned");
+                String::from_utf8_lossy(&bytes).contains(&expected)
+            };
+            if found {
+                break;
+            }
+            changed.await;
+        }
+    })
+    .await
+    .expect("the PCAP exchanges must finish after their ten-second deadlines");
+}
+
+fn announce(node: &Node, recording: &str, sources: PacketSources, ports: &[&str]) {
+    node.db
+        .store_packet_sources(
+            recording,
+            &PacketSourceAnnouncement {
+                sources,
+                vlan_split_ports: ports.iter().map(|port| (*port).to_string()).collect(),
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial(publish_cluster)]
+async fn every_group_is_asked_once_with_unchanged_filters_and_recording_vlan_flags() {
+    init_crypto();
+    let sensors = new_pcap_sensors();
+    let mut recording = PacketSensor::attach(&sensors, OWN_SENSOR, Answer::Accept).await;
+    let mut a = PacketSensor::attach(&sensors, "a", Answer::Accept).await;
+    let mut b = PacketSensor::attach(&sensors, "b", Answer::Accept).await;
+    let node = Node::start(&NODE1, Ipv4Addr::LOCALHOST.into(), sensors);
+    announce(
+        &node,
+        OWN_SENSOR,
+        PacketSources::Groups(vec![
+            vec![OWN_SENSOR.into(), "a".into()],
+            vec!["a".into(), "b".into()],
+        ]),
+        &[&capture_origin().input_port],
+    );
+    let mut engine = node.connect_as(TestNode::Reconverge).await;
+    for form in REQUEST_FORMS {
+        let base = build_filter_for_sensor(OWN_SENSOR, 10, 20);
+        let mut other_port = capture_origin();
+        other_port.input_port = "unannounced".into();
+        for (origin, compare_vlans) in [
+            (None, false),
+            (Some(capture_origin()), true),
+            (Some(other_port), false),
+        ] {
+            let filter = PcapFilter {
+                origin,
+                ..base.clone()
+            };
+            form.send(&mut engine, vec![filter.clone()]).await;
+            for (receiver, on_behalf) in [(&mut recording, false), (&mut a, true), (&mut b, true)] {
+                assert_eq!(
+                    receiver.next().await,
+                    SensorPcapRequest {
+                        filter: filter.clone(),
+                        on_behalf,
+                        compare_vlans
+                    }
+                );
+                assert!(
+                    receiver.rx.try_recv().is_err(),
+                    "duplicate sensor in groups was asked twice"
+                );
+            }
+        }
+    }
+    engine.close(b"done").await;
+    node.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial(publish_cluster)]
+async fn itself_and_no_groups_have_distinct_routing() {
+    init_crypto();
+    let sensors = new_pcap_sensors();
+    let mut sensor = PacketSensor::attach(&sensors, OWN_SENSOR, Answer::Accept).await;
+    let node = Node::start(&NODE1, Ipv4Addr::LOCALHOST.into(), sensors.clone());
+    let mut engine = node.connect_as(TestNode::Reconverge).await;
+    let (logs, _guard) = start_leveled_log_capture();
+    for form in REQUEST_FORMS {
+        announce(&node, OWN_SENSOR, PacketSources::Itself, &[]);
+        let filter = PcapFilter {
+            origin: Some(capture_origin()),
+            ..build_filter_for_sensor(OWN_SENSOR, 10, 20)
+        };
+        form.send(&mut engine, vec![filter.clone()]).await;
+        assert_eq!(
+            sensor.next().await,
+            SensorPcapRequest {
+                filter,
+                on_behalf: false,
+                compare_vlans: false
+            }
+        );
+    }
+    sensors.write().await.remove(OWN_SENSOR);
+    announce(&node, OWN_SENSOR, PacketSources::Groups(vec![]), &[]);
+    for form in REQUEST_FORMS {
+        form.send(
+            &mut engine,
+            vec![build_filter_for_sensor(OWN_SENSOR, 30, 40)],
+        )
+        .await;
+    }
+    engine.close(b"done").await;
+    node.shutdown().await;
+    assert!(
+        sensor.rx.try_recv().is_err(),
+        "an empty list asks no sensor"
+    );
+    assert_eq!(captured_lines_at(&logs, "ERROR"), Vec::<String>::new());
+}
+
+#[tokio::test]
+#[serial_test::serial(publish_cluster)]
+async fn a_disconnected_recording_sensor_routes_back_to_a_storing_sensor_on_the_engine_node() {
+    init_crypto();
+    let sensors = new_pcap_sensors();
+    let mut sensor = PacketSensor::attach(&sensors, OWN_SENSOR, Answer::Accept).await;
+    let (first, second) = start_two_nodes(sensors, new_pcap_sensors()).await;
+    second.hold_in_charge(&NODE1, first.addr, OWN_SENSOR).await;
+    announce(
+        &second,
+        PEER_SENSOR,
+        PacketSources::Groups(vec![vec![OWN_SENSOR.into()]]),
+        &[&capture_origin().input_port],
+    );
+    let mut engine = first.connect_as(TestNode::Reconverge).await;
+    for form in REQUEST_FORMS {
+        let mut other_port = capture_origin();
+        other_port.input_port = "unannounced".into();
+        for (origin, compare_vlans) in [
+            (None, false),
+            (Some(capture_origin()), true),
+            (Some(other_port), false),
+        ] {
+            let filter = PcapFilter {
+                origin,
+                ..build_filter_for_sensor(PEER_SENSOR, 10, 20)
+            };
+            form.send(&mut engine, vec![filter.clone()]).await;
+            assert_eq!(
+                sensor.next().await,
+                SensorPcapRequest {
+                    filter,
+                    on_behalf: true,
+                    compare_vlans
+                }
+            );
+        }
+    }
+    engine.close(b"done").await;
+    first.shutdown().await;
+    second.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial(publish_cluster)]
+async fn every_storing_node_is_asked_and_a_stale_listing_is_not_an_error() {
+    init_crypto();
+    let sensors = new_pcap_sensors();
+    let mut sensor = PacketSensor::attach(&sensors, PEER_SENSOR, Answer::Accept).await;
+    let (first, second) = start_two_nodes(new_pcap_sensors(), sensors).await;
+    let stale = Node::start(&NODE1, Ipv6Addr::LOCALHOST.into(), new_pcap_sensors());
+    first.hold_in_charge(&NODE1, stale.addr, PEER_SENSOR).await;
+    announce(
+        &first,
+        OWN_SENSOR,
+        PacketSources::Groups(vec![vec![PEER_SENSOR.into()]]),
+        &[&capture_origin().input_port],
+    );
+    let mut engine = first.connect_as(TestNode::Reconverge).await;
+    let (logs, _guard) = start_leveled_log_capture();
+    for (index, form) in REQUEST_FORMS.into_iter().enumerate() {
+        let start = 10 + i64::try_from(index).unwrap();
+        let filter = PcapFilter {
+            origin: Some(capture_origin()),
+            ..build_filter_for_sensor(OWN_SENSOR, start, 20)
+        };
+        form.send(&mut engine, vec![filter.clone()]).await;
+        assert_eq!(
+            sensor.next().await,
+            SensorPcapRequest {
+                filter,
+                on_behalf: true,
+                compare_vlans: true
+            }
+        );
+        assert_log_contains(
+            &logs,
+            &format!("Finished PCAP recording sensor {OWN_SENSOR} at {start}"),
+        )
+        .await;
+    }
+    // Drain outgoing work to observe the stale node's refusal, too.
+    assert_log_contains(
+        &logs,
+        &format!("Finished PCAP recording sensor {OWN_SENSOR} at 10"),
+    )
+    .await;
+    engine.close(b"done").await;
+    first.shutdown().await;
+    assert!(
+        captured_lines_at(&logs, "ERROR").is_empty(),
+        "{:?}",
+        captured_lines_at(&logs, "ERROR")
+    );
+    let infos = captured_lines_at(&logs, "INFO");
+    assert_eq!(
+        count_lines(&infos, &format!("Connected to {}", stale.addr)),
+        2
+    );
+    second.shutdown().await;
+    stale.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial(publish_cluster)]
+async fn every_recording_node_is_asked_even_if_one_has_no_connection_or_announcement() {
+    init_crypto();
+    let sensors = new_pcap_sensors();
+    let mut sensor = PacketSensor::attach(&sensors, PEER_SENSOR, Answer::Accept).await;
+    let (first, second) = start_two_nodes(new_pcap_sensors(), sensors).await;
+    let stale = Node::start(&NODE1, Ipv6Addr::LOCALHOST.into(), new_pcap_sensors());
+    first.hold_in_charge(&NODE1, stale.addr, PEER_SENSOR).await;
+    let mut engine = first.connect_as(TestNode::Reconverge).await;
+    let (logs, _guard) = start_leveled_log_capture();
+    for (index, form) in REQUEST_FORMS.into_iter().enumerate() {
+        let start = 10 + i64::try_from(index).unwrap();
+        let filter = build_filter_for_sensor(PEER_SENSOR, start, 20);
+        form.send(&mut engine, vec![filter.clone()]).await;
+        assert_eq!(sensor.next().await.filter, filter);
+        assert_log_contains(
+            &logs,
+            &format!("Finished PCAP recording sensor {PEER_SENSOR} at {start}"),
+        )
+        .await;
+    }
+    assert_log_contains(
+        &logs,
+        &format!("Finished PCAP recording sensor {PEER_SENSOR} at 10"),
+    )
+    .await;
+    engine.close(b"done").await;
+    first.shutdown().await;
+    assert_eq!(captured_lines_at(&logs, "ERROR"), Vec::<String>::new());
+    assert_eq!(
+        count_lines(
+            &captured_lines_at(&logs, "INFO"),
+            &format!("Connected to {}", stale.addr)
+        ),
+        2
+    );
+    second.shutdown().await;
+    stale.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial(publish_cluster)]
+async fn silent_sensors_and_unreachable_nodes_time_out_without_delaying_other_requests() {
+    init_crypto();
+    let sensors = new_pcap_sensors();
+    let mut good = PacketSensor::attach(&sensors, "good", Answer::Accept).await;
+    let mut quiet = PacketSensor::attach(&sensors, "quiet", Answer::Silent).await;
+    let mut refused = PacketSensor::attach(&sensors, "refused", Answer::Refuse).await;
+    let black_hole = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = black_hole.local_addr().unwrap();
+    let node = Node::start(&NODE1, Ipv4Addr::LOCALHOST.into(), sensors);
+    node.hold_in_charge(&NODE2, addr, "unreachable").await;
+    announce(
+        &node,
+        OWN_SENSOR,
+        PacketSources::Groups(vec![vec![
+            "quiet".into(),
+            "refused".into(),
+            "unreachable".into(),
+            "unlisted".into(),
+            "good".into(),
+        ]]),
+        &[],
+    );
+    let mut engine = node.connect_as(TestNode::Reconverge).await;
+    let (logs, _guard) = start_leveled_log_capture();
+    let start = tokio::time::Instant::now();
+    RequestForm::Message
+        .send(
+            &mut engine,
+            vec![
+                build_filter_for_sensor(OWN_SENSOR, 10, 20),
+                build_filter_for_sensor("good", 30, 40),
+            ],
+        )
+        .await;
+    let requests = [good.next().await, good.next().await];
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.filter.sensor == OWN_SENSOR && request.on_behalf)
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.filter.sensor == "good" && !request.on_behalf)
+    );
+    assert!(
+        start.elapsed() < StdDuration::from_secs(10),
+        "healthy requests waited for a timeout"
+    );
+    quiet.next().await;
+    refused.next().await;
+    black_hole.recv_from(&mut [0_u8; 1]).await.unwrap();
+    // QUIC uses a real transport clock. Await the completion event instead of
+    // advancing Tokio's clock independently of its live sockets.
+    wait_for_completion(&logs, OWN_SENSOR, 10).await;
+    let errors = captured_lines_at(&logs, "ERROR");
+    for (sensor, reason) in [
+        ("quiet", "sensor did not answer within 10 seconds"),
+        ("refused", "sensor refused or failed"),
+        ("unreachable", "no node took the request"),
+        ("unlisted", "no node lists the sensor"),
+    ] {
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|line| line.contains(OWN_SENSOR)
+                    && line.contains(&format!("storing sensor {sensor}: {reason}")))
+                .count(),
+            1,
+            "{errors:?}"
+        );
+    }
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    engine.close(b"done").await;
+    node.shutdown().await;
+}
+
+#[tokio::test]
+#[serial_test::serial(publish_cluster)]
+async fn a_disconnected_recording_sensor_is_handled_both_locally_and_by_its_peer() {
+    init_crypto();
+    let sensors = new_pcap_sensors();
+    let mut sensor = PacketSensor::attach(&sensors, OWN_SENSOR, Answer::Accept).await;
+    let (first, second) = start_two_nodes(sensors, new_pcap_sensors()).await;
+    second.hold_in_charge(&NODE1, first.addr, OWN_SENSOR).await;
+    for node in [&first, &second] {
+        announce(
+            node,
+            PEER_SENSOR,
+            PacketSources::Groups(vec![vec![OWN_SENSOR.into()]]),
+            &[&capture_origin().input_port],
+        );
+    }
+    let mut engine = first.connect_as(TestNode::Reconverge).await;
+    for form in REQUEST_FORMS {
+        let filter = PcapFilter {
+            origin: Some(capture_origin()),
+            ..build_filter_for_sensor(PEER_SENSOR, 10, 20)
+        };
+        form.send(&mut engine, vec![filter.clone()]).await;
+        for _ in 0..2 {
+            assert_eq!(
+                sensor.next().await,
+                SensorPcapRequest {
+                    filter: filter.clone(),
+                    on_behalf: true,
+                    compare_vlans: true
+                }
+            );
+        }
+        assert!(sensor.rx.try_recv().is_err());
+    }
+    engine.close(b"done").await;
+    first.shutdown().await;
+    second.shutdown().await;
 }
