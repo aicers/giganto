@@ -1581,7 +1581,8 @@ storing sensor in input order, including zeros when none are stored. Each entry
 has `sensor`, `count`, and `size`; count and size are decimal strings, and size
 is the sum of packet bytes before Base64 encoding. An empty sensor list returns
 an empty list. Like `packets` and `pcap`, counts skip records that cannot be
-decoded. A required peer failure fails the whole query.
+decoded. A store read failure or required peer failure fails the whole query
+instead of returning partial counts.
 
 For all three queries, omitted or false `localOnly` reads each storing sensor
 from the node responsible for it. With `localOnly: true`, only this node's store

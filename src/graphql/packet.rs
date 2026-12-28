@@ -3,6 +3,7 @@ use std::{
     net::IpAddr,
 };
 
+use anyhow::Context as _;
 use async_graphql::{Context, InputObject, Object, Result, SimpleObject, connection::Connection};
 use base64::{Engine, engine::general_purpose::STANDARD as base64_engine};
 use giganto_client::ingest::Packet as pk;
@@ -10,11 +11,12 @@ use giganto_client::ingest::Packet as pk;
 use giganto_proc_macro::ConvertGraphQLEdgesNode;
 #[cfg(feature = "cluster")]
 use graphql_client::GraphQLQuery;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::{
     Direction, FromKeyValue, PcapReaperTracker, RawEventFilter, StringNumberU64, TIMESTAMP_SIZE,
-    TimeRange, collect_records, handle_paged_events, write_run_tcpdump,
+    TimeRange, collect_records, endpoint_status::read_off_runtime, handle_paged_events,
+    write_run_tcpdump,
 };
 use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
@@ -23,8 +25,9 @@ use crate::graphql::client::{
     derives::{Packets, Pcap as Pcaps, packets, pcap as pcaps},
 };
 use crate::{
+    cancellation::TaskTracker,
     graphql::{events_in_cluster, paged_events_in_cluster},
-    storage::{Database, KeyExtractor, RawEventStore, StorageKey},
+    storage::{Database, KeyExtractor, RawEventStore, StorageKey, decode_record},
 };
 
 #[derive(Default)]
@@ -185,7 +188,7 @@ fn count_local(
     sensor: &str,
     requested_sensor: &str,
     request_time: DateTime,
-) -> Result<PacketCount> {
+) -> anyhow::Result<PacketCount> {
     let filter = PacketFilter {
         sensor: sensor.to_owned(),
         requested_sensor: requested_sensor.to_owned(),
@@ -199,17 +202,26 @@ fn count_local(
         .key();
     let mut count = 0_u64;
     let mut size = 0_u64;
-    // Match packets' handling of unreadable records.
-    for (_, packet) in store
-        .timestamp_range_iter(&prefix, None, None, None, Direction::Forward)
-        .flatten()
+    let mut undecodable = 0_u64;
+    for record in
+        store.timestamp_range_raw_iter(&prefix, None, None, None, Direction::Forward, false)
     {
+        let (_, value) = record.with_context(|| {
+            format!("reading packet counts for storing sensor {sensor}, requested sensor {requested_sensor}, request time {request_time}")
+        })?;
+        let Ok(packet) = decode_record::<pk>(&value) else {
+            undecodable += 1;
+            continue;
+        };
         count = count
             .checked_add(1)
-            .ok_or_else(|| async_graphql::Error::new("packet count overflow"))?;
+            .ok_or_else(|| anyhow::anyhow!("packet count overflow"))?;
         size = size
             .checked_add(u64::try_from(packet.packet.len())?)
-            .ok_or_else(|| async_graphql::Error::new("packet size overflow"))?;
+            .ok_or_else(|| anyhow::anyhow!("packet size overflow"))?;
+    }
+    if undecodable > 0 {
+        warn!(%sensor, %requested_sensor, %request_time, skipped = undecodable, "Failed to decode packets while counting");
     }
     Ok(PacketCount {
         sensor: sensor.to_owned(),
@@ -263,11 +275,6 @@ async fn count_peer(
 
 #[Object]
 impl PacketQuery {
-    // The GraphQL resolver must be async; only cluster routing needs to await.
-    #[cfg_attr(
-        not(feature = "cluster"),
-        allow(clippy::unused_async, clippy::unused_async_trait_impl)
-    )]
     async fn packet_counts(
         &self,
         ctx: &Context<'_>,
@@ -286,8 +293,7 @@ impl PacketQuery {
         let mut counts = HashMap::new();
         #[cfg(feature = "cluster")]
         let mut peers = HashMap::<_, Vec<String>>::new();
-        let db = ctx.data::<Database>()?;
-        let store = db.packet_store()?;
+        let mut local_sensors = Vec::new();
         for sensor in &sensors {
             #[cfg(feature = "cluster")]
             if !local_only.unwrap_or(false)
@@ -309,10 +315,25 @@ impl PacketQuery {
                 }
                 continue;
             }
-            counts.insert(
-                sensor.clone(),
-                count_local(&store, sensor, &requested_sensor, request_time)?,
-            );
+            local_sensors.push(sensor.clone());
+        }
+        if !local_sensors.is_empty() {
+            let db = ctx.data::<Database>()?.clone();
+            let tracker = ctx.data::<TaskTracker>()?;
+            let requested_sensor = requested_sensor.clone();
+            let local_counts = read_off_runtime(tracker, "packet counts", move || {
+                let store = db
+                    .packet_store()
+                    .context("opening packet store for counts")?;
+                local_sensors
+                    .into_iter()
+                    .map(|sensor| count_local(&store, &sensor, &requested_sensor, request_time))
+                    .collect::<anyhow::Result<Vec<_>>>()
+            })
+            .await?;
+            for item in local_counts {
+                counts.insert(item.sensor.clone(), item);
+            }
         }
         #[cfg(feature = "cluster")]
         {
@@ -1263,6 +1284,28 @@ mod tests {
                 ])
             );
         }
+    }
+
+    #[tokio::test]
+    async fn counts_report_store_read_failures() {
+        let schema = TestSchema::new();
+        let ts = PACKET_TS_2023_01_20_00_00_00;
+        insert_packet(&schema.db.packet_store().unwrap(), "src 1", ts, ts);
+        schema.db.corrupt_cf_for_test("packet").unwrap();
+
+        let response = schema.execute(r#"{packetCounts(requestedSensor:"requested", requestTime:"2023-01-20T00:00:00Z", sensors:["src 1", "missing"], localOnly:true) {sensor count size}}"#).await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
+        assert!(
+            response.errors[0]
+                .message
+                .contains("reading packet counts for storing sensor src 1"),
+            "{response:?}"
+        );
+        assert!(
+            response.errors[0].message.contains("Corruption"),
+            "{response:?}"
+        );
+        assert_eq!(response.data, async_graphql::Value::Null);
     }
 
     #[tokio::test]

@@ -470,7 +470,7 @@ async fn a_blocked_history_read_leaves_the_runtime_responsive() {
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let tracker = TaskTracker::new();
     let read = tokio::spawn(async move {
-        super::read_off_runtime(&tracker, move || {
+        super::read_off_runtime(&tracker, "endpoint history", move || {
             let _ = started_tx.send(());
             release_rx
                 .recv_timeout(RELEASE_TIMEOUT)
@@ -525,7 +525,7 @@ async fn a_dropped_history_read_holds_the_generation_drain_until_it_finishes() {
     let request = tokio::spawn({
         let tracker = tracker.clone();
         async move {
-            super::read_off_runtime(&tracker, move || {
+            super::read_off_runtime(&tracker, "endpoint history", move || {
                 let _ = started_tx.send(());
                 release_rx
                     .recv_timeout(RELEASE_TIMEOUT)
@@ -556,9 +556,7 @@ async fn a_dropped_history_read_holds_the_generation_drain_until_it_finishes() {
         .expect("drain the tracker")
     {
         DrainOutcome::Pending(pending) => assert!(
-            pending
-                .iter()
-                .any(|task| task.name == "endpoint-history-read"),
+            pending.iter().any(|task| task.name == "endpoint history"),
             "{pending:?}"
         ),
         DrainOutcome::Drained => panic!("the drain ended while the read still ran"),
