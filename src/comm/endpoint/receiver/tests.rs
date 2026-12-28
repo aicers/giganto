@@ -2517,6 +2517,56 @@ fn failed_or_panicked_sync_is_final_until_reopen() {
 }
 
 #[test]
+fn prune_preserves_expired_streams_after_a_sync_failure() {
+    for panic in [false, true] {
+        let (logs, _guard) = capture_logs();
+        let node = Node::new();
+        let mut conn = node.connection();
+        node.open_stream(&mut conn, STREAM);
+        node.answer(
+            &mut conn,
+            TelemetryMessage::CloseStream(CloseStream { stream: STREAM }),
+        );
+        let closed = node.state(STREAM).expect("the closed stream is stored");
+        let expired =
+            ts(closed.closed_at_ns.expect("the stream is closed")) + RECEIVER_CLOSED_RETENTION;
+
+        node.flows.controls().fail_sync(panic);
+        assert_eq!(
+            node.send(
+                &mut conn,
+                TelemetryMessage::OpenStream(OpenStream {
+                    stream: OTHER_STREAM,
+                }),
+            ),
+            ReceiverOutput::Disconnect
+        );
+        let writes = node.flows.controls().writes();
+        let syncs = node.flows.controls().syncs.load(Ordering::SeqCst);
+        node.flows.prune(expired);
+        assert_eq!(node.state(STREAM), Some(closed));
+        assert_eq!(node.flows.controls().writes(), writes);
+        assert_eq!(node.flows.controls().syncs.load(Ordering::SeqCst), syncs);
+        let logged = logs.contents();
+        assert_eq!(logged.matches("the node must be restarted").count(), 1);
+        assert!(
+            logged.contains(if panic {
+                "WAL sync panicked"
+            } else {
+                "injected sync failure"
+            }),
+            "{logged}"
+        );
+
+        // Reopening clears the failure latch, so pruning can resume.
+        let node = node.reopen();
+        node.flows.prune(expired);
+        assert_eq!(node.state(STREAM), None);
+        assert_eq!(node.flows.controls().syncs.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
 fn arrivals_during_sync_need_the_next_round_and_failure_wakes_both_rounds() {
     // Both an ordinary error and a panic must fail every sync cohort.
     for (fail, panic) in [(false, false), (true, false), (true, true)] {
