@@ -59,6 +59,8 @@ pub(crate) struct EndpointFlows {
 struct Durability {
     state: Mutex<SyncState>,
     wake: Condvar,
+    #[cfg(test)]
+    waiters: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Default)]
@@ -103,6 +105,8 @@ impl Durability {
                 return true;
             }
             if state.running {
+                #[cfg(test)]
+                let _waiting = tests::Waiting::new(&self.waiters);
                 state = self
                     .wake
                     .wait(state)
@@ -268,6 +272,9 @@ impl EndpointFlows {
     /// was blocked writes nothing once the block is stored, even before the
     /// block has closed it.
     ///
+    /// Returns results only after a WAL sync covering all preceding writes
+    /// succeeds. A sync failure closes the connection instead.
+    ///
     /// It blocks, so it must not be called on an async worker thread.
     pub(super) fn handle(
         &self,
@@ -290,20 +297,12 @@ impl EndpointFlows {
             .is_endpoint_blocked_or_unreadable(endpoint_id, "closing the connection")
         {
             info!("Endpoint {endpoint_id}: blocked by customer data deletion; closing");
-            return Handled::Done {
-                output: ReceiverOutput::Disconnect,
-                stored_at: None,
-                notifications: Vec::new(),
-            };
+            return disconnected();
         }
         let Some(stream) = guard.stream.as_mut() else {
             let endpoint_id = connection.endpoint_id();
             warn!("Endpoint {endpoint_id}: no telemetry stream is served; closing the connection");
-            return Handled::Done {
-                output: ReceiverOutput::Disconnect,
-                stored_at: None,
-                notifications: Vec::new(),
-            };
+            return disconnected();
         };
         stream.store().stored_at.set(None);
         stream.store().notifications.set(Vec::new());
@@ -434,6 +433,10 @@ pub(crate) struct EndpointStore {
     controls: std::sync::Arc<tests::Controls>,
 }
 
+// Unlike the trait's durable-write contract, this store writes without sync.
+// Every caller must withhold results until Durability::wait succeeds, as
+// EndpointFlows::handle does. Pruning is exempt: a removed stream that returns
+// after a crash is pruned again, and pruning produces no reply or notification.
 impl ReceiverStore for EndpointStore {
     type Error = anyhow::Error;
 

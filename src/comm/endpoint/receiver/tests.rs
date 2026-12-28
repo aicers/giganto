@@ -28,8 +28,15 @@ pub(crate) struct Controls {
     writes: AtomicU64,
 }
 
-/// Counts a call waiting for the lock while it lives.
+/// Counts a call waiting for a lock or sync while it lives.
 pub(super) struct Waiting<'a>(&'a AtomicUsize);
+
+impl<'a> Waiting<'a> {
+    pub(super) fn new(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
@@ -79,8 +86,7 @@ impl Controls {
     }
 
     pub(super) fn waiting(&self) -> Waiting<'_> {
-        self.waiting.fetch_add(1, Ordering::SeqCst);
-        Waiting(&self.waiting)
+        Waiting::new(&self.waiting)
     }
 
     /// Returns how many calls are taking the lock.
@@ -1593,6 +1599,10 @@ fn a_killed_process_leaves_every_batch_whole_or_absent() {
 
     let node = Node::open(dir, None);
     let sensor = ENDPOINT.to_string();
+    assert!(
+        node.state(STREAM).unwrap().a >= 5 * u64::try_from(BATCHES_BEFORE_KILL).unwrap(),
+        "every acknowledged batch survives the kill"
+    );
     let streams = node.db.endpoint_streams(ENTRY).unwrap();
     assert!(!streams.is_empty(), "nothing is left");
     for ((_, stream), state) in &streams {
@@ -2402,8 +2412,18 @@ fn shared_sync_holds_records_state_and_notifications_until_durable() {
         let value = stored_value(&process_create(ENDPOINT, STREAM, 1, BASE, "a.exe"));
         assert!(
             matches!(
-                futures_util::FutureExt::now_or_never(store.append_unique(&key, &value)),
-                Some(Ok(crate::storage::UniqueAppend::Duplicate(BASE)))
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(10),
+                            store.append_unique(&key, &value),
+                        )
+                        .await
+                    }),
+                Ok(Ok(crate::storage::UniqueAppend::Duplicate(BASE)))
             ),
             "module ingest can take the same append lock during sync"
         );
@@ -2433,6 +2453,87 @@ fn shared_sync_holds_records_state_and_notifications_until_durable() {
     assert_eq!(stored_seqs(&after, &ENDPOINT.to_string(), STREAM), [1]);
     assert_eq!(stored_state(&after, ENTRY, ENDPOINT, STREAM).unwrap().a, 1);
     assert_eq!(node.flows.controls().syncs.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn read_only_reply_waits_for_another_endpoints_write() {
+    let node = Node::new();
+    let mut writer = node.connection();
+    node.open_stream(&mut writer, STREAM);
+    let mut reader = ReceiverConnection::new(OTHER_ENDPOINT, convert::accepted_kinds());
+    node.open_stream(&mut reader, OTHER_STREAM);
+    let initial_write_count = node.flows.controls().writes();
+    let gate = node.flows.controls().hold_next_sync();
+    std::thread::scope(|scope| {
+        let _release = ReleaseGate(&gate);
+        let send = scope.spawn(|| {
+            node.send(
+                &mut writer,
+                batch(
+                    STREAM,
+                    vec![process_create(ENDPOINT, STREAM, 1, BASE, "a.exe")],
+                ),
+            )
+        });
+        entered(&gate);
+        let read = scope.spawn(|| node.open_stream(&mut reader, OTHER_STREAM));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while node.flows.durability.waiters.load(Ordering::SeqCst) == 0 {
+            assert!(
+                !read.is_finished(),
+                "the read-only reply escaped before sync"
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reader never waited for sync"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            node.flows.controls().writes(),
+            initial_write_count + 1,
+            "the reader wrote nothing"
+        );
+        assert!(!read.is_finished());
+        gate.release();
+        assert_eq!(send.join().unwrap(), reply(vec![ack(STREAM, 1)]));
+        assert_eq!(read.join().unwrap().a, 0);
+    });
+}
+
+#[test]
+fn close_stream_without_reply_waits_for_its_write() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let writes = node.flows.controls().writes();
+    let gate = node.flows.controls().hold_next_sync();
+    std::thread::scope(|scope| {
+        let _release = ReleaseGate(&gate);
+        let close = scope.spawn(|| {
+            node.send(
+                &mut conn,
+                TelemetryMessage::CloseStream(CloseStream { stream: STREAM }),
+            )
+        });
+        entered(&gate);
+        assert_eq!(node.flows.controls().writes(), writes + 1);
+        assert!(node.state(STREAM).unwrap().closed_at_ns.is_some());
+        assert!(
+            !close.is_finished(),
+            "a write with no reply must still wait"
+        );
+        gate.release();
+        assert_eq!(close.join().unwrap(), reply(vec![]));
+    });
+    let copy = copy_database(&node);
+    let after = Database::open(copy.path(), &DbOptions::default()).unwrap();
+    assert!(
+        stored_state(&after, ENTRY, ENDPOINT, STREAM)
+            .unwrap()
+            .closed_at_ns
+            .is_some()
+    );
 }
 
 #[test]
@@ -2655,62 +2756,73 @@ fn blocking_an_endpoint_during_sync_prevents_its_next_write() {
 /// The deliberate delay models the disk requested by the issue; it is
 /// benchmark workload, not synchronisation between test threads.
 #[test]
+#[ignore = "manual throughput and reply latency measurement"]
 fn measure_shared_sync_throughput() {
-    use std::time::{Duration, Instant};
     for delay in [0, 50] {
         for endpoints in [1_u128, 10, 50] {
-            let node = Node::new();
-            let connections: Vec<_> = (1..=endpoints)
-                .map(|id| {
-                    let endpoint = Uuid::from_u128(id);
-                    let mut conn = ReceiverConnection::new(endpoint, convert::accepted_kinds());
-                    node.open_stream(&mut conn, STREAM);
-                    (endpoint, conn)
-                })
-                .collect();
-            node.flows.controls().syncs.store(0, Ordering::SeqCst);
-            node.flows
-                .controls()
-                .sync_delay_ms
-                .store(delay, Ordering::SeqCst);
-            let start = Instant::now();
-            let latencies = std::thread::scope(|scope| {
-                let mut tasks = Vec::new();
-                for (endpoint, mut conn) in connections {
-                    let node = &node;
-                    tasks.push(scope.spawn(move || {
-                        let mut latencies = Vec::new();
-                        for seq in 1..=20 {
-                            let record = process_create(endpoint, STREAM, seq, BASE, "a.exe");
-                            let start = Instant::now();
-                            assert_eq!(
-                                node.send(&mut conn, batch(STREAM, vec![record])),
-                                reply(vec![ack(STREAM, seq)])
-                            );
-                            latencies.push(start.elapsed());
-                        }
-                        latencies
-                    }));
-                }
-                tasks
-                    .into_iter()
-                    .flat_map(|task| task.join().unwrap())
-                    .collect::<Vec<_>>()
-            });
-            let elapsed = start.elapsed();
-            let syncs = node.flows.controls().syncs.load(Ordering::SeqCst);
-            let mean = latencies.iter().sum::<Duration>().as_secs_f64() * 1000.0
-                / f64::from(u32::try_from(latencies.len()).unwrap());
-            eprintln!(
-                "endpoint benchmark: endpoints={endpoints} sync_ms={delay} batches/s={:.1} mean_reply_ms={mean:.1} syncs={syncs}",
-                f64::from(u32::try_from(endpoints * 20).unwrap()) / elapsed.as_secs_f64()
-            );
-            if delay == 50 && endpoints == 50 {
-                assert!(syncs <= 45, "1000 batches used {syncs} syncs");
-            }
-            if endpoints == 1 {
-                assert_eq!(syncs, 20);
-            }
+            shared_sync_workload(delay, endpoints);
         }
+    }
+}
+
+#[test]
+fn shared_sync_meets_single_endpoint_and_fifty_endpoint_acceptance() {
+    shared_sync_workload(50, 1);
+    shared_sync_workload(50, 50);
+}
+
+fn shared_sync_workload(delay: u64, endpoints: u128) {
+    use std::time::{Duration, Instant};
+    let node = Node::new();
+    let connections: Vec<_> = (1..=endpoints)
+        .map(|id| {
+            let endpoint = Uuid::from_u128(id);
+            let mut conn = ReceiverConnection::new(endpoint, convert::accepted_kinds());
+            node.open_stream(&mut conn, STREAM);
+            (endpoint, conn)
+        })
+        .collect();
+    node.flows.controls().syncs.store(0, Ordering::SeqCst);
+    node.flows
+        .controls()
+        .sync_delay_ms
+        .store(delay, Ordering::SeqCst);
+    let start = Instant::now();
+    let latencies = std::thread::scope(|scope| {
+        let mut tasks = Vec::new();
+        for (endpoint, mut conn) in connections {
+            let node = &node;
+            tasks.push(scope.spawn(move || {
+                let mut latencies = Vec::new();
+                for seq in 1..=20 {
+                    let record = process_create(endpoint, STREAM, seq, BASE, "a.exe");
+                    let start = Instant::now();
+                    assert_eq!(
+                        node.send(&mut conn, batch(STREAM, vec![record])),
+                        reply(vec![ack(STREAM, seq)])
+                    );
+                    latencies.push(start.elapsed());
+                }
+                latencies
+            }));
+        }
+        tasks
+            .into_iter()
+            .flat_map(|task| task.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let elapsed = start.elapsed();
+    let syncs = node.flows.controls().syncs.load(Ordering::SeqCst);
+    let mean = latencies.iter().sum::<Duration>().as_secs_f64() * 1000.0
+        / f64::from(u32::try_from(latencies.len()).unwrap());
+    eprintln!(
+        "endpoint benchmark: endpoints={endpoints} sync_ms={delay} batches/s={:.1} mean_reply_ms={mean:.1} syncs={syncs}",
+        f64::from(u32::try_from(endpoints * 20).unwrap()) / elapsed.as_secs_f64()
+    );
+    if delay == 50 && endpoints == 50 {
+        assert!(syncs <= 45, "1000 batches used {syncs} syncs");
+    }
+    if endpoints == 1 {
+        assert_eq!(syncs, 20);
     }
 }
