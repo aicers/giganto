@@ -4,6 +4,23 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.45.0](https://github.com/aicers/giganto/compare/0.44.0...0.45.0) - 2026-12-28
+
+### Added
+
+- [**breaking**] return and export the login attempts of FTP records ([#2200](https://github.com/aicers/giganto/pull/2200))
+- return the traffic of chosen capture channels from the `statistics` query ([#2195](https://github.com/aicers/giganto/pull/2195))
+
+### Fixed
+
+- limit semi-supervised queues and close slow subscribers ([#2204](https://github.com/aicers/giganto/pull/2204))
+
+### Other
+
+- *(deps)* update locked dependencies ([#2206](https://github.com/aicers/giganto/pull/2206))
+- choose listener ports the kernel never hands out ([#2199](https://github.com/aicers/giganto/pull/2199))
+- refuse every connection attempt in the reconnect test ([#2201](https://github.com/aicers/giganto/pull/2201))
+
 ## [0.44.0](https://github.com/aicers/giganto/compare/0.43.0...0.44.0) - 2026-12-27
 
 ### Added
