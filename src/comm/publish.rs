@@ -1551,10 +1551,9 @@ where
 /// The caller runs this as one branch of a `select!` against the task's token,
 /// so cancellation drops it wherever it happens to be awaiting; see the
 /// comment at that spawn site for why cancel-by-drop is safe here. `token` is
-/// still threaded through the peer relay paths below, because the awaits those
-/// reach — a dial against an unreachable peer, its retry sleep, an outbound
-/// handshake, and a peer that has gone quiet — are shared with the PCAP relay
-/// task, which is not cancelled by drop.
+/// still threaded through the range and raw-data peer relay paths below so
+/// their outbound connections are closed on cancellation. PCAP relays use
+/// separate, tracked tasks with bounded exchanges in [`pcap`].
 ///
 /// `tracker` is the publish subsystem tracker, needed because a PCAP
 /// extraction request arriving on this stream starts a background relay task

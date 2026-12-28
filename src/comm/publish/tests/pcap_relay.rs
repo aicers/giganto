@@ -610,6 +610,58 @@ async fn a_closed_tracker_refuses_a_storing_request_without_asking_the_sensor() 
 }
 
 #[tokio::test]
+async fn a_failed_engine_acknowledgement_starts_neither_local_nor_peer_requests() {
+    init_crypto();
+    let sensors = new_pcap_sensors();
+    let mut sensor = PacketSensor::attach(&sensors, OWN_SENSOR, Answer::Accept).await;
+    let peer = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let peer_addr = peer.local_addr().unwrap();
+    let (server, client, _server_endpoint, _client_endpoint) =
+        setup_quic_loopback("pcap.failed-ack", "engine acknowledgement").await;
+    let (mut send, mut recv) = client.open_bi().await.unwrap();
+    send.write_all(&[0]).await.unwrap();
+    let (mut response, _request) = server.accept_bi().await.unwrap();
+    recv.stop(0_u32.into()).unwrap();
+    assert_eq!(response.stopped().await.unwrap(), Some(0_u32.into()));
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+    let tracker = TaskTracker::new();
+    let error = super::super::process_pcap_extract_filters(
+        db,
+        vec![
+            build_filter_for_sensor(OWN_SENSOR, 10, 20),
+            build_filter_for_sensor(PEER_SENSOR, 30, 40),
+        ],
+        sensors,
+        build_peers_for_sensor(PEER_SENSOR, peer_addr),
+        build_peer_idents(peer_addr, NODE2.server_name()),
+        build_test_tls_watch(&NODE1.build_certs()),
+        &mut response,
+        "failed-engine-ack",
+        false,
+        &tracker,
+        tracker.root_token(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("acknowledging PCAP extraction"));
+    assert_eq!(tracker.pending_count(), 0);
+    assert!(matches!(
+        tracker.drain(TIMEOUT).await.unwrap(),
+        DrainOutcome::Drained
+    ));
+    assert!(sensor.rx.try_recv().is_err());
+    assert_eq!(
+        peer.try_recv_from(&mut [0_u8; 1]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "a failed acknowledgement must not start dialing a peer"
+    );
+}
+
+#[tokio::test]
 async fn a_cancelled_request_does_not_start_recording_sensor_work() {
     init_crypto();
     let (mut send, _server_endpoint, _client_endpoint) = build_ack_stream("pcap.cancelled").await;
