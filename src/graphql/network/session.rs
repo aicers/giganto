@@ -484,6 +484,8 @@ impl<'a> Search<'a> {
             resp_addr: None,
             orig_port: None,
             resp_port: None,
+            hosts: None,
+            ports: None,
             protos: None,
             vlans: None,
             channels: Some(vec![CaptureChannel {

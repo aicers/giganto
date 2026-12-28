@@ -209,7 +209,7 @@ impl RawEventFilter for NetworkFilter {
     }
 
     fn has_exact_page_info(&self) -> bool {
-        self.has_record_condition()
+        self.hosts.is_some() || self.ports.is_some() || self.has_record_condition()
     }
 
     fn check(
@@ -228,7 +228,18 @@ impl RawEventFilter for NetworkFilter {
         Ok(check_address(self.orig_addr.as_ref(), orig_addr)?
             && check_address(self.resp_addr.as_ref(), resp_addr)?
             && check_port(self.orig_port.as_ref(), orig_port)
-            && check_port(self.resp_port.as_ref(), resp_port))
+            && check_port(self.resp_port.as_ref(), resp_port)
+            && self.hosts.as_ref().is_none_or(|ranges| {
+                ranges.iter().any(|range| {
+                    check_address(Some(range), orig_addr).unwrap_or(false)
+                        || check_address(Some(range), resp_addr).unwrap_or(false)
+                })
+            })
+            && self.ports.as_ref().is_none_or(|ranges| {
+                ranges.iter().any(|range| {
+                    check_port(Some(range), orig_port) || check_port(Some(range), resp_port)
+                })
+            }))
     }
 }
 

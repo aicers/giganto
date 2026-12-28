@@ -86,6 +86,8 @@ the same way when the query is forwarded to a cluster peer.
 
 | Field | Type | A record matches when |
 | --- | --- | --- |
+| `hosts` | `[IpRange!]` | either address is in any range |
+| `ports` | `[PortRange!]` | either port is in any range |
 | `protos` | `[Int!]`, 0 to 255 | its transport protocol number is listed |
 | `vlans` | `[Int!]`, 0 to 65535 | its `vlan` is listed |
 | `channels` | `[CaptureChannel!]` | one entry equals its capture channel |
@@ -122,6 +124,38 @@ Some records lack a value that a condition needs:
   frame byte counts, even when both bounds are open: `ArpRawEvent`,
   `NdpRawEvent`, `TcpSynRawEvent`, `MdnsRawEvent`, `LlmnrRawEvent`,
   `NbnsRawEvent`, `SsdpRawEvent` and `Dhcpv6RawEvent`.
+
+#### Either endpoint's address or port
+
+`hosts` and `ports` use `IpRange` and `PortRange`: `start` is inclusive,
+`end` is exclusive, and an omitted bound is open. Either endpoint may match
+any range; overlapping ranges return each record once. The conditions are
+independent: a source address in `hosts` and a destination port in `ports`,
+or the reverse, suffice. They combine with every other condition, including
+`origAddr`, `respAddr`, `origPort` and `respPort`. `null` or omission imposes no
+condition; an empty list matches nothing. Invalid addresses fail the query.
+
+ICMP, ARP and NDP have no ports and never match `ports`, even `[{}]`.
+`hosts` uses the same addresses as `origAddr` and `respAddr`, including
+`senderIp` and `targetIp` for ARP.
+
+All IPv4 addresses sort before all IPv6 addresses. An IPv4 `start` without
+`end` therefore also includes every IPv6 address. Convert CIDR blocks to ranges
+before querying, for example:
+
+| CIDR block | `hosts` |
+| --- | --- |
+| `192.0.2.0/24` | `[{ start: "192.0.2.0", end: "192.0.3.0" }]` |
+| `255.255.255.0/24` | `[{ start: "255.255.255.0", end: "::" }]` |
+| `2001:db8::/32` | `[{ start: "2001:db8::", end: "2001:db9::" }]` |
+| `ffff:ffff:ffff:ffff:ffff:ffff:ffff:ff00/120` | See below |
+
+```graphql
+hosts: [{ start: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ff00" }]
+```
+
+`::` excludes IPv6 while including 255.255.255.255. A block reaching the last
+IPv6 address has no `end`; the API does not accept CIDR notation itself.
 
 #### Community ID and detections
 

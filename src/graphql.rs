@@ -226,6 +226,12 @@ pub struct NetworkFilter {
     resp_addr: Option<IpRange>,
     orig_port: Option<PortRange>,
     resp_port: Option<PortRange>,
+    /// Address ranges, any of which may contain either endpoint. Independent of
+    /// `ports`; both endpoints may satisfy the conditions on different sides.
+    hosts: Option<Vec<IpRange>>,
+    /// Port ranges, any of which may contain either endpoint's port. ICMP, ARP
+    /// and NDP never match, including ranges without bounds.
+    ports: Option<Vec<PortRange>>,
     /// Transport protocol numbers, any of which may match. The kinds without a
     /// `proto` field have a fixed number: 6 for TCP SYN, 17 for mDNS, LLMNR,
     /// NBNS, SSDP and `DHCPv6`, and 58 for NDP. ARP never matches.

@@ -77,6 +77,8 @@ JSON 내보내기에서 `input_port`, `channel_vlan`, `vlan`은 모든 네트워
 
 | 필드 | 타입 | 일치하는 레코드 |
 | --- | --- | --- |
+| `hosts` | `[IpRange!]` | 출발지나 목적지 주소가 한 범위 안인 레코드 |
+| `ports` | `[PortRange!]` | 출발지나 목적지 포트가 한 범위 안인 레코드 |
 | `protos` | `[Int!]`, 0~255 | 전송 프로토콜 번호가 목록에 있는 레코드 |
 | `vlans` | `[Int!]`, 0~65535 | `vlan`이 목록에 있는 레코드 |
 | `channels` | `[CaptureChannel!]` | 수집 채널이 한 항목과 같은 레코드 |
@@ -113,6 +115,38 @@ JSON 내보내기에서 `input_port`, `channel_vlan`, `vlan`은 모든 네트워
   바이트 수가 없는 종류와 일치하지 않습니다. `ArpRawEvent`, `NdpRawEvent`,
   `TcpSynRawEvent`, `MdnsRawEvent`, `LlmnrRawEvent`, `NbnsRawEvent`,
   `SsdpRawEvent`, `Dhcpv6RawEvent`가 그렇습니다.
+
+#### 양쪽 주소 또는 포트로 조회
+
+`hosts`와 `ports`는 기존 `IpRange`, `PortRange`를 사용합니다. `start`는
+포함하고 `end`는 제외하며, 생략한 경계에는 제한이 없습니다. 어느 쪽이든 한 범위에
+들면 일치하고, 범위가 겹쳐도 레코드는 한 번만 반환됩니다. 두 조건은 독립적이므로
+출발지 주소가 `hosts`에 들고 목적지 포트가 `ports`에 들어도, 반대여도 일치합니다.
+`origAddr`, `respAddr`, `origPort`, `respPort`를 비롯한 다른 모든 조건도 함께
+만족해야 합니다. `null`이나 생략은 조건이 없는 것이고 빈 목록은 아무것도
+일치하지 않습니다. 잘못된 주소는 조회 오류가 됩니다.
+
+ICMP, ARP, NDP는 포트가 없으므로 `[{}]`처럼 경계가 없는 `ports`에도 일치하지
+않습니다. `hosts`는 `origAddr`, `respAddr`와 같은 주소를 사용하며, ARP에서는
+`senderIp`, `targetIp`입니다.
+
+모든 IPv4 주소는 모든 IPv6 주소보다 앞에 정렬됩니다. 따라서 IPv4 `start`만
+지정하고 `end`를 생략하면 모든 IPv6 주소도 포함합니다. CIDR 블록은 호출자가
+다음과 같이 범위로 변환합니다.
+
+| CIDR 블록 | `hosts` |
+| --- | --- |
+| `192.0.2.0/24` | `[{ start: "192.0.2.0", end: "192.0.3.0" }]` |
+| `255.255.255.0/24` | `[{ start: "255.255.255.0", end: "::" }]` |
+| `2001:db8::/32` | `[{ start: "2001:db8::", end: "2001:db9::" }]` |
+| `ffff:ffff:ffff:ffff:ffff:ffff:ffff:ff00/120` | 아래 예시 참고 |
+
+```graphql
+hosts: [{ start: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ff00" }]
+```
+
+`end: "::"`는 255.255.255.255까지 포함하고 IPv6 주소는 제외합니다. 마지막 IPv6
+주소까지 이르는 블록은 `end`를 생략합니다. API는 CIDR 표기 자체를 받지 않습니다.
 
 #### Community ID와 탐지 목록
 

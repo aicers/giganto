@@ -96,6 +96,14 @@ const CASES: &[Case] = &[
         "protos: null, vlans: null, channels: null, origL2Bytes: null, respL2Bytes: null, totalL2Bytes: null",
         ALL,
     ),
+    same("hosts: null, ports: null", ALL),
+    same("hosts: []", &[]),
+    same("ports: []", &[]),
+    same("hosts: [{}]", ALL),
+    same(r#"hosts: [{ start: "10.0.0.1", end: "10.0.0.2" }]"#, &[0, 2, 4, 6]),
+    same(r#"hosts: [{ end: "10.0.0.2" }]"#, &[0, 2, 4, 6]),
+    same(r#"hosts: [{ start: "10.0.0.1", end: "10.0.0.2" }, { start: "10.0.0.1", end: "10.0.0.3" }]"#, ALL),
+    same(r#"hosts: [{ start: "10.0.0.1" }], protos: [], channels: []"#, &[]),
     // Protocol numbers.
     same("protos: []", &[]),
     protos("protos: [6]", &[0, 4], &[6]),
@@ -643,6 +651,11 @@ async fn pages_return_every_matching_record_once() {
     let schema = TestSchema::new();
     store_variants(&schema.db, SENSOR);
     for case in [
+        same(r#"hosts: [{ end: "10.0.0.2" }]"#, &[0, 2, 4, 6]),
+        same(
+            r#"hosts: [{ end: "10.0.0.2" }], channels: [{ inputPort: "eth0", channelVlan: 10 }]"#,
+            &[4],
+        ),
         same(
             r#"channels: [{ inputPort: "eth0", channelVlan: 10 }, { inputPort: "eth1", channelVlan: 100 }]"#,
             &[2, 4],
@@ -938,4 +951,25 @@ async fn every_query_forwards_every_condition() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn hosts_combine_with_address_and_port_ranges() {
+    assert_combines_with_ranges(
+        r#"hosts: [{start: "203.0.113.1", end: "203.0.113.2"}]"#,
+        |conn, meets| {
+            conn.resp_addr = if meets { "203.0.113.1" } else { "203.0.113.2" }
+                .parse()
+                .unwrap();
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ports_combine_with_address_and_port_ranges() {
+    assert_combines_with_ranges("ports: [{start: 1234, end: 1235}]", |conn, meets| {
+        conn.orig_port = if meets { 1234 } else { 1235 };
+    })
+    .await;
 }

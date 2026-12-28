@@ -17,6 +17,7 @@ use crate::graphql::{
 use crate::storage::RawEventStore;
 
 mod capture_origins;
+mod endpoints;
 pub(in crate::graphql) mod filter;
 pub(crate) mod ndp;
 mod network_session;
@@ -6711,6 +6712,8 @@ fn network_filter_matches_all_fields() {
             start: Some(1500),
             end: Some(2500),
         }),
+        hosts: None,
+        ports: None,
         protos: None,
         vlans: None,
         channels: None,
