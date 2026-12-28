@@ -165,11 +165,185 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::{
         graphql::{network::tests::insert_conn_raw_event, tests::TestSchema},
         storage::{StorageKey, read::RANGE_RECORDS},
     };
+
+    fn unfiltered() -> crate::graphql::SearchFilter {
+        crate::graphql::SearchFilter {
+            time: None,
+            sensor: "src1".to_owned(),
+            orig_addr: None,
+            resp_addr: None,
+            orig_port: None,
+            resp_port: None,
+            times: Vec::new(),
+            keyword: None,
+            agent_id: None,
+        }
+    }
+
+    /// Checks page contents, lookahead, and diagnostic kind after corrupt rows.
+    pub(in crate::graphql) async fn assert_page_after_corrupt_records<T>(
+        record: T,
+        expected_kind: &str,
+    ) where
+        T: serde::Serialize
+            + serde::de::DeserializeOwned
+            + crate::comm::ingest::implement::EventFilter,
+    {
+        let value = bincode::serialize(&record).unwrap();
+        for reverse in [false, true] {
+            let rows: Vec<_> = [
+                b"invalid".to_vec(),
+                b"invalid".to_vec(),
+                value.clone(),
+                value.clone(),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(time, value)| {
+                let time = if reverse { 3 - time } else { time };
+                let key = StorageKey::builder()
+                    .start_key("src1")
+                    .end_key(i64::try_from(time).unwrap())
+                    .build()
+                    .key();
+                (key.into_boxed_slice(), value.into_boxed_slice())
+            })
+            .collect();
+            let expected_key = rows.get(2).unwrap().0.clone();
+            let minimum_key_len = expected_key.len();
+            let (page, has_more) = crate::graphql::collect_records::<_, T>(
+                rows.into_iter().map(Ok),
+                1,
+                &unfiltered(),
+                minimum_key_len,
+            )
+            .await;
+            assert!(has_more, "{expected_kind}: lookahead survives corruption");
+            let (key, record) = page.first().unwrap();
+            assert_eq!(*key, expected_key);
+            assert_eq!(record.data_type(), expected_kind);
+            assert_eq!(bincode::serialize(record).unwrap(), value);
+            assert_eq!(page.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn filtered_rows_cross_count_and_byte_bounds_without_losing_candidates() {
+        use super::FilteredRows;
+        use crate::{
+            comm::ingest::implement::EventFilter,
+            storage::{FilteredIter, read::RANGE_BYTES},
+        };
+
+        let schema = TestSchema::new();
+        let store = schema.db.conn_store().unwrap();
+        insert_conn_raw_event(&store, "src1", 0);
+        let prefix = StorageKey::builder().start_key("src1").build().key();
+        let (key, record) = store
+            .timestamp_range_iter(&prefix, None, None, None, rocksdb::Direction::Forward)
+            .next()
+            .unwrap()
+            .unwrap();
+        let value = bincode::serialize(&record).unwrap();
+        let filter = unfiltered();
+        for sizes in [
+            vec![3 * 1024 * 1024; 2],
+            vec![RANGE_BYTES - key.len()],
+            vec![RANGE_BYTES],
+            vec![1; RANGE_RECORDS + 1],
+        ] {
+            let rows = sizes
+                .into_iter()
+                .map(|size| vec![b'x'; size])
+                .chain(std::iter::once(value.clone()))
+                .map(|value| Ok((key.clone(), value.into_boxed_slice())));
+            let mut rows = FilteredRows::<giganto_client::ingest::network::Conn, _>::new(
+                FilteredIter::new(rows, &filter),
+            );
+            for _ in 0..2 {
+                assert_eq!(
+                    rows.peek().await.unwrap().as_ref().unwrap().1.data_type(),
+                    "conn"
+                );
+            }
+            let (found_key, found) = rows.next().await.unwrap().unwrap();
+            assert_eq!(found_key, key);
+            assert_eq!(bincode::serialize(&found).unwrap(), value);
+            assert!(rows.next().await.is_none());
+            assert!(rows.peek().await.is_none());
+            assert!(rows.next().await.is_none());
+        }
+    }
+
+    #[test]
+    fn filtered_iterator_skips_malformed_rows_and_continues_after_read_errors() {
+        use crate::storage::FilteredIter;
+        let schema = TestSchema::new();
+        let store = schema.db.conn_store().unwrap();
+        insert_conn_raw_event(&store, "src1", 0);
+        let prefix = StorageKey::builder().start_key("src1").build().key();
+        let (key, record) = store
+            .timestamp_range_iter(&prefix, None, None, None, rocksdb::Direction::Forward)
+            .next()
+            .unwrap()
+            .unwrap();
+        let value = bincode::serialize(&record).unwrap().into_boxed_slice();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+        let expected_error = error.to_string();
+        let rows = [
+            Ok((Box::from(&b"short"[..]), value.clone())),
+            Ok((key.clone(), Box::from(&b"invalid"[..]))),
+            Err(error),
+            Ok((key.clone(), value.clone())),
+        ];
+        let filter = unfiltered();
+        let mut iter = FilteredIter::<giganto_client::ingest::network::Conn, _>::new(
+            rows.into_iter(),
+            &filter,
+        )
+        .with_minimum_key_len(key.len());
+        assert_eq!(
+            iter.next().unwrap().unwrap_err().to_string(),
+            expected_error
+        );
+        let (found_key, found) = iter.next().unwrap().unwrap();
+        assert_eq!(found_key, key);
+        assert_eq!(bincode::serialize(&found).unwrap().as_slice(), &*value);
+        assert!(iter.next().is_none());
+    }
+
+    #[tokio::test]
+    async fn decoded_rows_skip_short_keys_and_preserve_errors_and_order() {
+        use super::DecodedRows;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let error = rocksdb::DB::open_default(file.path()).unwrap_err();
+        let expected_error = error.to_string();
+        let rows = [
+            Ok((Box::from(&b"short"[..]), Box::from(&b"invalid"[..]))),
+            Ok((Box::from(&b"valid-key"[..]), Box::from(&b"invalid"[..]))),
+            Err(error),
+            Ok((
+                Box::from(&b"valid-key"[..]),
+                bincode::serialize(&42_u64).unwrap().into_boxed_slice(),
+            )),
+        ];
+        let mut rows = DecodedRows::<_, u64>::new(rows.into_iter(), 9);
+        assert!(rows.next().await.unwrap().is_err());
+        assert_eq!(
+            rows.next().await.unwrap().unwrap_err().to_string(),
+            expected_error
+        );
+        let (key, value) = rows.next().await.unwrap().unwrap();
+        assert_eq!(&*key, b"valid-key");
+        assert_eq!(value, 42);
+        assert!(rows.next().await.is_none());
+    }
 
     #[tokio::test]
     async fn pages_cross_filtered_and_undecodable_part_edges_in_both_directions() {

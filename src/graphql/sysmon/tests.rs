@@ -3477,3 +3477,36 @@ async fn merged_query_returns_storage_error_at_cursor() {
         assert_eq!(response.data, async_graphql::Value::Null, "{args}");
     }
 }
+
+#[tokio::test]
+async fn pages_preserve_sysmon_records_and_diagnostics_after_corruption() {
+    use crate::graphql::{
+        endpoint_header::fixtures, read::tests::assert_page_after_corrupt_records as check,
+    };
+    check(fixtures::process_create(None, None), "process create").await;
+    check(
+        fixtures::file_creation_time_changed(None),
+        "file creation time changed",
+    )
+    .await;
+    check(fixtures::network_connection(None), "network connection").await;
+    check(fixtures::process_terminated(None), "process terminated").await;
+    check(fixtures::image_loaded(None), "image loaded").await;
+    check(fixtures::file_create(None), "file create").await;
+    check(fixtures::registry_value_set(None), "registry value set").await;
+    check(
+        fixtures::registry_key_value_rename(None),
+        "registry key value rename",
+    )
+    .await;
+    check(
+        fixtures::file_create_stream_hash(None),
+        "file create stream hash",
+    )
+    .await;
+    check(fixtures::pipe_event(None), "pipe event").await;
+    check(fixtures::dns_event(None), "dns event").await;
+    check(fixtures::file_delete(None), "file delete").await;
+    check(fixtures::process_tampering(None), "process tampering").await;
+    check(fixtures::file_delete_detected(None), "file delete detected").await;
+}

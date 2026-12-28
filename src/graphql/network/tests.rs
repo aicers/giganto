@@ -13163,3 +13163,36 @@ async fn nbns_and_ssdp_filters_distinguish_sender_and_receiver_ports() {
         }
     }
 }
+
+#[tokio::test]
+async fn pages_preserve_network_records_and_diagnostics_after_corruption() {
+    use crate::graphql::read::tests::assert_page_after_corrupt_records as check;
+    check(create_conn_body(None, None, None, None), "conn").await;
+    check(dns_body(), "dns").await;
+    check(malformed_dns_body(), "malformed_dns").await;
+    check(http_body(), "http").await;
+    check(rdp_body(), "rdp").await;
+    check(smtp_body(), "smtp").await;
+    check(ntlm_body(), "ntlm").await;
+    check(kerberos_body(), "kerberos").await;
+    check(ssh_body(), "ssh").await;
+    check(dce_rpc_body(), "dce rpc").await;
+    check(ftp_body(), "ftp").await;
+    check(mqtt_body(), "mqtt").await;
+    check(ldap_body(), "ldap").await;
+    check(tls_body(), "tls").await;
+    check(smb_body(), "smb").await;
+    check(nfs_body(), "nfs").await;
+    check(bootp_body(), "bootp").await;
+    check(dhcp_body(), "dhcp").await;
+    check(radius_body(), "radius").await;
+    check(icmp_body(), "icmp").await;
+    check(arp_body(0), "arp").await;
+    check(ndp::ndp_body(0), "ndp").await;
+    check(tcp_syn_body(0), "tcp syn").await;
+    check(dhcpv6_body(0), "dhcpv6").await;
+    check(mdns_body(0), "mdns").await;
+    check(llmnr_body(0), "llmnr").await;
+    check(nbns_body(0), "nbns").await;
+    check(ssdp_body(0), "ssdp").await;
+}
