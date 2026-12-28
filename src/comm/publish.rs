@@ -800,8 +800,16 @@ async fn process_pcap_extract_filters(
     let requested = !filters.is_empty();
     let mut accepted = Vec::new();
     for filter in filters {
-        if !from_peer || routing.handles(&filter.sensor).await? {
+        if !from_peer {
             accepted.push(filter);
+            continue;
+        }
+        match routing.handles(&filter.sensor).await {
+            Ok(true) => accepted.push(filter),
+            Ok(false) => {}
+            Err(error) => {
+                error!("PCAP recording sensor {}: {error:#}", filter.sensor);
+            }
         }
     }
     let mut buf = Vec::new();

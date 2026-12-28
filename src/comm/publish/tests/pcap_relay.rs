@@ -265,6 +265,43 @@ async fn the_certificate_of_the_client_decides_whether_its_request_is_relayed() 
 
 use giganto_client::ingest::packet_source::{PacketSourceAnnouncement, PacketSources};
 
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial(publish_cluster)]
+async fn an_unreadable_announcement_does_not_stop_other_peer_filters_or_close_the_control_stream() {
+    init_crypto();
+    let (sensors, mut received) = setup_local_pcap_sensor(OWN_SENSOR).await;
+    let node = Node::start(&NODE1, Ipv4Addr::LOCALHOST.into(), sensors);
+    node.db
+        .put_cf_for_test("packet sources", ORPHAN_SENSOR.as_bytes(), &[255; 4])
+        .unwrap();
+    let mut peer = node.connect_as(TestNode::Node2).await;
+    let (logs, _guard) = start_leveled_log_capture();
+    for form in REQUEST_FORMS {
+        let corrupt = build_filter_for_sensor(ORPHAN_SENSOR, 1, 2);
+        let healthy = build_filter_for_sensor(OWN_SENSOR, 3, 4);
+        assert!(
+            form.send_result(&mut peer, vec![corrupt.clone()])
+                .await
+                .is_err()
+        );
+        form.send(&mut peer, vec![corrupt, healthy.clone()]).await;
+        assert_eq!(
+            recv_with_timeout(&mut received, "healthy filter", TIMEOUT).await,
+            healthy
+        );
+    }
+    peer.close(b"done").await;
+    node.shutdown().await;
+    let errors = captured_lines_at(&logs, "ERROR");
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|line| line.contains(ORPHAN_SENSOR) && line.contains("decoding packet sources")),
+        "{errors:?}"
+    );
+}
+
 /// A sensor retaining the complete wire request, including its routing flags.
 struct PacketSensor {
     rx: mpsc::UnboundedReceiver<SensorPcapRequest>,
