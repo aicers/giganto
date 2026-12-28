@@ -3580,6 +3580,10 @@ async fn dce_rpc_with_data() {
 
 pub(crate) fn dce_rpc_body() -> DceRpc {
     DceRpc {
+        pipe: String::new(),
+        session_id: 0,
+        fid: [0; 16],
+        server_guid: [0; 16],
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
@@ -3661,6 +3665,10 @@ async fn dce_rpc_with_data_giganto_cluster() {
                             "request": ["request_op"],
                             "omittedContexts": "0",
                             "omittedRequests": "0",
+                            "pipe": "",
+                            "sessionId": "0",
+                            "fid": "00000000000000000000000000000000",
+                            "serverGuid": "00000000000000000000000000000000",
                             "inputPort": ""
                         }
                     }
@@ -4689,6 +4697,12 @@ async fn smb_with_data() {
 
 fn smb_body() -> Smb {
     Smb {
+        min_write_offset: u64::MAX,
+        set_file_size: u64::MAX,
+        rename_replaces: false,
+        create_options: 0,
+        file_attributes: 0,
+        server_flags: 0,
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -4804,7 +4818,13 @@ async fn smb_with_data_giganto_cluster() {
                             "accessTime": "1637076000",
                             "writeTime": "1668612000",
                             "changeTime": "1700148000",
-                            "inputPort": "", "dialect": 0, "status": "4294967295", "sessionId": "0", "treeId": "0", "user": "", "domain": "", "desiredAccess": "0", "createDisposition": "0", "createAction": "4294967295", "readBytes": "0", "writeBytes": "0", "newFileName": "", "deleted": false, "encrypted": false, "continued": false, "previousSessionId": "0", "serverGuid": "00000000000000000000000000000000"
+                            "inputPort": "", "dialect": 0, "status": "4294967295", "sessionId": "0", "treeId": "0", "user": "", "domain": "", "desiredAccess": "0", "createDisposition": "0", "createAction": "4294967295", "readBytes": "0", "writeBytes": "0", "newFileName": "", "deleted": false, "encrypted": false, "continued": false, "previousSessionId": "0", "serverGuid": "00000000000000000000000000000000",
+                            "minWriteOffset": "18446744073709551615",
+                            "setFileSize": "18446744073709551615",
+                            "renameReplaces": false,
+                            "createOptions": "0",
+                            "fileAttributes": "0",
+                            "serverFlags": "0"
                         }
                     }
                 ]

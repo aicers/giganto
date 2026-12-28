@@ -22,8 +22,6 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 pub(crate) use decode::decode_record;
-#[cfg(test)]
-pub(crate) use decode::tests::earlier_layout;
 pub use giganto_client::ingest::network::{Conn, Http, Ntlm, Smtp, Ssh, Tls};
 use giganto_client::ingest::{
     Packet,

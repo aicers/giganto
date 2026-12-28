@@ -978,6 +978,10 @@ fn single_event_cases() -> Vec<SingleEventCase> {
             "dce_rpc",
             RawEventKind::DceRpc,
             DceRpc {
+                pipe: String::new(),
+                session_id: 0,
+                fid: [0; 16],
+                server_guid: [0; 16],
                 orig_addr: ip("192.168.4.76"),
                 orig_port: 46378,
                 resp_addr: ip("192.168.4.76"),
@@ -1163,6 +1167,12 @@ fn single_event_cases() -> Vec<SingleEventCase> {
             "smb",
             RawEventKind::Smb,
             Smb {
+                min_write_offset: u64::MAX,
+                set_file_size: u64::MAX,
+                rename_replaces: false,
+                create_options: 0,
+                file_attributes: 0,
+                server_flags: 0,
                 orig_addr: ip("192.168.4.76"),
                 orig_port: 46378,
                 resp_addr: ip("31.3.245.133"),

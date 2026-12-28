@@ -16,12 +16,12 @@ The GraphQL Playground is available at `https://<HOST>:<PORT>/graphql/playground
 
 ## Network records
 
-The network record format is that of giganto-client 0.43.0. Giganto also reads
-the records that its earlier releases stored: those of 0.42 and 0.43, whose
-format is that of giganto-client 0.39.0, and those of 0.44, whose format is that
-of giganto-client 0.42.0. Older encodings are incompatible; deployments reinstall
-without migration or fallback decoding. Giganto stores and returns the values as
-received and neither computes, corrects nor validates them.
+The network record format is that of giganto-client 0.44.0. Only records in the
+current layout are read. Data directories from earlier minor releases are
+refused at startup and left unchanged. A deployment with an older data directory
+must be installed anew; there is no migration or fallback decoding. Giganto
+stores and returns the values as received and neither computes, corrects nor
+validates them.
 
 The fields below are returned by the query of each kind, by
 `networkRawEvents`, `networkSession`, and by queries forwarded to cluster peers.
@@ -32,15 +32,15 @@ an empty string and an empty list are all `-`.
 FTP and NFS records carry their number among the records of the connection.
 DCE/RPC, LDAP, MQTT and HTTP records carry the number of entries left out at the
 end of their lists. Queries, JSON exports and stream subscribers return these
-values unchanged. Records stored by releases 0.42 and 0.43 have the number 1 and
-the count 0 there.
+values unchanged.
 
 A row of a CSV export and of a response to a publish range read has exactly the
-columns that giganto-client 0.43.0 writes for the record, after the storage time
-and the sensor. The values above are therefore columns there, directly before
-the last three. In releases 0.42 to 0.44 the rows did not have them. For FTP,
-`logins` and `omitted_logins` come between the number of the record and the last
-three columns.
+columns that giganto-client 0.44.0 writes for the record, after the storage time
+and the sensor. The values above precede the last three origin columns; for
+DCE/RPC, the four pipe fields come between the omission counts and the origin.
+In releases 0.42 to 0.44 the rows did not have these counts or part numbers.
+For FTP, `logins` and `omitted_logins` come between the number of the record and
+the last three columns.
 
 ### Capture origin
 
@@ -582,8 +582,7 @@ The query fails when:
 - `omittedLogins` is the number of attempts of the record that `logins` leaves
   out. They can lie anywhere before, between or after the listed ones. An empty
   `logins` with an `omittedLogins` of 0 means that no attempt was seen or that the
-  sensor does not record them, not that nobody logged in. FTP records stored by
-  releases 0.42 to 0.44 have these values.
+  sensor does not record them, not that nobody logged in.
 - `messageSha256` is the SHA-256 of the whole mail message, not of an
   attachment. It is empty when unknown.
 - `times` holds the time of each LDAP operation at the same position as in
@@ -607,7 +606,7 @@ The keys `part`, `omitted_contexts`, `omitted_requests`, `omitted_operations`,
 keys, before the three origin keys. FTP `part` follows `omitted_logins` in JSON;
 in CSV it precedes `logins` and `omitted_logins`, preserving the client format.
 Every earlier CSV column keeps its position. Deploy this change together with
-range-response clients using the same giganto-client 0.43.0 release, because
+range-response clients using the same giganto-client 0.44.0 release, because
 clients count the columns.
 
 ### SMB
@@ -619,7 +618,7 @@ encrypted traffic of one session.
 | --- | --- | --- |
 | `command` | `Int!` | Command number, 65535 when encryption hides it |
 | `fid` | `String!` | File ID, all 0 when not about a file |
-| `dialect` | `Int!` | Negotiated dialect, 1 for SMB1, 0 when unknown |
+| `dialect` | `Int!` | Negotiated dialect; 1 for SMB1, 767 (0x02ff) for SMB2/3 of unknown version, 0 if even that is unknown <!-- markdownlint-disable-line MD013 --> |
 | `status` | `StringNumberU32!` | NT status, 4294967295 when unknown |
 | `sessionId` | `StringNumberU64!` | Session ID, 0 when unknown |
 | `treeId` | `StringNumberU32!` | Tree connect ID, 0 when unknown |
@@ -631,7 +630,7 @@ encrypted traffic of one session.
 | `writeBytes` | `StringNumberU64!` | Bytes written, 0 when unknown |
 | `newFileName` | `String!` | New name after an accepted rename, else empty |
 | `deleted` | `Boolean!` | Whether a request to delete the file was accepted |
-| `encrypted` | `Boolean!` | Whether SMB3 encryption hides the content |
+| `encrypted` | `Boolean!` | Whether SMB3 encryption or compression covering the command header hides the content; false when unknown <!-- markdownlint-disable-line MD013 --> |
 | `continued` | `Boolean!` | Whether the record starts nothing new |
 | `previousSessionId` | `StringNumberU64!` | Lost session replaced, 0 if none |
 | `serverGuid` | `String!` | GUID of the server, all 0 when unknown |
@@ -649,14 +648,84 @@ encrypted traffic of one session.
   through a named pipe. `writeBytes` also includes data copied into the file
   inside the server.
 - `deleted` includes delete-on-close at the open.
-- When `continued` is `true`, the record is not a newly opened file or a new
-  logon.
+- `continued` means the record does not start a newly opened file or a new logon.
+  For a file, it is also true when the sensor did not see the open or no longer
+  remembers it, or when an accepted open resumes a file after a lost connection.
+  A later record of the same open file has `continued: true`. It repeats
+  `fileSize`, `createOptions` and `fileAttributes`, while `minWriteOffset`,
+  `setFileSize`, `renameReplaces` and byte counts cover this record only. For
+  session setup, true means it is not a new successful logon. A refused setup
+  is an attempt of its own regardless of `continued`.
 - `previousSessionId` is the ID of the lost session that this session setup
   replaces.
 - `serverGuid` is the 16 bytes in order, as 32 lowercase hexadecimal digits.
 
 JSON exports write `fid` and `server_guid` as the same text as GraphQL and the
 other integers as numbers.
+
+One open file can have several records, and a record can be emitted before
+it is closed. `duration` ends at the last command the sensor reads; skipped
+commands such as queries do not extend it. With `createOptions` bit 0x2000,
+`fileName` is `#` followed by the name bytes in packet order in lowercase hex.
+When the open was not seen, `status` and `createAction` are 4294967295, and
+`fileSize`, `resourceType`, `createOptions` and `fileAttributes` are 0 (unknown).
+Only successful server responses count toward `readBytes` and `writeBytes`.
+`newFileName` is the last new name if renamed repeatedly; a hard link requested
+with replacement is recorded like a rename.
+
+| Field | Type | Meaning and unknown value |
+| --- | --- | --- |
+| `minWriteOffset` | `StringNumberU64!` | Lowest file offset written by accepted requests in this record; 18446744073709551615 when unknown or none <!-- markdownlint-disable-line MD013 --> |
+| `setFileSize` | `StringNumberU64!` | Smallest file length set by accepted requests in this record; 18446744073709551615 when unknown or none <!-- markdownlint-disable-line MD013 --> |
+| `renameReplaces` | `Boolean!` | Whether the accepted rename requested replacement at the new name; false when unknown or none <!-- markdownlint-disable-line MD013 --> |
+| `createOptions` | `StringNumberU32!` | Options requested by the open; 0 when unknown <!-- markdownlint-disable-line MD013 --> |
+| `fileAttributes` | `StringNumberU32!` | File attributes reported by the open response, such as directory; 0 when unknown <!-- markdownlint-disable-line MD013 --> |
+| `serverFlags` | `StringNumberU32!` | Response SessionFlags for session setup or ShareFlags for tree connect; 0 otherwise or when unknown, also a real value <!-- markdownlint-disable-line MD013 --> |
+
+- `minWriteOffset` includes server-side copies into the file, zeroed ranges and
+  cloned blocks, but excludes append requests. When the open is known, a value
+  below `fileSize` means that existing content was overwritten.
+- `setFileSize` covers setting the end of the file or an allocation size that
+  shortens it.
+- `renameReplaces` does not say that a file with the new name existed.
+- `createOptions` includes directory, delete on close, backup intent and open
+  by file ID.
+- `serverFlags` is the response's `SessionFlags` for session setup (guest,
+  anonymous, encryption required), or `ShareFlags` for tree connect.
+
+SMB1 and encrypted traffic have the unknown value in all six fields. JSON
+appends `min_write_offset`, `set_file_size`, `rename_replaces`, `create_options`,
+`file_attributes`, `server_flags` in this order before the three origin keys.
+Numbers are JSON numbers; `rename_replaces` is a boolean. CSV and publish range
+rows have exactly the columns giganto-client 0.44.0 writes.
+
+### DCE/RPC
+
+Inside SMB pipes there are one or more records per open pipe, rather than per
+connection. Later records repeat accepted contexts and contexts whose response
+was not seen. An unseen response has `acceptance` 0 and all-0 `transferSyntax`,
+over TCP too. Context IDs are valid only within one pipe. Operations in
+`request` are not repeated. `startTime` and `duration` cover the first through
+the last DCE/RPC message of the record. Addresses and ports are those of the SMB
+connection; packet and byte counts are 0. A frame-byte filter with `min` above
+0 therefore excludes these records.
+
+| Field | Type | Meaning and unknown value |
+| --- | --- | --- |
+| `pipe` | `String!` | SMB named pipe name from the open request, possibly including a host name; empty when unknown or the open was not seen <!-- markdownlint-disable-line MD013 --> |
+| `sessionId` | `StringNumberU64!` | SMB session that opened the pipe, as in SmbRawEvent; 0 when unknown <!-- markdownlint-disable-line MD013 --> |
+| `fid` | `String!` | SMB2 file ID of the pipe; all 0 when unknown |
+| `serverGuid` | `String!` | SMB server GUID, as in SmbRawEvent; all 0 when unknown or negotiation was not seen <!-- markdownlint-disable-line MD013 --> |
+
+A `fid` that is not all 0 marks a record inside a pipe even when `pipe` is empty.
+
+For direct TCP, `startTime` is the session start time and `duration` runs from
+that time to the last packet of the connection, in nanoseconds. All four new
+fields are empty or 0 over direct TCP. `fid` and `serverGuid` are 32 lowercase
+hexadecimal digits in packet order. JSON appends `pipe`, `session_id`, `fid`,
+`server_guid` in this order before the three origin keys. `session_id` is a
+JSON number; the IDs have GraphQL's text form. CSV and publish range rows have
+exactly the columns giganto-client 0.44.0 writes.
 
 ### FTP command list in CSV
 
@@ -1421,8 +1490,8 @@ the `endpoint` object. Integers are numbers, absent optional values are explicit
 list of `{"name", "text", "bytes"}` objects.
 
 These column families change the stored format: earlier releases cannot open a
-database containing them. A database of release 0.42 or 0.43 gains them, empty,
-when this release opens it, and keeps its data.
+database containing them. Data directories from earlier minor releases are
+refused; install the deployment anew.
 
 ## Endpoint Windows event log filters
 

@@ -518,6 +518,10 @@ struct DceRpcJsonOutput {
     request: Vec<String>,
     omitted_contexts: u64,
     omitted_requests: u64,
+    pipe: String,
+    session_id: u64,
+    fid: String,
+    server_guid: String,
     #[serde(flatten)]
     origin: CaptureOrigin,
 }
@@ -667,6 +671,8 @@ struct TlsJsonOutput {
 }
 
 #[derive(Serialize, Debug)]
+// The SMB record carries independent protocol flags as separate booleans.
+#[allow(clippy::struct_excessive_bools)]
 struct SmbJsonOutput {
     time: String,
     sensor: String,
@@ -709,6 +715,12 @@ struct SmbJsonOutput {
     continued: bool,
     previous_session_id: u64,
     server_guid: String,
+    min_write_offset: u64,
+    set_file_size: u64,
+    rename_replaces: bool,
+    create_options: u32,
+    file_attributes: u32,
+    server_flags: u32,
     #[serde(flatten)]
     origin: CaptureOrigin,
 }
@@ -2030,6 +2042,10 @@ impl JsonOutput<DceRpcJsonOutput> for DceRpc {
             request: self.request.clone(),
             omitted_contexts: self.omitted_contexts,
             omitted_requests: self.omitted_requests,
+            pipe: self.pipe.clone(),
+            session_id: self.session_id,
+            fid: to_hex(&self.fid),
+            server_guid: to_hex(&self.server_guid),
             origin: self.origin.clone(),
         })
     }
@@ -2104,6 +2120,12 @@ convert_json_output!(
     deleted,
     encrypted,
     continued,
+    min_write_offset,
+    set_file_size,
+    rename_replaces,
+    create_options,
+    file_attributes,
+    server_flags,
     previous_session_id;
     fid => to_hex,
     server_guid => to_hex

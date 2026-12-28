@@ -1904,6 +1904,62 @@ async fn process_rejects_explicit_missing_directories() {
 
 #[tokio::test]
 #[serial_test::serial(runtime_lifecycle_process)]
+async fn process_refuses_earlier_data_directories_without_changes() {
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    let previous = semver::Version::new(current.major, current.minor - 1, 0).to_string();
+    for version in ["0.42.0", previous.as_str()] {
+        for compression in [None, Some("enabled"), Some("disabled"), Some("invalid")] {
+            let dir = tempfile::tempdir().expect("create the working directory");
+            let root = dir.path();
+            let data_dir = root.join("data");
+            let db_dir = data_dir.join("db");
+            fs::create_dir_all(&db_dir).unwrap();
+            fs::write(data_dir.join("VERSION"), version).unwrap();
+            let manifest = b"existing database manifest\0\xff";
+            fs::write(db_dir.join("MANIFEST-000001"), manifest).unwrap();
+            fs::write(data_dir.join("operator-note"), b"keep this file").unwrap();
+            let compression_path = data_dir.join("COMPRESSION");
+            if let Some(content) = compression {
+                fs::write(&compression_path, content).unwrap();
+            }
+            let pki = write_test_pki(root);
+            let cfg_path = root.join("config.toml");
+            fs::write(&cfg_path, format!("data_dir = {data_dir:?}\n")).unwrap();
+
+            let mut node = Node::spawn("earlier-data", root, &cfg_path, &pki);
+            assert!(!node.wait_for_exit().await.success());
+            assert!(
+                node.console().contains(&format!(
+                    "data directory version {version} is not supported"
+                )),
+                "{}",
+                node.diagnostics()
+            );
+            assert_eq!(
+                fs::read_to_string(data_dir.join("VERSION")).unwrap(),
+                version
+            );
+            assert_eq!(fs::read(db_dir.join("MANIFEST-000001")).unwrap(), manifest);
+            assert_eq!(
+                fs::read(data_dir.join("operator-note")).unwrap(),
+                b"keep this file"
+            );
+            assert_eq!(fs::read_dir(&db_dir).unwrap().count(), 1);
+            assert_eq!(
+                fs::read_dir(&data_dir).unwrap().count(),
+                if compression.is_some() { 4 } else { 3 }
+            );
+            if let Some(content) = compression {
+                assert_eq!(fs::read_to_string(&compression_path).unwrap(), content);
+            } else {
+                assert!(!compression_path.exists());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(runtime_lifecycle_process)]
 async fn process_reports_default_directory_creation_failure_without_restoring_backup() {
     let dir = tempfile::tempdir().expect("create the working directory");
     let root = dir.path();

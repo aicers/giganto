@@ -712,19 +712,19 @@ type DceRpcRawEvent {
 	"""
 	time: DateTime!
 	"""
-	Source IP Address
+	Source IP Address of the SMB connection for a record inside a pipe
 	"""
 	origAddr: String!
 	"""
-	Source Port Number
+	Source Port Number of the SMB connection for a record inside a pipe
 	"""
 	origPort: Int!
 	"""
-	Destination IP Address
+	Destination IP Address of the SMB connection for a record inside a pipe
 	"""
 	respAddr: String!
 	"""
-	Destination Port Number
+	Destination Port Number of the SMB connection for a record inside a pipe
 	"""
 	respPort: Int!
 	"""
@@ -735,36 +735,47 @@ type DceRpcRawEvent {
 	proto: Int!
 	"""
 	Start Time
+	
+	The session start time for direct TCP. Inside an SMB pipe, the time of
+	the first DCE/RPC message in this record.
 	"""
 	startTime: DateTime!
 	"""
 	Duration
 	
-	It is measured in nanoseconds.
+	From `startTime` to the last packet of the connection for direct TCP,
+	in nanoseconds. Inside an SMB pipe, from the first to the last DCE/RPC
+	message in this record.
 	"""
 	duration: StringNumberI64!
 	"""
-	Packets Sent by Source
+	Packets Sent by Source; 0 inside an SMB pipe
 	"""
 	origPkts: StringNumberU64!
 	"""
-	Packets Received by Destination
+	Packets Received by Destination; 0 inside an SMB pipe
 	"""
 	respPkts: StringNumberU64!
 	"""
-	Layer 2 Bytes Sent by Source
+	Layer 2 Bytes Sent by Source; 0 inside an SMB pipe
 	"""
 	origL2Bytes: StringNumberU64!
 	"""
-	Layer 2 Bytes Received by Destination
+	Layer 2 Bytes Received by Destination; 0 inside an SMB pipe
 	"""
 	respL2Bytes: StringNumberU64!
 	"""
 	Bind Contexts
+	
+	Later records of the same pipe repeat accepted contexts and contexts whose
+	response was not seen. An unseen response has acceptance 0 and all-0
+	transferSyntax, over TCP too. Context IDs are valid within one pipe only.
 	"""
 	context: [DceRpcContextRawEvent!]!
 	"""
 	Requests
+	
+	Operations are not repeated in later records of the pipe.
 	"""
 	request: [String!]!
 	"""
@@ -780,6 +791,27 @@ type DceRpcRawEvent {
 	`omittedContexts`. 0 means that none was left out at the end.
 	"""
 	omittedRequests: StringNumberU64!
+	"""
+	The SMB named pipe name as given in the open request; it can contain a host name.
+	Unknown: empty, also when the open was not seen. Empty for direct TCP.
+	"""
+	pipe: String!
+	"""
+	The SMB session that opened the pipe, as in `SmbRawEvent`. Unknown: 0. Also 0 for direct
+	TCP.
+	"""
+	sessionId: StringNumberU64!
+	"""
+	The SMB2 file ID of the pipe: 32 lowercase hexadecimal digits in packet order. A value
+	not all 0 marks a record inside a pipe even when `pipe` is empty. Unknown: all 0. Also
+	all 0 for direct TCP.
+	"""
+	fid: String!
+	"""
+	The SMB server GUID: 32 lowercase hexadecimal digits in packet order. Unknown: all 0,
+	also when negotiation was not seen. Also all 0 for direct TCP.
+	"""
+	serverGuid: String!
 	"""
 	Input Port
 	
@@ -8102,7 +8134,8 @@ type SmbRawEvent {
 	"""
 	Duration
 	
-	It is measured in nanoseconds.
+	From the first to the last command the sensor reads, in nanoseconds.
+	Commands it passes over, such as queries, do not extend it.
 	"""
 	duration: StringNumberI64!
 	"""
@@ -8138,14 +8171,21 @@ type SmbRawEvent {
 	service: String!
 	"""
 	Filename
+	
+	For an open by file ID (`createOptions` has 0x2000), `#` followed by
+	the name bytes in packet order, in lowercase hexadecimal.
 	"""
 	fileName: String!
 	"""
 	File Size
+	
+	Size reported by the open response; 0 means unknown when the open was not seen.
 	"""
 	fileSize: StringNumberU64!
 	"""
 	Resource Type
+	
+	0 means unknown when the open was not seen.
 	"""
 	resourceType: Int!
 	"""
@@ -8175,14 +8215,15 @@ type SmbRawEvent {
 	"""
 	Dialect
 	
-	The negotiated dialect. 1 for SMB1, and 0 when unknown.
+	The negotiated dialect. 1 for SMB1; 767 (0x02ff) when headers show SMB2
+	or SMB3 but the version is unknown. 0 when not even that is known.
 	"""
 	dialect: Int!
 	"""
 	NT Status
 	
 	The NT status of the final response to the command that started the
-	record (session setup, tree connect or open). 4294967295 when unknown.
+	record (session setup, tree connect or open). 4294967295 when unknown, including when the open was not seen.
 	"""
 	status: StringNumberU32!
 	"""
@@ -8226,29 +8267,29 @@ type SmbRawEvent {
 	Create Action
 	
 	The result of the open: 0 superseded, 1 opened, 2 created, 3
-	overwritten. 4294967295 when unknown.
+	overwritten. 4294967295 when unknown, including when the open was not seen.
 	"""
 	createAction: StringNumberU32!
 	"""
 	Bytes Read
 	
 	The bytes read from the file during this record, including data received
-	through a named pipe. 0 when unknown.
+	through a named pipe. Only successful server responses count. 0 when unknown.
 	"""
 	readBytes: StringNumberU64!
 	"""
 	Bytes Written
 	
 	The bytes written to the file during this record, including data sent
-	through a named pipe and data copied into the file inside the server. 0
-	when unknown.
+	through a named pipe and data copied or cloned inside the server. Zeroed
+	ranges do not count. Only successful server responses count. 0 when unknown.
 	"""
 	writeBytes: StringNumberU64!
 	"""
 	New Filename
 	
-	The new name, if the server accepted a rename during this record. Empty
-	otherwise.
+	The last new name accepted during this record. A hard link requested
+	with replacement is recorded like a rename. Empty otherwise.
 	"""
 	newFileName: String!
 	"""
@@ -8261,14 +8302,20 @@ type SmbRawEvent {
 	"""
 	Encrypted
 	
-	Whether SMB3 encryption hides the content. `false` when unknown.
+	Whether SMB3 encryption or compression covering the command header hides the content. `false` when unknown.
 	"""
 	encrypted: Boolean!
 	"""
 	Continued
 	
-	Whether this record does not start something new. When `true`, it is not
-	a newly opened file or a new logon. `false` when unknown.
+	Whether this record does not start a newly opened file or a new logon.
+	For a file, true also covers an open the sensor did not see or no longer
+	remembers, or an accepted open that resumes a file after a lost connection.
+	A later record of the same open file has true. It repeats `fileSize`,
+	`createOptions` and `fileAttributes`; `minWriteOffset`, `setFileSize`,
+	`renameReplaces` and byte counts cover this record only. For session setup,
+	true means this is not a new successful logon. A refused setup is its own
+	attempt regardless of this value. Unknown: false.
 	"""
 	continued: Boolean!
 	"""
@@ -8285,6 +8332,42 @@ type SmbRawEvent {
 	hexadecimal digits. All 0 when unknown.
 	"""
 	serverGuid: String!
+	"""
+	The lowest file offset written by accepted requests in this record. Server-side copies,
+	zeroed ranges and cloned blocks count; append requests do not. With a known open, a
+	value below `fileSize` means existing content was overwritten. Unknown:
+	18446744073709551615. SMB1 and encrypted traffic have the unknown value.
+	"""
+	minWriteOffset: StringNumberU64!
+	"""
+	The smallest file length set by accepted requests in this record, by setting end of file
+	or an allocation size that shortens it. Unknown: 18446744073709551615. SMB1 and
+	encrypted traffic have the unknown value.
+	"""
+	setFileSize: StringNumberU64!
+	"""
+	Whether the accepted rename in `newFileName` requested replacement of an existing file
+	at the new name; this does not say that one existed. Unknown: false. SMB1 and encrypted
+	traffic have the unknown value.
+	"""
+	renameReplaces: Boolean!
+	"""
+	The create options requested by the open, including directory, delete on close, backup
+	intent and open by file ID. Unknown: 0, also when the open was not seen. SMB1 and
+	encrypted traffic have the unknown value.
+	"""
+	createOptions: StringNumberU32!
+	"""
+	The file attributes reported by the open response, including directory. Unknown: 0, also
+	when the open was not seen. SMB1 and encrypted traffic have the unknown value.
+	"""
+	fileAttributes: StringNumberU32!
+	"""
+	The response `SessionFlags` (guest, anonymous, encryption required) for session setup, or
+	`ShareFlags` for tree connect. 0 in every other record. Unknown: 0, which is also a real
+	value. SMB1 and encrypted traffic have the unknown value.
+	"""
+	serverFlags: StringNumberU32!
 	"""
 	Input Port
 	

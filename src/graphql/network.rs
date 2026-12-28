@@ -1275,36 +1275,47 @@ struct DceRpcRawEvent {
     /// `startTime`. When a different event of the same kind from the same sensor
     /// already holds this time, the event is stored at the next free nanosecond.
     time: DateTime,
-    /// Source IP Address
+    /// Source IP Address of the SMB connection for a record inside a pipe
     orig_addr: String,
-    /// Source Port Number
+    /// Source Port Number of the SMB connection for a record inside a pipe
     orig_port: u16,
-    /// Destination IP Address
+    /// Destination IP Address of the SMB connection for a record inside a pipe
     resp_addr: String,
-    /// Destination Port Number
+    /// Destination Port Number of the SMB connection for a record inside a pipe
     resp_port: u16,
     /// Protocol Number
     ///
     /// TCP is 6, UDP is 17.
     proto: u8,
     /// Start Time
+    ///
+    /// The session start time for direct TCP. Inside an SMB pipe, the time of
+    /// the first DCE/RPC message in this record.
     start_time: DateTime,
     /// Duration
     ///
-    /// It is measured in nanoseconds.
+    /// From `startTime` to the last packet of the connection for direct TCP,
+    /// in nanoseconds. Inside an SMB pipe, from the first to the last DCE/RPC
+    /// message in this record.
     duration: StringNumberI64,
-    /// Packets Sent by Source
+    /// Packets Sent by Source; 0 inside an SMB pipe
     orig_pkts: StringNumberU64,
-    /// Packets Received by Destination
+    /// Packets Received by Destination; 0 inside an SMB pipe
     resp_pkts: StringNumberU64,
-    /// Layer 2 Bytes Sent by Source
+    /// Layer 2 Bytes Sent by Source; 0 inside an SMB pipe
     orig_l2_bytes: StringNumberU64,
-    /// Layer 2 Bytes Received by Destination
+    /// Layer 2 Bytes Received by Destination; 0 inside an SMB pipe
     resp_l2_bytes: StringNumberU64,
     /// Bind Contexts
+    ///
+    /// Later records of the same pipe repeat accepted contexts and contexts whose
+    /// response was not seen. An unseen response has acceptance 0 and all-0
+    /// transferSyntax, over TCP too. Context IDs are valid within one pipe only.
     #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
     context: Vec<DceRpcContextRawEvent>,
     /// Requests
+    ///
+    /// Operations are not repeated in later records of the pipe.
     request: Vec<String>,
     /// The number of entries left out at the end of `context`: the entries
     /// that followed its last entry. `request` is counted separately in
@@ -1315,6 +1326,19 @@ struct DceRpcRawEvent {
     /// that followed its last entry. `context` is counted separately in
     /// `omittedContexts`. 0 means that none was left out at the end.
     omitted_requests: StringNumberU64,
+    /// The SMB named pipe name as given in the open request; it can contain a host name.
+    /// Unknown: empty, also when the open was not seen. Empty for direct TCP.
+    pipe: String,
+    /// The SMB session that opened the pipe, as in `SmbRawEvent`. Unknown: 0. Also 0 for direct
+    /// TCP.
+    session_id: StringNumberU64,
+    /// The SMB2 file ID of the pipe: 32 lowercase hexadecimal digits in packet order. A value
+    /// not all 0 marks a record inside a pipe even when `pipe` is empty. Unknown: all 0. Also
+    /// all 0 for direct TCP.
+    fid: String,
+    /// The SMB server GUID: 32 lowercase hexadecimal digits in packet order. Unknown: all 0,
+    /// also when negotiation was not seen. Also all 0 for direct TCP.
+    server_guid: String,
     /// Input Port
     ///
     /// The device name of the sensor's input port on which the traffic was
@@ -1775,6 +1799,8 @@ struct TlsRawEvent {
     network_raw_events::NetworkRawEventsNetworkRawEventsEdgesNodeOnSmbRawEvent
 ]))]
 #[graphql(complex)]
+// The SMB record carries independent protocol flags as separate booleans.
+#[allow(clippy::struct_excessive_bools)]
 struct SmbRawEvent {
     /// Event Time
     ///
@@ -1800,7 +1826,8 @@ struct SmbRawEvent {
     start_time: DateTime,
     /// Duration
     ///
-    /// It is measured in nanoseconds.
+    /// From the first to the last command the sensor reads, in nanoseconds.
+    /// Commands it passes over, such as queries, do not extend it.
     duration: StringNumberI64,
     /// Packets Sent by Source
     orig_pkts: StringNumberU64,
@@ -1820,10 +1847,17 @@ struct SmbRawEvent {
     /// Service
     service: String,
     /// Filename
+    ///
+    /// For an open by file ID (`createOptions` has 0x2000), `#` followed by
+    /// the name bytes in packet order, in lowercase hexadecimal.
     file_name: String,
     /// File Size
+    ///
+    /// Size reported by the open response; 0 means unknown when the open was not seen.
     file_size: StringNumberU64,
     /// Resource Type
+    ///
+    /// 0 means unknown when the open was not seen.
     resource_type: u16,
     /// File ID
     ///
@@ -1841,12 +1875,13 @@ struct SmbRawEvent {
     change_time: StringNumberI64,
     /// Dialect
     ///
-    /// The negotiated dialect. 1 for SMB1, and 0 when unknown.
+    /// The negotiated dialect. 1 for SMB1; 767 (0x02ff) when headers show SMB2
+    /// or SMB3 but the version is unknown. 0 when not even that is known.
     dialect: u16,
     /// NT Status
     ///
     /// The NT status of the final response to the command that started the
-    /// record (session setup, tree connect or open). 4294967295 when unknown.
+    /// record (session setup, tree connect or open). 4294967295 when unknown, including when the open was not seen.
     status: StringNumberU32,
     /// Session ID
     ///
@@ -1876,23 +1911,23 @@ struct SmbRawEvent {
     /// Create Action
     ///
     /// The result of the open: 0 superseded, 1 opened, 2 created, 3
-    /// overwritten. 4294967295 when unknown.
+    /// overwritten. 4294967295 when unknown, including when the open was not seen.
     create_action: StringNumberU32,
     /// Bytes Read
     ///
     /// The bytes read from the file during this record, including data received
-    /// through a named pipe. 0 when unknown.
+    /// through a named pipe. Only successful server responses count. 0 when unknown.
     read_bytes: StringNumberU64,
     /// Bytes Written
     ///
     /// The bytes written to the file during this record, including data sent
-    /// through a named pipe and data copied into the file inside the server. 0
-    /// when unknown.
+    /// through a named pipe and data copied or cloned inside the server. Zeroed
+    /// ranges do not count. Only successful server responses count. 0 when unknown.
     write_bytes: StringNumberU64,
     /// New Filename
     ///
-    /// The new name, if the server accepted a rename during this record. Empty
-    /// otherwise.
+    /// The last new name accepted during this record. A hard link requested
+    /// with replacement is recorded like a rename. Empty otherwise.
     new_file_name: String,
     /// Deleted
     ///
@@ -1901,12 +1936,18 @@ struct SmbRawEvent {
     deleted: bool,
     /// Encrypted
     ///
-    /// Whether SMB3 encryption hides the content. `false` when unknown.
+    /// Whether SMB3 encryption or compression covering the command header hides the content. `false` when unknown.
     encrypted: bool,
     /// Continued
     ///
-    /// Whether this record does not start something new. When `true`, it is not
-    /// a newly opened file or a new logon. `false` when unknown.
+    /// Whether this record does not start a newly opened file or a new logon.
+    /// For a file, true also covers an open the sensor did not see or no longer
+    /// remembers, or an accepted open that resumes a file after a lost connection.
+    /// A later record of the same open file has true. It repeats `fileSize`,
+    /// `createOptions` and `fileAttributes`; `minWriteOffset`, `setFileSize`,
+    /// `renameReplaces` and byte counts cover this record only. For session setup,
+    /// true means this is not a new successful logon. A refused setup is its own
+    /// attempt regardless of this value. Unknown: false.
     continued: bool,
     /// Previous Session ID
     ///
@@ -1918,6 +1959,30 @@ struct SmbRawEvent {
     /// The 16 bytes of the server's GUID in packet order, as 32 lowercase
     /// hexadecimal digits. All 0 when unknown.
     server_guid: String,
+    /// The lowest file offset written by accepted requests in this record. Server-side copies,
+    /// zeroed ranges and cloned blocks count; append requests do not. With a known open, a
+    /// value below `fileSize` means existing content was overwritten. Unknown:
+    /// 18446744073709551615. SMB1 and encrypted traffic have the unknown value.
+    min_write_offset: StringNumberU64,
+    /// The smallest file length set by accepted requests in this record, by setting end of file
+    /// or an allocation size that shortens it. Unknown: 18446744073709551615. SMB1 and
+    /// encrypted traffic have the unknown value.
+    set_file_size: StringNumberU64,
+    /// Whether the accepted rename in `newFileName` requested replacement of an existing file
+    /// at the new name; this does not say that one existed. Unknown: false. SMB1 and encrypted
+    /// traffic have the unknown value.
+    rename_replaces: bool,
+    /// The create options requested by the open, including directory, delete on close, backup
+    /// intent and open by file ID. Unknown: 0, also when the open was not seen. SMB1 and
+    /// encrypted traffic have the unknown value.
+    create_options: StringNumberU32,
+    /// The file attributes reported by the open response, including directory. Unknown: 0, also
+    /// when the open was not seen. SMB1 and encrypted traffic have the unknown value.
+    file_attributes: StringNumberU32,
+    /// The response `SessionFlags` (guest, anonymous, encryption required) for session setup, or
+    /// `ShareFlags` for tree connect. 0 in every other record. Unknown: 0, which is also a real
+    /// value. SMB1 and encrypted traffic have the unknown value.
+    server_flags: StringNumberU32,
     /// Input Port
     ///
     /// The device name of the sensor's input port on which the traffic was
@@ -4375,6 +4440,10 @@ impl FromKeyValue<DceRpc> for DceRpcRawEvent {
             request: val.request,
             omitted_contexts: val.omitted_contexts.into(),
             omitted_requests: val.omitted_requests.into(),
+            pipe: val.pipe,
+            session_id: val.session_id.into(),
+            fid: format_bytes(val.fid),
+            server_guid: format_bytes(val.server_guid),
             input_port: val.origin.input_port,
             channel_vlan: val.origin.channel_vlan,
             vlan: val.origin.vlan,
@@ -4449,7 +4518,13 @@ from_key_value!(
     new_file_name,
     deleted,
     encrypted,
-    continued;
+    continued,
+    rename_replaces;
+    min_write_offset,
+    set_file_size,
+    create_options,
+    file_attributes,
+    server_flags,
     file_size,
     create_time,
     access_time,

@@ -14,11 +14,11 @@ GraphQL 서버는 `https://<HOST>:<PORT>/graphql/playground`로 접속 가능합
 
 ## 네트워크 레코드
 
-네트워크 레코드 형식은 giganto-client 0.43.0의 형식입니다. 이전 릴리스가 저장한
-레코드도 읽습니다. Giganto 0.42와 0.43의 레코드는 giganto-client 0.39.0의 형식이고,
-0.44의 레코드는 giganto-client 0.42.0의 형식입니다. 그보다 오래된 인코딩과는
-호환되지 않으므로 마이그레이션이나 대체 디코딩 없이 재설치합니다. Giganto는 값을
-받은 그대로 저장하고 반환하며, 계산하거나 보정하거나 검증하지 않습니다.
+네트워크 레코드 형식은 giganto-client 0.44.0의 형식입니다. 현재 레이아웃만
+읽습니다. 이전 마이너 릴리스의 데이터 디렉터리는 시작할 때 거부하고 그대로
+둡니다. 이전 데이터 디렉터리가 있는 배포는 새로 설치해야 하며, 마이그레이션이나
+이전 형식 디코딩은 없습니다. Giganto는 받은 값을 계산, 보정, 검증하지 않고
+그대로 저장하고 반환합니다.
 
 아래 필드는 종류별 조회, `networkRawEvents`, `networkSession`, 클러스터 피어로
 전달된 조회에서 모두 제공합니다. JSON 내보내기는 레코드의 필드명을 snake_case로 사용합니다. CSV
@@ -28,11 +28,11 @@ GraphQL 서버는 `https://<HOST>:<PORT>/graphql/playground`로 접속 가능합
 FTP와 NFS 레코드는 같은 연결의 레코드 가운데 몇 번째인지를 담습니다.
 DCE/RPC(컨텍스트와 요청), LDAP, MQTT, HTTP는 목록 끝에서 빠진 항목의 수를
 담습니다. 조회, JSON 내보내기, 스트림 구독자는 이 값을 그대로 받습니다.
-0.42와 0.43이 저장한 레코드에서는 번호가 1, 수가 0입니다.
 
 CSV 내보내기와 Publish 범위 조회 응답의 행은 저장 시각과 센서 뒤에 giganto-client
-0.43.0이 그 레코드에 쓰는 열을 그대로 가집니다. 따라서 위의 값도 마지막 세 열 바로
-앞에 열로 들어갑니다. 0.42부터 0.44까지의 릴리스에서는 이 열이 없었습니다. FTP에서는
+0.44.0이 그 레코드에 쓰는 열을 그대로 가집니다. 위의 값은 마지막 세 원본 열보다
+앞에 들어가며, DCE/RPC에서는 누락 수와 원본 열 사이에 파이프 필드 네 개가 옵니다.
+0.42부터 0.44까지의 릴리스에서는 이 누락 수와 레코드 번호 열이 없었습니다. FTP에서는
 레코드 번호와 마지막 세 열 사이에 `logins`와 `omitted_logins`가 옵니다.
 
 ### 수집 지점
@@ -553,8 +553,7 @@ Community ID가 없으므로 `communityId`와 일치하지 않고 어떤 탐지�
 - `omittedLogins`는 레코드의 시도 가운데 `logins`에서 빠진 시도의 수입니다. 빠진
   시도는 나열된 시도의 앞, 사이, 뒤 어디에나 있을 수 있습니다. `logins`가 비어 있고
   `omittedLogins`가 0이면 시도를 보지 못했거나 센서가 시도를 기록하지 않는다는
-  뜻이며, 아무도 로그인하지 않았다는 뜻이 아닙니다. 0.42부터 0.44까지의 릴리스가
-  저장한 FTP 레코드가 이 값을 가집니다.
+  뜻이며, 아무도 로그인하지 않았다는 뜻이 아닙니다.
 - `messageSha256`은 첨부 파일이 아닌 메일 메시지 전체의 SHA-256이며, 알 수 없으면
   빈 문자열입니다.
 - `times`는 각 LDAP 연산의 시각을 `opcode`와 같은 위치에 담습니다. 알 수 없으면 빈
@@ -580,7 +579,7 @@ JSON 내보내기에서 정수는 숫자이고, 시각은 `start_time`처럼 나
 마지막 세 키 앞에 옵니다. FTP의 JSON에서는 `part`가 `omitted_logins` 뒤에 오고,
 CSV에서는 클라이언트 형식대로 `logins`, `omitted_logins` 앞에 옵니다. 기존 CSV
 열의 위치는 그대로입니다. 범위 응답을 받는 클라이언트는 열의 수를 세므로,
-같은 giganto-client 0.43.0 릴리스를 사용하는 클라이언트와 함께 배포해야 합니다.
+같은 giganto-client 0.44.0 릴리스를 사용하는 클라이언트와 함께 배포해야 합니다.
 
 ### SMB
 
@@ -591,7 +590,7 @@ CSV에서는 클라이언트 형식대로 `logins`, `omitted_logins` 앞에 옵�
 | --- | --- | --- |
 | `command` | `Int!` | 명령 번호. 암호화로 가려지면 65535 |
 | `fid` | `String!` | 파일 ID. 파일에 관한 레코드가 아니면 모두 0 |
-| `dialect` | `Int!` | 협상된 dialect. SMB1은 1, 알 수 없으면 0 |
+| `dialect` | `Int!` | 협상된 dialect. SMB1은 1, SMB2/3이지만 버전을 알 수 없으면 767 (0x02ff), 그조차 알 수 없으면 0 <!-- markdownlint-disable-line MD013 --> |
 | `status` | `StringNumberU32!` | NT 상태. 알 수 없으면 4294967295 |
 | `sessionId` | `StringNumberU64!` | 세션 ID. 알 수 없으면 0 |
 | `treeId` | `StringNumberU32!` | 트리 연결 ID. 알 수 없으면 0 |
@@ -603,7 +602,7 @@ CSV에서는 클라이언트 형식대로 `logins`, `omitted_logins` 앞에 옵�
 | `writeBytes` | `StringNumberU64!` | 파일에 쓴 바이트. 알 수 없으면 0 |
 | `newFileName` | `String!` | 수락된 이름 변경의 새 이름. 아니면 빈 문자열 |
 | `deleted` | `Boolean!` | 서버가 파일 삭제 요청을 수락했는지 여부 |
-| `encrypted` | `Boolean!` | SMB3 암호화가 내용을 가리는지 여부 |
+| `encrypted` | `Boolean!` | SMB3 암호화 또는 명령 헤더를 덮는 압축이 내용을 가리는지 여부 |
 | `continued` | `Boolean!` | 새로 시작한 것이 없는 레코드인지 여부 |
 | `previousSessionId` | `StringNumberU64!` | 대체한 끊긴 세션. 없으면 0 |
 | `serverGuid` | `String!` | 서버의 GUID. 알 수 없으면 모두 0 |
@@ -620,12 +619,80 @@ CSV에서는 클라이언트 형식대로 `logins`, `omitted_logins` 앞에 옵�
 - `readBytes`, `writeBytes`는 이 레코드 동안의 값이며 named pipe로 주고받은
   데이터를 포함합니다. `writeBytes`는 서버 안에서 파일로 복사된 데이터도 포함합니다.
 - `deleted`는 열 때 지정한 delete-on-close를 포함합니다.
-- `continued`가 `true`이면 새로 연 파일이나 새 로그온이 아닙니다.
+- `continued`는 새로 열린 파일이나 새 로그온을 시작하는 레코드가 아니라는
+  뜻입니다. 파일의 경우 센서가 열기를 보지 못했거나 더 이상 기억하지 못할 때,
+  또는 끊긴 연결 이후 파일을 재개하는 열기가 수락되었을 때도 true입니다.
+  같은 열린 파일의 후속 레코드도 true입니다. `fileSize`, `createOptions`,
+  `fileAttributes`를 반복하고, `minWriteOffset`, `setFileSize`, `renameReplaces`와
+  바이트 수는 해당 레코드만의 값입니다. 세션 설정에서는 새 성공 로그온이 아니라는
+  뜻입니다. 거부된 세션 설정은 이 값과 관계없이 독립된 시도입니다.
 - `previousSessionId`는 이 세션 설정이 대체하는 끊긴 세션의 ID입니다.
 - `serverGuid`는 16바이트를 순서대로 나타낸 소문자 16진수 32자리입니다.
 
 JSON 내보내기는 `fid`와 `server_guid`를 GraphQL과 같은 텍스트로, 나머지 정수를
 숫자로 기록합니다.
+
+열린 파일 하나에 여러 레코드가 있을 수 있고, 닫히기 전에 레코드가 나올 수 있습니다.
+`duration`은 센서가 읽은 마지막 명령에서 끝나며, 건너뛴 쿼리 등은 늘리지 않습니다.
+`createOptions`에 0x2000이 있으면 `fileName`은 `#` 뒤에 이름 대신 주어진 바이트를
+패킷 순서의 소문자 16진수로 붙인 값입니다. 열기를 못 보았으면 `status`와
+`createAction`은 4294967295이고, `fileSize`, `resourceType`, `createOptions`,
+`fileAttributes`는 알 수 없다는 뜻의 0입니다. `readBytes`와 `writeBytes`는 성공한
+서버 응답만 셉니다. 여러 번 이름을 바꾸면 `newFileName`은 마지막 새 이름입니다.
+기존 파일 대체를 요청한 하드 링크도 이름 변경처럼 기록합니다.
+
+| 필드 | 타입 | 의미와 알 수 없을 때의 값 |
+| --- | --- | --- |
+| `minWriteOffset` | `StringNumberU64!` | 이 레코드에서 수락된 요청이 쓴 최저 파일 오프셋. 알 수 없거나 없으면 18446744073709551615 <!-- markdownlint-disable-line MD013 --> |
+| `setFileSize` | `StringNumberU64!` | 이 레코드에서 수락된 요청이 설정한 최소 파일 길이. 알 수 없거나 없으면 18446744073709551615 <!-- markdownlint-disable-line MD013 --> |
+| `renameReplaces` | `Boolean!` | 수락된 이름 변경이 새 이름의 기존 파일 대체를 요청했는지 여부. 알 수 없거나 없으면 false <!-- markdownlint-disable-line MD013 --> |
+| `createOptions` | `StringNumberU32!` | 열기에서 요청한 옵션. 알 수 없으면 0 |
+| `fileAttributes` | `StringNumberU32!` | 열기 응답이 보고한 디렉터리 등의 파일 속성. 알 수 없으면 0 |
+| `serverFlags` | `StringNumberU32!` | 세션 설정 응답의 SessionFlags 또는 트리 연결 응답의 ShareFlags. 그 밖에는 0. 알 수 없으면 0이며 실제 값이기도 함 <!-- markdownlint-disable-line MD013 --> |
+
+- `minWriteOffset`은 서버 내부에서 파일로 복사하기, 범위를 0으로 채우기, 블록
+  복제를 포함하고 append 요청은 제외합니다. 열기를 알고 있을 때 이 값이
+  `fileSize`보다 작으면 기존 내용을 덮어썼다는 뜻입니다.
+- `setFileSize`는 파일 끝을 설정하거나 파일을 줄이는 할당 크기를 설정한 경우를
+  포함합니다.
+- `renameReplaces`는 새 이름의 파일이 실제로 존재했는지는 나타내지 않습니다.
+- `createOptions`에는 디렉터리, 닫을 때 삭제, 백업 의도, 파일 ID로 열기 등이
+  포함됩니다.
+- `serverFlags`는 세션 설정이면 응답의 `SessionFlags`(게스트, 익명, 암호화 필수),
+  트리 연결이면 응답의 `ShareFlags`입니다.
+
+SMB1과 암호화 트래픽은 여섯 필드가 모두 알 수 없을 때의 값입니다. JSON은 기존 키 뒤,
+수집 지점 세 키 앞에 `min_write_offset`, `set_file_size`, `rename_replaces`,
+`create_options`, `file_attributes`, `server_flags`를 순서대로 둡니다. 숫자는 JSON
+숫자이고 `rename_replaces`는 불리언입니다. CSV와 publish 범위 응답의 행은
+정확히 giganto-client 0.44.0이 쓰는 열을 가집니다.
+
+### DCE/RPC
+
+SMB 파이프 안에서는 연결마다가 아니라 열린 파이프마다 하나 이상의 레코드가
+있습니다. 후속 레코드는 수락된 컨텍스트와 응답을 못 본 컨텍스트를 반복합니다.
+응답을 못 본 컨텍스트는 TCP에서도 `acceptance`가 0, `transferSyntax`가 모두 0입니다.
+컨텍스트 ID는 한 파이프 안에서만 유효합니다. `request`의 연산은 반복하지 않습니다.
+`startTime`과 `duration`은 레코드의 첫 DCE/RPC 메시지부터 마지막 메시지까지입니다.
+주소와 포트는 SMB 연결의 것이며 패킷 수와 바이트 수는 0입니다. 따라서 프레임
+바이트 조건의 `min`이 0보다 크면 이 레코드는 빠집니다.
+
+| 필드 | 타입 | 의미와 알 수 없을 때의 값 |
+| --- | --- | --- |
+| `pipe` | `String!` | 열기 요청의 SMB named pipe 이름. 호스트 이름을 포함할 수 있음. 알 수 없거나 열기를 못 보았으면 빈 문자열 <!-- markdownlint-disable-line MD013 --> |
+| `sessionId` | `StringNumberU64!` | 파이프를 연 SMB 세션. SmbRawEvent와 같음. 알 수 없으면 0 |
+| `fid` | `String!` | 파이프의 SMB2 파일 ID. 알 수 없으면 모두 0 |
+| `serverGuid` | `String!` | SMB 서버 GUID. SmbRawEvent와 같음. 알 수 없거나 협상을 못 보았으면 모두 0 <!-- markdownlint-disable-line MD013 --> |
+
+`fid`가 모두 0인 값이 아니면 `pipe`가 비어 있어도 파이프 안의 레코드입니다.
+
+직접 TCP이면 `startTime`은 세션 시작 시각이고, `duration`은 그 시각부터 연결의
+마지막 패킷까지의 나노초 단위 시간입니다. 새 필드 네 개는 모두 빈 문자열 또는
+0입니다. `fid`와 `serverGuid`는 패킷
+순서의 소문자 16진수 32자리입니다. JSON은 기존 키 뒤, 수집 지점 세 키 앞에
+`pipe`, `session_id`, `fid`, `server_guid`를 순서대로 둡니다. `session_id`는 JSON
+숫자이며 ID는 GraphQL과 같은 텍스트입니다. CSV와 publish 범위 응답의 행은
+정확히 giganto-client 0.44.0이 쓰는 열을 가집니다.
 
 ### CSV의 FTP 명령 목록
 
@@ -1364,8 +1431,8 @@ Publish 범위 조회는 다섯 종류를 거부합니다. 구독을 거부할 �
 같은 문자열 형식이며, `fields`는 `{"name", "text", "bytes"}` 객체의 목록입니다.
 
 이 컬럼 패밀리들은 저장 형식을 변경하므로 이전 릴리스는 이들이 포함된
-데이터베이스를 열 수 없습니다. 이 릴리스가 0.42 또는 0.43의 데이터베이스를 열면
-비어 있는 다섯 컬럼 패밀리가 추가되고 기존 데이터는 유지됩니다.
+데이터베이스를 열 수 없습니다. 이전 마이너 릴리스의 데이터 디렉터리는
+거부하므로 배포를 새로 설치해야 합니다.
 
 ## 엔드포인트 Windows 이벤트 로그 필터
 

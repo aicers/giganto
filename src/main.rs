@@ -812,6 +812,11 @@ async fn run_generation(
         settings.config.compression,
     );
 
+    // Reject incompatible directories before any metadata can be written.
+    migrate_data_dir(&settings.config.visible.data_dir, &db_options)
+        .inspect_err(|error| error!("Migration failed: {error:#}"))
+        .context("migration failed")
+        .map_err(GenerationError::StoreOpen)?;
     validate_compression_metadata(
         &settings.config.visible.data_dir,
         settings.config.compression,
@@ -819,10 +824,6 @@ async fn run_generation(
     .inspect_err(|error| error!("Compression validation failed: {error:#}"))
     .context("compression validation failed")
     .map_err(GenerationError::StoreOpen)?;
-    migrate_data_dir(&settings.config.visible.data_dir, &db_options)
-        .inspect_err(|error| error!("Migration failed: {error:#}"))
-        .context("migration failed")
-        .map_err(GenerationError::StoreOpen)?;
     let database = storage::Database::open(&db_path, &db_options)
         .context("opening database")
         .map_err(GenerationError::StoreOpen)?;

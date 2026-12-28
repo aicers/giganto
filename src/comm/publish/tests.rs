@@ -1600,7 +1600,7 @@ mod fixtures {
         assert_range_text_ends_with(
             &expected,
             &format!(
-                "\ttrue\ttrue\ttrue\t0\t{}\t0000:3b:00.0\t100\t20",
+                "\ttrue\ttrue\ttrue\t0\t{}\t18446744073709551615\t18446744073709551615\tfalse\t0\t0\t0\t0000:3b:00.0\t100\t20",
                 "ab".repeat(16)
             ),
         );
@@ -3471,6 +3471,10 @@ mod fixtures {
 
     pub(super) fn gen_dce_rpc_raw_event() -> Vec<u8> {
         let dce_rpc_body = DceRpc {
+            pipe: String::new(),
+            session_id: 0,
+            fid: [0; 16],
+            server_guid: [0; 16],
             orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
             orig_port: 46378,
             resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),
@@ -3716,6 +3720,12 @@ mod fixtures {
 
     pub(super) fn gen_smb_raw_event() -> Vec<u8> {
         let smb_body = Smb {
+            min_write_offset: u64::MAX,
+            set_file_size: u64::MAX,
+            rename_replaces: false,
+            create_options: 0,
+            file_attributes: 0,
+            server_flags: 0,
             orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
             orig_port: 46378,
             resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),

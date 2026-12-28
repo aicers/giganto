@@ -1366,6 +1366,7 @@ async fn parts_and_omissions_are_the_same_from_every_query() {
         ("mqtt", CommunityId::community_id(&mqtt_body(), 0)),
         ("nfs", CommunityId::community_id(&nfs_body(), 0)),
         ("ftp", CommunityId::community_id(&ftp_body(), 0)),
+        ("smb", CommunityId::community_id(&smb_body(), 0)),
     ];
     for case in cases {
         let id = ids
@@ -1440,5 +1441,89 @@ async fn parts_and_omissions_are_the_same_from_every_query() {
                 assert_eq!(returned, case.nodes, "{root} {sensor} {}", case.record.kind);
             }
         }
+    }
+}
+
+/// Different open pipes of one SMB connection remain separate records.
+#[tokio::test]
+async fn smb_connection_returns_all_open_pipes() {
+    let store = |db: &Database, sensor: &str| {
+        for (index, fid) in [[1; 16], [2; 16], [255; 16]].into_iter().enumerate() {
+            let record = DceRpc {
+                orig_addr: "10.0.0.1".parse().unwrap(),
+                resp_addr: "10.0.0.2".parse().unwrap(),
+                orig_port: TCP.port,
+                proto: TCP.proto,
+                start_time: BASE,
+                orig_pkts: 0,
+                resp_pkts: 0,
+                orig_l2_bytes: 0,
+                resp_l2_bytes: 0,
+                fid,
+                origin: TCP.origin(),
+                ..dce_rpc_body()
+            };
+            db.dce_rpc_store()
+                .unwrap()
+                .append(
+                    &key(sensor, BASE + i64::try_from(index).unwrap()),
+                    &bincode::serialize(&record).unwrap(),
+                )
+                .unwrap();
+        }
+        let record = Smb {
+            orig_addr: "10.0.0.1".parse().unwrap(),
+            resp_addr: "10.0.0.2".parse().unwrap(),
+            orig_port: TCP.port,
+            proto: TCP.proto,
+            start_time: BASE,
+            origin: TCP.origin(),
+            ..smb_body()
+        };
+        db.smb_store()
+            .unwrap()
+            .append(
+                &key(sensor, BASE + 3),
+                &bincode::serialize(&record).unwrap(),
+            )
+            .unwrap();
+    };
+    let local = TestSchema::new();
+    store(&local.db, SENSOR);
+    #[cfg(feature = "cluster")]
+    let peer = Peer::new(store).await;
+    for (schema, sensor) in [
+        (&local, SENSOR),
+        #[cfg(feature = "cluster")]
+        (&peer.local, Peer::SENSOR),
+        #[cfg(feature = "cluster")]
+        (&peer.relay, Peer::SENSOR),
+    ] {
+        let response = schema
+            .schema
+            .execute(
+                Request::new(include_str!("../../client/schema/network_session.graphql"))
+                    .variables(Variables::from_json(arguments(
+                        sensor, TCP, 0, ONE_DAY, NO_LIMIT,
+                    ))),
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json().unwrap();
+        let records = data["networkSession"]["records"].as_array().unwrap();
+        assert_eq!(records.len(), 4);
+        let fids: Vec<_> = records
+            .iter()
+            .filter(|r| r["__typename"] == "DceRpcRawEvent")
+            .map(|r| r["fid"].as_str().unwrap())
+            .collect();
+        assert_eq!(fids, ["01".repeat(16), "02".repeat(16), "ff".repeat(16)]);
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| r["__typename"] == "SmbRawEvent")
+                .count(),
+            1
+        );
     }
 }
