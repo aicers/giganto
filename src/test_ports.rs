@@ -44,6 +44,7 @@ pub(crate) fn free_addr() -> SocketAddr {
 #[cfg(test)]
 mod tests {
     use std::{
+        cell::Cell,
         collections::HashSet,
         io::{self, ErrorKind},
         thread,
@@ -71,6 +72,40 @@ mod tests {
                 Err(error) => panic!("{addr} is not free for {protocol}: {error}"),
             }
         }
+    }
+
+    #[test]
+    fn bind_eventually_retries_the_same_address_after_addr_in_use() {
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let attempts = Cell::new(0);
+        bind_eventually(addr, "UDP", |attempted_addr| {
+            assert_eq!(attempted_addr, addr);
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 1 {
+                Err(io::Error::from(ErrorKind::AddrInUse))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(attempts.get(), 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not free for UDP")]
+    fn bind_eventually_fails_if_a_socket_stays_bound() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = socket.local_addr().unwrap();
+        bind_eventually(addr, "UDP", UdpSocket::bind);
+    }
+
+    #[test]
+    #[should_panic(expected = "bind denied")]
+    fn bind_eventually_fails_without_retrying_other_errors() {
+        let attempted = Cell::new(false);
+        bind_eventually(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), "UDP", |_| {
+            assert!(!attempted.replace(true), "unexpected retry");
+            Err::<(), _>(io::Error::new(ErrorKind::PermissionDenied, "bind denied"))
+        });
     }
 
     #[test]
