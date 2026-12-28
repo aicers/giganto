@@ -795,6 +795,11 @@ struct HttpRawEvent {
     /// as in `filenames`. A file whose hash is unknown has an empty string at
     /// its position.
     file_sha256: Vec<String>,
+    /// The number of entries left out at the end of each of `filenames`,
+    /// `mimeTypes` and `fileSha256`: the entries that followed the last one.
+    /// These lists end at the same position. 0 means that none was left out
+    /// at the end.
+    omitted_files: StringNumberU64,
     /// Input Port
     ///
     /// The device name of the sensor's input port on which the traffic was
@@ -1301,6 +1306,15 @@ struct DceRpcRawEvent {
     context: Vec<DceRpcContextRawEvent>,
     /// Requests
     request: Vec<String>,
+    /// The number of entries left out at the end of `context`: the entries
+    /// that followed its last entry. `request` is counted separately in
+    /// `omittedRequests`, so a request can name a context ID absent from
+    /// `context`. 0 means that none was left out at the end.
+    omitted_contexts: StringNumberU64,
+    /// The number of entries left out at the end of `request`: the entries
+    /// that followed its last entry. `context` is counted separately in
+    /// `omittedContexts`. 0 means that none was left out at the end.
+    omitted_requests: StringNumberU64,
     /// Input Port
     ///
     /// The device name of the sensor's input port on which the traffic was
@@ -1411,7 +1425,7 @@ struct FtpRawEvent {
     ///
     /// The timestamp the sensor sent with this event. The event is stored under
     /// this time, and the `time` range of a query filter matches it. Sensors send
-    /// the time they created the event, not the session start time, which is
+    /// the time they created the event, not the start time of this part, which is
     /// `startTime`. When a different event of the same kind from the same sensor
     /// already holds this time, the event is stored at the next free nanosecond.
     time: DateTime,
@@ -1427,23 +1441,21 @@ struct FtpRawEvent {
     ///
     /// TCP is 6, and UDP is 17.
     proto: u8,
-    /// Start Time
+    /// The time of the first packet in this record.
     start_time: DateTime,
-    /// Duration
-    ///
-    /// It is measured in nanoseconds.
+    /// From the first to the last packet in this record, in nanoseconds.
     duration: StringNumberI64,
-    /// Packets Sent by Source
+    /// Packets Sent by Source in this record
     orig_pkts: StringNumberU64,
-    /// Packets Received by Destination
+    /// Packets Received by Destination in this record
     resp_pkts: StringNumberU64,
-    /// Layer 2 Bytes Sent by Source
+    /// Layer 2 Bytes Sent by Source in this record
     orig_l2_bytes: StringNumberU64,
-    /// Layer 2 Bytes Received by Destination
+    /// Layer 2 Bytes Received by Destination in this record
     resp_l2_bytes: StringNumberU64,
-    /// Username
+    /// The last one sent during this part. Empty if none was.
     user: String,
-    /// Password
+    /// The last one sent during this part. Empty if none was.
     password: String,
     /// Commands and their responses
     #[cfg_attr(feature = "cluster", graphql_client_type(recursive_into = true))]
@@ -1462,6 +1474,11 @@ struct FtpRawEvent {
     /// The number of attempts of this record that `logins` leaves out. They can
     /// lie anywhere in the list, not only at its end.
     omitted_logins: StringNumberU64,
+    /// The number of this record among the records of its connection, starting
+    /// at 1. A connection can have several records, each covering only its own
+    /// span, counts and lists. Only a record with `part` 1 counts as a
+    /// connection. The unknown value is 1.
+    part: StringNumberU32,
     /// Input Port
     ///
     /// The device name of the sensor's input port on which the traffic was
@@ -1535,6 +1552,10 @@ struct MqttRawEvent {
     subscribe: Vec<String>,
     /// Subscription Acknowledgement Response
     suback_reason: Vec<u8>,
+    /// The number of entries left out at the end of each of `subscribe` and
+    /// `subackReason`: the entries that followed the last one. These lists
+    /// end at the same position. 0 means that none was left out at the end.
+    omitted_subscriptions: StringNumberU64,
     /// Input Port
     ///
     /// The device name of the sensor's input port on which the traffic was
@@ -1615,6 +1636,11 @@ struct LdapRawEvent {
     /// The time of each operation, at the same position as in `opcode`. Empty
     /// when unknown.
     times: Vec<DateTime>,
+    /// The number of entries left out at the end of each of `opcode`, `result`,
+    /// `diagnosticMessage`, `object`, `argument` and `times`: the entries that
+    /// followed the last one. These lists end at the same position. 0 means
+    /// that none was left out at the end.
+    omitted_operations: StringNumberU64,
     /// Input Port
     ///
     /// The device name of the sensor's input port on which the traffic was
@@ -1923,7 +1949,7 @@ struct NfsRawEvent {
     ///
     /// The timestamp the sensor sent with this event. The event is stored under
     /// this time, and the `time` range of a query filter matches it. Sensors send
-    /// the time they created the event, not the session start time, which is
+    /// the time they created the event, not the start time of this part, which is
     /// `startTime`. When a different event of the same kind from the same sensor
     /// already holds this time, the event is stored at the next free nanosecond.
     time: DateTime,
@@ -1939,24 +1965,27 @@ struct NfsRawEvent {
     ///
     /// TCP is 6, and UDP is 17.
     proto: u8,
-    /// Start Time
+    /// The time of the first packet in this record.
     start_time: DateTime,
-    /// Duration
-    ///
-    /// It is measured in nanoseconds.
+    /// From the first to the last packet in this record, in nanoseconds.
     duration: StringNumberI64,
-    /// Packets Sent by Source
+    /// Packets Sent by Source in this record
     orig_pkts: StringNumberU64,
-    /// Packets Received by Destination
+    /// Packets Received by Destination in this record
     resp_pkts: StringNumberU64,
-    /// Layer 2 Bytes Sent by Source
+    /// Layer 2 Bytes Sent by Source in this record
     orig_l2_bytes: StringNumberU64,
-    /// Layer 2 Bytes Received by Destination
+    /// Layer 2 Bytes Received by Destination in this record
     resp_l2_bytes: StringNumberU64,
     /// Read Files
     read_files: Vec<String>,
     /// Write Files
     write_files: Vec<String>,
+    /// The number of this record among the records of its connection, starting
+    /// at 1. A connection can have several records, each covering only its own
+    /// span, counts and lists. Only a record with `part` 1 counts as a
+    /// connection. The unknown value is 1.
+    part: StringNumberU32,
     /// Input Port
     ///
     /// The device name of the sensor's input port on which the traffic was
@@ -3735,6 +3764,7 @@ impl FromKeyValue<Http> for HttpRawEvent {
             accept_language: val.accept_language,
             pragma: val.pragma,
             file_sha256: val.file_sha256,
+            omitted_files: val.omitted_files.into(),
             input_port: val.origin.input_port,
             channel_vlan: val.origin.channel_vlan,
             vlan: val.origin.vlan,
@@ -3851,6 +3881,7 @@ impl FromKeyValue<Ftp> for FtpRawEvent {
                 })
                 .collect(),
             omitted_logins: val.omitted_logins.into(),
+            part: val.part.into(),
             input_port: val.origin.input_port,
             channel_vlan: val.origin.channel_vlan,
             vlan: val.origin.vlan,
@@ -4342,6 +4373,8 @@ impl FromKeyValue<DceRpc> for DceRpcRawEvent {
                 })
                 .collect(),
             request: val.request,
+            omitted_contexts: val.omitted_contexts.into(),
+            omitted_requests: val.omitted_requests.into(),
             input_port: val.origin.input_port,
             channel_vlan: val.origin.channel_vlan,
             vlan: val.origin.vlan,
@@ -4358,6 +4391,7 @@ from_key_value!(
     connack_reason,
     subscribe,
     suback_reason;
+    omitted_subscriptions
 );
 
 from_key_value!(
@@ -4369,6 +4403,7 @@ from_key_value!(
     diagnostic_message,
     object,
     argument;
+    omitted_operations,
     message_id;
     times => to_date_times
 );
@@ -4433,7 +4468,7 @@ from_key_value!(
     server_guid => format_bytes
 );
 
-from_key_value!(NfsRawEvent, Nfs, read_files, write_files;);
+from_key_value!(NfsRawEvent, Nfs, read_files, write_files; part);
 
 async fn handle_paged_conn_raw_events(
     ctx: &Context<'_>,

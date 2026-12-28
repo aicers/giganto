@@ -64,6 +64,7 @@ query HttpRawEvents(
         acceptLanguage
         pragma
         fileSha256
+        omittedFiles
         inputPort
         channelVlan
         vlan

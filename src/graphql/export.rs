@@ -345,6 +345,7 @@ struct HttpJsonOutput {
     accept_language: String,
     pragma: String,
     file_sha256: Vec<String>,
+    omitted_files: u64,
     #[serde(flatten)]
     origin: CaptureOrigin,
 }
@@ -515,6 +516,8 @@ struct DceRpcJsonOutput {
     resp_l2_bytes: u64,
     context: Vec<DceRpcContextJsonOutput>,
     request: Vec<String>,
+    omitted_contexts: u64,
+    omitted_requests: u64,
     #[serde(flatten)]
     origin: CaptureOrigin,
 }
@@ -563,6 +566,7 @@ struct FtpJsonOutput {
     commands: Vec<FtpCommandJsonOutput>,
     logins: Vec<FtpLoginJsonOutput>,
     omitted_logins: u64,
+    part: u32,
     #[serde(flatten)]
     origin: CaptureOrigin,
 }
@@ -588,6 +592,7 @@ struct MqttJsonOutput {
     connack_reason: u8,
     subscribe: Vec<String>,
     suback_reason: Vec<String>,
+    omitted_subscriptions: u64,
     #[serde(flatten)]
     origin: CaptureOrigin,
 }
@@ -615,6 +620,7 @@ struct LdapJsonOutput {
     object: Vec<String>,
     argument: Vec<String>,
     times: Vec<i64>,
+    omitted_operations: u64,
     #[serde(flatten)]
     origin: CaptureOrigin,
 }
@@ -724,6 +730,7 @@ struct NfsJsonOutput {
     resp_l2_bytes: u64,
     read_files: Vec<String>,
     write_files: Vec<String>,
+    part: u32,
     #[serde(flatten)]
     origin: CaptureOrigin,
 }
@@ -1921,7 +1928,8 @@ convert_json_output!(
     accept_encoding,
     accept_language,
     pragma,
-    file_sha256
+    file_sha256,
+    omitted_files
 );
 
 convert_json_output!(RdpJsonOutput, Rdp, cookie);
@@ -2020,6 +2028,8 @@ impl JsonOutput<DceRpcJsonOutput> for DceRpc {
             resp_l2_bytes: self.resp_l2_bytes,
             context,
             request: self.request.clone(),
+            omitted_contexts: self.omitted_contexts,
+            omitted_requests: self.omitted_requests,
             origin: self.origin.clone(),
         })
     }
@@ -2035,7 +2045,8 @@ convert_json_output!(
     diagnostic_message,
     object,
     argument,
-    times
+    times,
+    omitted_operations
 );
 
 convert_json_output!(
@@ -2098,7 +2109,7 @@ convert_json_output!(
     server_guid => to_hex
 );
 
-convert_json_output!(NfsJsonOutput, Nfs, read_files, write_files);
+convert_json_output!(NfsJsonOutput, Nfs, read_files, write_files, part);
 
 impl JsonOutput<ConnJsonOutput> for Conn {
     fn convert_json_output(&self, time: String, sensor: String) -> Result<ConnJsonOutput> {
@@ -2297,6 +2308,7 @@ impl JsonOutput<FtpJsonOutput> for Ftp {
             commands,
             logins,
             omitted_logins: self.omitted_logins,
+            part: self.part,
             origin: self.origin.clone(),
         })
     }
@@ -2324,6 +2336,7 @@ impl JsonOutput<MqttJsonOutput> for Mqtt {
             connack_reason: self.connack_reason,
             subscribe: self.subscribe.clone(),
             suback_reason: to_vec_string(&self.suback_reason),
+            omitted_subscriptions: self.omitted_subscriptions,
             origin: self.origin.clone(),
         })
     }

@@ -24,17 +24,16 @@ without migration or fallback decoding. Giganto stores and returns the values as
 received and neither computes, corrects nor validates them.
 
 The fields below are returned by the query of each kind, by
-`networkRawEvents`, and by queries forwarded to cluster peers. JSON exports use
-the record's field names in snake_case, and CSV exports append the values as
-columns of the client's record text form, where a missing value, an empty
-string and an empty list are all `-`.
+`networkRawEvents`, `networkSession`, and by queries forwarded to cluster peers.
+JSON exports use the record's field names in snake_case, and CSV exports append
+the values as columns of the client's record text form, where a missing value,
+an empty string and an empty list are all `-`.
 
-Records of six kinds also carry values that queries and JSON exports leave out:
-the number of the record among those of its connection for FTP and NFS, and the
-number of entries left out at the end of the lists for DCE/RPC (contexts and
-requests), LDAP, MQTT and HTTP. Stream subscribers receive them as fields of the
-record. Records stored by releases 0.42 and 0.43 have the number 1 and the count
-0 there.
+FTP and NFS records carry their number among the records of the connection.
+DCE/RPC, LDAP, MQTT and HTTP records carry the number of entries left out at the
+end of their lists. Queries, JSON exports and stream subscribers return these
+values unchanged. Records stored by releases 0.42 and 0.43 have the number 1 and
+the count 0 there.
 
 A row of a CSV export and of a response to a publish range read has exactly the
 columns that giganto-client 0.43.0 writes for the record, after the storage time
@@ -513,6 +512,11 @@ The query fails when:
 | `ConnRawEvent` | `origMissedBytes`, `respMissedBytes` | `StringNumberU64!` |
 | `TlsRawEvent` | `ja4` | `String!` |
 | `HttpRawEvent` | `fileSha256` | `[String!]!` |
+| `FtpRawEvent`, `NfsRawEvent` | `part` | `StringNumberU32!` |
+| `DceRpcRawEvent` | `omittedContexts`, `omittedRequests` | `StringNumberU64!` |
+| `LdapRawEvent` | `omittedOperations` | `StringNumberU64!` |
+| `MqttRawEvent` | `omittedSubscriptions` | `StringNumberU64!` |
+| `HttpRawEvent` | `omittedFiles` | `StringNumberU64!` |
 | `FtpCommandRawEvent` | `time` | `DateTime!` |
 | `FtpCommandRawEvent` | `fileSha256`, `user` | `String!` |
 | `FtpRawEvent` | `logins` | `[FtpLogin!]!` |
@@ -528,6 +532,23 @@ The query fails when:
 | `DhcpRawEvent` | `optionCodes` | `[Int!]!` |
 | `DhcpRawEvent` | `maxMsgSize` | `Int` |
 
+- `part` starts at 1. One FTP or NFS connection can have several records,
+  each covering only its own span, counts and lists. Only a record with `part`
+  1 counts as a connection. The unknown value is 1. For these two kinds,
+  `startTime` is the first packet in this record, `duration` spans its first to
+  last packet in nanoseconds, and the packet and byte counts cover this record.
+  FTP `user` and `password` are the last ones sent during this part, empty if
+  none was.
+- `omittedContexts` and `omittedRequests` count the entries that followed the
+  last entry in DCE/RPC `context` and `request`, independently. A request can
+  name a context ID that is absent from `context`.
+- `omittedOperations` counts the entries left out at the end of LDAP `opcode`,
+  `result`, `diagnosticMessage`, `object`, `argument` and `times`.
+  `omittedSubscriptions` does the same for MQTT `subscribe` and `subackReason`,
+  and `omittedFiles` for HTTP `filenames`, `mimeTypes` and `fileSha256`.
+  Lists sharing a count end at the same position, so their entries still
+  correspond. Each count is 0 when none was left out at the end; this does not
+  mean that the producer lists everything in the traffic.
 - `continued` of a connection is `true` when this TCP record continues an
   earlier record of the same connection that the idle timer closed. It is
   `false` when unknown.
@@ -581,7 +602,13 @@ In JSON exports, integers are numbers and times are integer nanoseconds like
 `omitted_logins` is a number. `framed_ipv6_addrs`,
 `framed_ipv6_prefixes` and `framed_interface_id` use the same text as GraphQL. A
 missing optional value is `null`, an empty list `[]`, and an empty string `""`.
-The new keys follow the existing ones, before the three origin keys.
+The keys `part`, `omitted_contexts`, `omitted_requests`, `omitted_operations`,
+`omitted_subscriptions` and `omitted_files` are numbers and follow the existing
+keys, before the three origin keys. FTP `part` follows `omitted_logins` in JSON;
+in CSV it precedes `logins` and `omitted_logins`, preserving the client format.
+Every earlier CSV column keeps its position. Deploy this change together with
+range-response clients using the same giganto-client 0.43.0 release, because
+clients count the columns.
 
 ### SMB
 

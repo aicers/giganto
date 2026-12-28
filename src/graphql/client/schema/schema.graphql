@@ -768,6 +768,19 @@ type DceRpcRawEvent {
 	"""
 	request: [String!]!
 	"""
+	The number of entries left out at the end of `context`: the entries
+	that followed its last entry. `request` is counted separately in
+	`omittedRequests`, so a request can name a context ID absent from
+	`context`. 0 means that none was left out at the end.
+	"""
+	omittedContexts: StringNumberU64!
+	"""
+	The number of entries left out at the end of `request`: the entries
+	that followed its last entry. `context` is counted separately in
+	`omittedContexts`. 0 means that none was left out at the end.
+	"""
+	omittedRequests: StringNumberU64!
+	"""
 	Input Port
 	
 	The device name of the sensor's input port on which the traffic was
@@ -3892,7 +3905,7 @@ type FtpRawEvent {
 	
 	The timestamp the sensor sent with this event. The event is stored under
 	this time, and the `time` range of a query filter matches it. Sensors send
-	the time they created the event, not the session start time, which is
+	the time they created the event, not the start time of this part, which is
 	`startTime`. When a different event of the same kind from the same sensor
 	already holds this time, the event is stored at the next free nanosecond.
 	"""
@@ -3920,37 +3933,35 @@ type FtpRawEvent {
 	"""
 	proto: Int!
 	"""
-	Start Time
+	The time of the first packet in this record.
 	"""
 	startTime: DateTime!
 	"""
-	Duration
-	
-	It is measured in nanoseconds.
+	From the first to the last packet in this record, in nanoseconds.
 	"""
 	duration: StringNumberI64!
 	"""
-	Packets Sent by Source
+	Packets Sent by Source in this record
 	"""
 	origPkts: StringNumberU64!
 	"""
-	Packets Received by Destination
+	Packets Received by Destination in this record
 	"""
 	respPkts: StringNumberU64!
 	"""
-	Layer 2 Bytes Sent by Source
+	Layer 2 Bytes Sent by Source in this record
 	"""
 	origL2Bytes: StringNumberU64!
 	"""
-	Layer 2 Bytes Received by Destination
+	Layer 2 Bytes Received by Destination in this record
 	"""
 	respL2Bytes: StringNumberU64!
 	"""
-	Username
+	The last one sent during this part. Empty if none was.
 	"""
 	user: String!
 	"""
-	Password
+	The last one sent during this part. Empty if none was.
 	"""
 	password: String!
 	"""
@@ -3974,6 +3985,13 @@ type FtpRawEvent {
 	lie anywhere in the list, not only at its end.
 	"""
 	omittedLogins: StringNumberU64!
+	"""
+	The number of this record among the records of its connection, starting
+	at 1. A connection can have several records, each covering only its own
+	span, counts and lists. Only a record with `part` 1 counts as a
+	connection. The unknown value is 1.
+	"""
+	part: StringNumberU32!
 	"""
 	Input Port
 	
@@ -4233,6 +4251,13 @@ type HttpRawEvent {
 	its position.
 	"""
 	fileSha256: [String!]!
+	"""
+	The number of entries left out at the end of each of `filenames`,
+	`mimeTypes` and `fileSha256`: the entries that followed the last one.
+	These lists end at the same position. 0 means that none was left out
+	at the end.
+	"""
+	omittedFiles: StringNumberU64!
 	"""
 	Input Port
 	
@@ -4841,6 +4866,13 @@ type LdapRawEvent {
 	when unknown.
 	"""
 	times: [DateTime!]!
+	"""
+	The number of entries left out at the end of each of `opcode`, `result`,
+	`diagnosticMessage`, `object`, `argument` and `times`: the entries that
+	followed the last one. These lists end at the same position. 0 means
+	that none was left out at the end.
+	"""
+	omittedOperations: StringNumberU64!
 	"""
 	Input Port
 	
@@ -5483,6 +5515,12 @@ type MqttRawEvent {
 	Subscription Acknowledgement Response
 	"""
 	subackReason: [Int!]!
+	"""
+	The number of entries left out at the end of each of `subscribe` and
+	`subackReason`: the entries that followed the last one. These lists
+	end at the same position. 0 means that none was left out at the end.
+	"""
+	omittedSubscriptions: StringNumberU64!
 	"""
 	Input Port
 	
@@ -6382,7 +6420,7 @@ type NfsRawEvent {
 	
 	The timestamp the sensor sent with this event. The event is stored under
 	this time, and the `time` range of a query filter matches it. Sensors send
-	the time they created the event, not the session start time, which is
+	the time they created the event, not the start time of this part, which is
 	`startTime`. When a different event of the same kind from the same sensor
 	already holds this time, the event is stored at the next free nanosecond.
 	"""
@@ -6410,29 +6448,27 @@ type NfsRawEvent {
 	"""
 	proto: Int!
 	"""
-	Start Time
+	The time of the first packet in this record.
 	"""
 	startTime: DateTime!
 	"""
-	Duration
-	
-	It is measured in nanoseconds.
+	From the first to the last packet in this record, in nanoseconds.
 	"""
 	duration: StringNumberI64!
 	"""
-	Packets Sent by Source
+	Packets Sent by Source in this record
 	"""
 	origPkts: StringNumberU64!
 	"""
-	Packets Received by Destination
+	Packets Received by Destination in this record
 	"""
 	respPkts: StringNumberU64!
 	"""
-	Layer 2 Bytes Sent by Source
+	Layer 2 Bytes Sent by Source in this record
 	"""
 	origL2Bytes: StringNumberU64!
 	"""
-	Layer 2 Bytes Received by Destination
+	Layer 2 Bytes Received by Destination in this record
 	"""
 	respL2Bytes: StringNumberU64!
 	"""
@@ -6443,6 +6479,13 @@ type NfsRawEvent {
 	Write Files
 	"""
 	writeFiles: [String!]!
+	"""
+	The number of this record among the records of its connection, starting
+	at 1. A connection can have several records, each covering only its own
+	span, counts and lists. Only a record with `part` 1 counts as a
+	connection. The unknown value is 1.
+	"""
+	part: StringNumberU32!
 	"""
 	Input Port
 	

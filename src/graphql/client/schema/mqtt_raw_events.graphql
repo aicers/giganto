@@ -43,6 +43,7 @@ query MqttRawEvents(
         connackReason
         subscribe
         subackReason
+        omittedSubscriptions
         inputPort
         channelVlan
         vlan

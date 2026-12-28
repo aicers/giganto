@@ -45,6 +45,7 @@ query LdapRawEvents(
         object
         argument
         times
+        omittedOperations
         inputPort
         channelVlan
         vlan

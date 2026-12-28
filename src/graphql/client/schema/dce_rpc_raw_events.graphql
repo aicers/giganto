@@ -49,6 +49,8 @@ query DceRpcRawEvents(
           reason
         }
         request
+        omittedContexts
+        omittedRequests
         inputPort
         channelVlan
         vlan

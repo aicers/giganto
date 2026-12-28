@@ -19,6 +19,7 @@ use crate::comm::publish::multi_source::{
     EventSink, OnBreak, PEER_RESPONSE_TIMEOUT, Routing, SourceEvent, merge_source_events,
     process_multi_source_range, process_raw_data_with_status, read_time_series,
 };
+use crate::graphql::network::tests::record_format::{origin_cases, part_and_omission_cases};
 use crate::storage::{PERIODIC_TIME_SERIES_CF, StorageKey};
 
 /// A short peer timeout, so a test that waits one out stays quick.
@@ -348,6 +349,49 @@ async fn range_responses_have_every_column_of_the_client() {
                 { omitted_contexts: 7, omitted_requests: 8 },
                 "(0,00000000000000000000000000000000,0,0,00000000000000000000000000000000,0,0,0,0)\t\
                  request_op", [(0, "7\t8"), (16, "0\t0")]);
+        })
+    })
+    .await;
+}
+
+/// Every network kind retains the complete client text in all four range
+/// responses, including distinct, unknown and maximum part/omission values.
+#[tokio::test]
+async fn every_network_kind_and_part_boundary_survives_range_responses() {
+    const SENSOR: &str = "src 1";
+
+    with_test_harness(|harness| {
+        Box::pin(async move {
+            let mut cases = origin_cases(&harness.db, Some(SENSOR), 1);
+            for fields in part_and_omission_cases(&harness.db, Some(SENSOR), 3) {
+                cases
+                    .iter_mut()
+                    .find(|case| case.protocol == fields.record.protocol)
+                    .unwrap()
+                    .texts
+                    .extend(fields.record.texts);
+            }
+            for case in cases {
+                let kind = match case.protocol {
+                    "tcp syn" => "tcp_syn",
+                    kind => kind,
+                };
+                let expected: Vec<_> = case
+                    .texts
+                    .iter()
+                    .zip(1_i64..)
+                    .map(|(text, at)| {
+                        let row = format!("1970-01-01T00:00:00.{at:09}+00:00\t{SENSOR}\t{text}");
+                        (at, SENSOR.to_string(), row.into_bytes())
+                    })
+                    .collect();
+                let timestamps: Vec<_> = expected.iter().map(|(at, ..)| *at).collect();
+                for (code, events) in
+                    every_range_response(&harness.publish, kind, SENSOR, &timestamps).await
+                {
+                    assert_eq!(events, expected, "{} {code:?}", case.protocol);
+                }
+            }
         })
     })
     .await;

@@ -813,7 +813,7 @@ async fn network_raw_events_with_data_giganto_cluster() {
                             "acceptEncoding": "gzip",
                             "acceptLanguage": "en",
                             "pragma": "",
-                            "inputPort": "", "fileSha256": []
+                            "inputPort": "", "fileSha256": [], "omittedFiles": "0"
                         }
                     },
                     {
@@ -2066,6 +2066,7 @@ fn peer_http_node(time: &str, request_headers: &str) -> String {
             "body": [],
             "state": "",
             "fileSha256": [],
+            "omittedFiles": "0",
             "inputPort": "",
             {request_headers}
         }}"#
@@ -2239,7 +2240,7 @@ async fn http_with_data_giganto_cluster() {
                             "acceptEncoding": "gzip, deflate, br",
                             "acceptLanguage": "ko-KR,ko;q=0.9",
                             "pragma": "no-cache",
-                            "inputPort": "", "fileSha256": []
+                            "inputPort": "", "fileSha256": [], "omittedFiles": "0"
                             }
                         }
                     ]
@@ -3658,6 +3659,8 @@ async fn dce_rpc_with_data_giganto_cluster() {
                             "respL2Bytes": "200",
                             "context": [],
                             "request": ["request_op"],
+                            "omittedContexts": "0",
+                            "omittedRequests": "0",
                             "inputPort": ""
                         }
                     }
@@ -3897,6 +3900,7 @@ async fn ftp_with_data_giganto_cluster() {
                                 {"time": "2026-01-01T00:00:00Z", "user": "a", "replyCode": "230"}
                             ],
                             "omittedLogins": "18446744073709551615",
+                            "part": "1",
                             "inputPort": ""
                         }
                     }
@@ -4098,6 +4102,7 @@ async fn mqtt_with_data_giganto_cluster() {
                             "subackReason": [
                                 0
                             ],
+                            "omittedSubscriptions": "0",
                             "inputPort": ""
                         }
                     }
@@ -4311,7 +4316,7 @@ async fn ldap_with_data_giganto_cluster() {
                                 "username",
                                 "(&(objectClass=user)(sAMAccountName=jdoe))"
                             ],
-                            "inputPort": "", "times": []
+                            "inputPort": "", "times": [], "omittedOperations": "0"
                         }
                     }
                 ]
@@ -4987,6 +4992,7 @@ async fn nfs_with_data_giganto_cluster() {
                                 "file3.txt",
                                 "file4.txt"
                             ],
+                            "part": "1",
                             "inputPort": ""
                         }
                     }
