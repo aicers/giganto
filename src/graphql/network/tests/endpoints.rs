@@ -54,6 +54,9 @@ const CASES: &[(&str, &[usize])] = &[
     ("hosts: null, ports: null", &[0, 1, 2, 3, 4, 5, 6, 7]),
     ("hosts: []", &[]),
     ("ports: []", &[]),
+    ("ports: [{start: 443, end: 443}]", &[]),
+    ("ports: [{start: 444, end: 443}]", &[]),
+    (r#"hosts: [{start: "192.0.2.1", end: "192.0.2.1"}]"#, &[]),
     ("hosts: [{}], ports: [{}]", &[0, 1, 2, 3, 4, 5, 6, 7]),
     (
         r#"hosts: [{start: "192.0.2.1", end: "192.0.2.2"}]"#,
@@ -225,14 +228,23 @@ async fn portless_hosts_match_destination_addresses() {
         .unwrap()
         .append(&key, &bincode::serialize(&ndp).unwrap())
         .unwrap();
+    let hosts = r#"hosts: [{ start: "203.0.113.1", end: "203.0.113.2" }]"#;
     for kind in ["IcmpRawEvent", "ArpRawEvent", "NdpRawEvent"] {
+        assert_pages(&schema, &root(kind), SENSOR, hosts, 1, &[cursor(SENSOR, 0)]).await;
+    }
+    let expected: Vec<_> = [18, 22, 27]
+        .map(|kind| format!("{}:{kind}", cursor(SENSOR, 0)))
+        .into_iter()
+        .collect();
+    assert_pages(&schema, "networkRawEvents", SENSOR, hosts, 1, &expected).await;
+    for ports in ["ports: [{}]", "ports: []", "ports: [{start: 0}]"] {
         assert_pages(
             &schema,
-            &root(kind),
+            "networkRawEvents",
             SENSOR,
-            r#"hosts: [{ start: "203.0.113.1", end: "203.0.113.2" }]"#,
+            &format!("{hosts}, {ports}"),
             1,
-            &[cursor(SENSOR, 0)],
+            &[],
         )
         .await;
     }
