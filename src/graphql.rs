@@ -19,6 +19,7 @@ pub mod network;
 mod packet;
 #[cfg(feature = "cluster")]
 pub(crate) mod peer_client;
+mod read;
 mod security;
 mod sensor;
 #[cfg(not(feature = "cluster"))]
@@ -525,6 +526,27 @@ fn deserialize_search_candidate<T: DeserializeOwned>(value: &[u8]) -> Option<T> 
     decode_record(value).ok()
 }
 
+/// Looks up only one bounded group at a time, retaining matching answer times.
+async fn search_times<T>(store: &RawEventStore<'_, T>, filter: &SearchFilter) -> Vec<DateTime>
+where
+    T: EventFilter + DeserializeOwned,
+{
+    use crate::storage::read::{LOOKUP_KEYS, read_step};
+    let mut found = BTreeSet::new();
+    for times in filter.times.chunks(LOOKUP_KEYS) {
+        let matches = read_step(|| {
+            let rows = store
+                .batched_multi_get_from_ts(&filter.sensor, times)
+                .into_iter()
+                .collect();
+            collect_exist_times::<T>(&rows, filter)
+        })
+        .await;
+        found.extend(matches);
+    }
+    found.into_iter().collect()
+}
+
 fn collect_exist_times<T>(
     target_data: &BTreeSet<(DateTime, Vec<u8>)>,
     filter: &SearchFilter,
@@ -603,7 +625,7 @@ pub(crate) fn validate_pagination_args<A: ?Sized, B: ?Sized, F, L>(
     Ok(())
 }
 
-fn get_connection<T>(
+async fn get_connection<T>(
     store: &RawEventStore<'_, T>,
     filter: &(impl RawEventFilter + KeyExtractor),
     after: Option<String>,
@@ -629,9 +651,10 @@ where
         first,
         last,
     )
+    .await
 }
 
-fn get_connection_by_prefix_timestamp_key<T>(
+async fn get_connection_by_prefix_timestamp_key<T>(
     store: &RawEventStore<'_, T>,
     filter: &(impl RawEventFilter + TimestampKeyExtractor),
     after: Option<String>,
@@ -652,13 +675,14 @@ where
         first,
         last,
     )
+    .await
 }
 
 // The four pagination arguments are passed through as GraphQL hands them to
 // both callers; bundling them only for this call would add a type that
 // nothing else uses.
 #[allow(clippy::too_many_arguments)]
-fn get_timestamp_connection<T>(
+async fn get_timestamp_connection<T>(
     store: &RawEventStore<'_, T>,
     filter: &impl RawEventFilter,
     prefix: &[u8],
@@ -709,8 +733,19 @@ where
     let size = if reverse { last } else { first }
         .unwrap_or(MAXIMUM_PAGE_SIZE)
         .min(MAXIMUM_PAGE_SIZE);
-    let iter = store.timestamp_range_iter(prefix, range.0, range.1, cursor.as_deref(), direction);
-    let (mut records, has_more) = collect_records(iter, size, filter);
+    let iter = crate::storage::read::read_step(|| {
+        store.timestamp_range_read_iter(
+            prefix,
+            range.0,
+            range.1,
+            cursor.as_deref(),
+            direction,
+            false,
+        )
+    })
+    .await;
+    let (mut records, has_more) =
+        collect_records(iter, size, filter, prefix.len() + TIMESTAMP_SIZE).await;
     if reverse {
         records.reverse();
         Ok((records, has_more, false))
@@ -719,7 +754,7 @@ where
     }
 }
 
-fn load_connection<N, T>(
+async fn load_connection<N, T>(
     store: &RawEventStore<'_, T>,
     filter: &(impl RawEventFilter + KeyExtractor),
     after: Option<String>,
@@ -732,12 +767,12 @@ where
     T: DeserializeOwned + EventFilter,
 {
     let (records, has_previous, has_next) =
-        get_connection(store, filter, after, before, first, last)?;
+        get_connection(store, filter, after, before, first, last).await?;
 
     create_connection(records, has_previous, has_next)
 }
 
-fn load_connection_by_prefix_timestamp_key<N, T>(
+async fn load_connection_by_prefix_timestamp_key<N, T>(
     store: &RawEventStore<'_, T>,
     filter: &(impl RawEventFilter + TimestampKeyExtractor),
     after: Option<String>,
@@ -750,7 +785,7 @@ where
     T: DeserializeOwned + EventFilter,
 {
     let (records, has_previous, has_next) =
-        get_connection_by_prefix_timestamp_key(store, filter, after, before, first, last)?;
+        get_connection_by_prefix_timestamp_key(store, filter, after, before, first, last).await?;
 
     create_connection(records, has_previous, has_next)
 }
@@ -778,50 +813,64 @@ where
     Ok(connection)
 }
 
-fn collect_records<I, T>(
-    mut iter: I,
+async fn collect_records<I, T>(
+    iter: I,
     size: usize,
     filter: &impl RawEventFilter,
+    minimum_key_len: usize,
 ) -> (Vec<KeyValue<T>>, bool)
 where
-    I: Iterator<Item = anyhow::Result<(Box<[u8]>, T)>>,
-    T: EventFilter,
+    I: Iterator<Item = std::result::Result<crate::storage::RawValue, rocksdb::Error>>,
+    T: EventFilter + DeserializeOwned,
 {
+    use crate::storage::read::{range_part, read_step};
+
+    let mut iter = iter.peekable();
     let mut records = Vec::with_capacity(size);
-    let mut has_more = false;
     let mut invalid_data_cnt: u32 = 0;
-    while let Some(item) = iter.next() {
-        if item.is_err() {
-            invalid_data_cnt += 1;
-            continue;
-        }
-        let item = item.expect("not error value");
-        let data_type = item.1.data_type();
-
-        if filter.matches(&item.0, &item.1) {
-            if size == 0 {
-                return (records, true);
+    loop {
+        let result = read_step(|| {
+            let part = range_part(&mut iter, usize::MAX);
+            if part.is_empty() {
+                return Some(false);
             }
-            records.push(item);
-        }
-
-        if size > 0 && records.len() == size {
-            if invalid_data_cnt > 1 {
-                error!(
-                    "Failed to read database or invalid data of {data_type} #{invalid_data_cnt}"
-                );
+            for item in part {
+                if item.as_ref().is_ok_and(|(key, _)| key.len() < minimum_key_len) { continue; }
+                let item = item.map_err(anyhow::Error::from).and_then(|(key, value)| {
+                    Ok((key, crate::storage::decode_record::<T>(&value)?))
+                });
+                if records.len() == size && size > 0 {
+                    let matches = if filter.has_exact_page_info() {
+                        item.is_ok_and(|(key, record)| filter.matches(&key, &record))
+                    } else {
+                        item.map_or(true, |(key, record)| filter.check_record(&key, &record))
+                    };
+                    if matches {
+                        return Some(true);
+                    }
+                    continue;
+                }
+                let Ok(item) = item else {
+                    invalid_data_cnt += 1;
+                    continue;
+                };
+                if filter.matches(&item.0, &item.1) {
+                    if size == 0 {
+                        return Some(true);
+                    }
+                    records.push(item);
+                    if records.len() == size && invalid_data_cnt > 1 {
+                        let data_type = records.last().expect("a full nonempty page has a last record").1.data_type();
+                        error!("Failed to read database or invalid data of {data_type} #{invalid_data_cnt}");
+                    }
+                }
             }
-            has_more = if filter.has_exact_page_info() {
-                iter.any(|item| item.is_ok_and(|(key, record)| filter.matches(&key, &record)))
-            } else {
-                iter.any(|item| {
-                    item.map_or(true, |(key, record)| filter.check_record(&key, &record))
-                })
-            };
-            break;
+            None
+        }).await;
+        if let Some(has_more) = result {
+            return (records, has_more);
         }
     }
-    (records, has_more)
 }
 
 pub fn get_time_from_key_prefix(key: &[u8]) -> Result<DateTime, anyhow::Error> {
@@ -840,26 +889,28 @@ pub fn get_time_from_key(key: &[u8]) -> Result<DateTime, anyhow::Error> {
     Err(anyhow!("invalid database key length"))
 }
 
-fn get_peekable_iter<'c, T, F>(
+async fn get_peekable_iter<'c, T, F>(
     store: &RawEventStore<'c, T>,
     filter: &'c F,
     after: Option<&str>,
     before: Option<&str>,
     first: Option<usize>,
     last: Option<usize>,
-) -> Result<(std::iter::Peekable<FilteredIter<'c, T, F>>, usize)>
+) -> Result<(read::FilteredRows<'c, T, F>, usize)>
 where
     T: DeserializeOwned + EventFilter + 'c,
     F: RawEventFilter + KeyExtractor,
 {
-    let (filtered_iter, cursor, size) =
-        get_filtered_iter(store, filter, after, before, first, last, false)?;
-    let mut filtered_iter = filtered_iter.peekable();
+    let (filtered_iter, cursor, size) = crate::storage::read::read_step(|| {
+        get_filtered_iter(store, filter, after, before, first, last, false)
+    })
+    .await?;
+    let mut filtered_iter = read::FilteredRows::new(filtered_iter);
     if let Some(cursor) = cursor
-        && let Some(Ok((key, _))) = filtered_iter.peek()
+        && let Some(Ok((key, _))) = filtered_iter.peek().await
         && key.as_ref() == cursor
     {
-        filtered_iter.next();
+        filtered_iter.next().await;
     }
     Ok((filtered_iter, size))
 }
@@ -917,7 +968,7 @@ where
     } else {
         Direction::Forward
     };
-    let iter = store.timestamp_range_raw_iter(
+    let iter = store.timestamp_range_read_iter(
         &prefix,
         start,
         end,
@@ -925,7 +976,7 @@ where
         direction,
         include_cursor,
     );
-    let iter = FilteredIter::new(iter, filter);
+    let iter = FilteredIter::new(iter, filter).with_minimum_key_len(prefix.len() + TIMESTAMP_SIZE);
 
     Ok((iter, cursor, size))
 }
@@ -1176,7 +1227,7 @@ where
         first,
         last,
         |after, before, first, last| async move {
-            load_connection::<N, T>(&store, &filter, after, before, first, last)
+            load_connection::<N, T>(&store, &filter, after, before, first, last).await
         },
     )
     .await
@@ -1310,7 +1361,7 @@ pub(crate) mod tests {
         #[cfg(feature = "cluster")]
         pub(crate) peer_idents: crate::comm::peer::PeerIdents,
         pub export_dir: tempfile::TempDir, // keep export directory alive for tests
-        pub _dir: tempfile::TempDir,       // keep the data directory alive for tests
+        data_dir: tempfile::TempDir,       // keep the data directory alive for tests
     }
 
     /// The certificate name `new_with_graphql_peer` records for its mock peer.
@@ -1393,7 +1444,7 @@ pub(crate) mod tests {
             );
 
             Self {
-                _dir: db_dir,
+                data_dir: db_dir,
                 export_dir,
                 db,
                 schema,
@@ -1504,6 +1555,12 @@ pub(crate) mod tests {
             )])));
 
             Self::setup(ingest_sensors, peers)
+        }
+
+        /// Releases the fixture's store handles while keeping its files for reopening.
+        #[must_use]
+        pub(super) fn into_data_directory(self) -> tempfile::TempDir {
+            self.data_dir
         }
 
         pub async fn execute(&self, query: &str) -> async_graphql::Response {

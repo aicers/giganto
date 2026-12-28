@@ -9,7 +9,6 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    iter::Peekable,
     str::FromStr,
 };
 
@@ -27,12 +26,16 @@ use rocksdb::Direction;
 use serde::de::DeserializeOwned;
 use tracing::{error, warn};
 
-use super::TIMESTAMP_SIZE;
+use super::{
+    TIMESTAMP_SIZE,
+    read::{DecodedRows, EventRows},
+};
 #[cfg(feature = "cluster")]
 use crate::graphql::client::{
     cluster::impl_from_giganto_time_range_struct_for_graphql_client,
     derives::{Statistics as Stats, statistics as stats},
 };
+use crate::storage::read::read_step;
 use crate::{
     datetime::DateTime,
     graphql::{StringNumberI64, StringNumberU64, TimeRange, events_in_cluster},
@@ -294,15 +297,12 @@ async fn handle_statistics(
             None => None,
         };
         let cores = store
-            .statistics_cores(sensor)
+            .statistics_cores_bounded(sensor)
+            .await
             .map_err(|error| statistics_read_error(&error.into(), sensor))?;
         let mut stats_iters = Vec::new();
         for core in cores {
-            let stats_iter = get_statistics_iter(&store, core, sensor, time);
-            let mut peek_stats_iter = stats_iter.peekable();
-            if peek_stats_iter.peek().is_some() {
-                stats_iters.push(peek_stats_iter);
-            }
+            stats_iters.push(get_statistics_iter(&store, core, sensor, time).await);
         }
         let stats = gen_statistics(
             &mut stats_iters,
@@ -310,7 +310,8 @@ async fn handle_statistics(
             time.is_none(),
             &raw_event_kinds,
             sensor_channels,
-        )?;
+        )
+        .await?;
         total_stats.push(stats);
     }
     Ok(total_stats)
@@ -394,7 +395,7 @@ impl StatisticsQuery {
     ) -> Result<StringNumberU64> {
         tracing::info!("Counting events for protocol: {protocol:?}");
         let db = ctx.data::<Database>()?;
-        let n = count_cf_snapshot(db, protocol)?;
+        let n = count_cf_snapshot(db, protocol).await?;
         crate::graphql::ready(Ok(StringNumberU64(n))).await
     }
 }
@@ -469,32 +470,58 @@ fn validate_channels_time_range(time: Option<&TimeRange>) -> Result<()> {
 /// * The column family for the specified protocol is not found
 /// * Database access fails during snapshot creation or iteration
 #[cfg(feature = "storage_diagnostics")]
-fn count_cf_snapshot(db: &Database, protocol: Protocol) -> Result<u64> {
-    Ok(db.count_cf_entries(protocol.cf_name())?)
+async fn count_cf_snapshot(db: &Database, protocol: Protocol) -> Result<u64> {
+    Ok(db.count_cf_entries(protocol.cf_name()).await?)
 }
 
-fn get_statistics_iter<'c, T>(
+async fn get_statistics_iter<'c, T>(
     store: &RawEventStore<'c, T>,
     core_id: u32,
     sensor: &str,
     time: Option<&TimeRange>,
-) -> impl Iterator<Item = anyhow::Result<KeyValue<T>>> + use<'c, T>
+) -> impl EventRows<T> + use<'c, T>
 where
-    T: DeserializeOwned + 'c,
+    T: DeserializeOwned + Send + 'c,
 {
-    let (start, end) = if let Some(time) = &time {
-        (time.start, time.end)
-    } else {
-        (None, None)
-    };
-
+    let (start, end) = time.map_or((None, None), |time| (time.start, time.end));
     let prefix = StorageKey::builder()
         .start_key(sensor)
         .mid_key(Some(core_id.to_be_bytes().to_vec()))
         .build()
         .key();
-    let iter = store.timestamp_range_iter(&prefix, start, end, None, Direction::Reverse);
-    skip_statistics_decode_errors(iter, sensor, core_id)
+    let iter = read_step(|| {
+        store.timestamp_range_read_iter(&prefix, start, end, None, Direction::Reverse, false)
+    })
+    .await;
+    StatisticsRows {
+        iter: DecodedRows::new(iter, prefix.len() + TIMESTAMP_SIZE),
+        skipped: SkippedStatistics {
+            sensor: sensor.to_owned(),
+            core_id,
+            count: 0,
+        },
+    }
+}
+
+struct StatisticsRows<I, T> {
+    iter: DecodedRows<I, T>,
+    skipped: SkippedStatistics,
+}
+
+impl<I, T> EventRows<T> for StatisticsRows<I, T>
+where
+    I: Iterator<Item = std::result::Result<crate::storage::RawValue, rocksdb::Error>> + Send,
+    T: DeserializeOwned + Send,
+{
+    async fn read_next(&mut self) -> Option<anyhow::Result<KeyValue<T>>> {
+        loop {
+            let item = self.iter.next().await?;
+            match item {
+                Err(error) if error.is::<bincode::Error>() => self.skipped.record_skip(),
+                item => return Some(item),
+            }
+        }
+    }
 }
 
 struct SkippedStatistics {
@@ -517,6 +544,7 @@ impl Drop for SkippedStatistics {
     }
 }
 
+#[cfg(test)]
 fn skip_statistics_decode_errors<T, I>(
     iter: I,
     sensor: &str,
@@ -544,23 +572,31 @@ fn statistics_read_error(error: &anyhow::Error, sensor: &str) -> anyhow::Error {
     anyhow!("failed to read statistics")
 }
 
-fn gen_statistics<I>(
-    stats_iters: &mut Vec<Peekable<I>>,
+#[allow(clippy::too_many_lines)]
+async fn gen_statistics<I>(
+    stats_iters: &mut Vec<I>,
     sensor: &str,
     latest_flag: bool,
     allowed_raw_event_kinds: &HashSet<RawEventKind>,
-    channels: Option<&ChannelSet>,
+    channels: Option<&ChannelSet<'_>>,
 ) -> Result<StatisticsRawEvent>
 where
-    I: Iterator<Item = anyhow::Result<KeyValue<Statistics>>>,
+    I: EventRows<Statistics>,
 {
     let mut stats_info_vec: Vec<StatisticsInfo> = Vec::new();
     let mut stats_detail_vec: Vec<StatisticsDetail> = Vec::new();
     let mut iter_next_values: Vec<(Box<[u8]>, Statistics)> = Vec::with_capacity(stats_iters.len());
 
-    for iter in &mut *stats_iters {
-        if let Some(item) = iter.next() {
+    let mut index = 0;
+    while index < stats_iters.len() {
+        let iter = stats_iters
+            .get_mut(index)
+            .expect("index is below the iterator count");
+        if let Some(item) = iter.read_next().await {
             iter_next_values.push(item.map_err(|error| statistics_read_error(&error, sensor))?);
+            index += 1;
+        } else {
+            stats_iters.remove(index);
         }
     }
 
@@ -651,7 +687,7 @@ where
         // Change the value of the selected iter to the following value.
         for idx in next_candidate {
             if let Some(iter) = stats_iters.get_mut(idx) {
-                if let Some(item) = iter.next() {
+                if let Some(item) = iter.read_next().await {
                     *iter_next_values.get_mut(idx).expect("`next_candidate` is generated during iteration over `iter_next_values`, ensuring all its indices are valid within the latter.") = item.map_err(|error| statistics_read_error(&error, sensor))?;
                 } else {
                     // No value to call with the iterator.
@@ -1569,8 +1605,8 @@ mod tests {
         assert!(contents.contains("skipped=2"), "{contents}");
     }
 
-    #[test]
-    fn statistics_propagates_rocksdb_read_errors() {
+    #[tokio::test]
+    async fn statistics_propagates_rocksdb_read_errors() {
         let (logs, _guard) = crate::test_bootroot::capture_logs();
         let dir = tempfile::tempdir().unwrap();
         let db = rocksdb::DB::open_default(dir.path()).unwrap();
@@ -1602,14 +1638,16 @@ mod tests {
                     .peekable(),
             ];
             let allowed = STATS_ALLOWED_KINDS.into_iter().collect();
-            let error = gen_statistics(&mut iters, "src1", false, &allowed, None).unwrap_err();
+            let error = gen_statistics(&mut iters, "src1", false, &allowed, None)
+                .await
+                .unwrap_err();
             assert_eq!(error.message, "failed to read statistics");
             assert!(logs.contents().contains("not yet supported in iterators"));
         }
     }
 
-    #[test]
-    fn gen_statistics_latest_does_not_read_older_records() {
+    #[tokio::test]
+    async fn gen_statistics_latest_does_not_read_older_records() {
         let record = || {
             Ok((
                 Box::from(FIXED_STATISTICS_TIMESTAMP_NANOS.to_be_bytes()),
@@ -1630,14 +1668,16 @@ mod tests {
             .collect();
         let allowed = STATS_ALLOWED_KINDS.into_iter().collect();
 
-        let stats = gen_statistics(&mut iters, "src1", true, &allowed, None).unwrap();
+        let stats = gen_statistics(&mut iters, "src1", true, &allowed, None)
+            .await
+            .unwrap();
         assert_eq!(stats.stats.len(), 1);
         assert_eq!(stats.stats[0].detail[0].count, Some(StringNumberU64(120)));
         assert_eq!(stats.stats[0].detail[0].size, Some(StringNumberU64(240)));
     }
 
-    #[test]
-    fn gen_statistics_handles_empty_iters() {
+    #[tokio::test]
+    async fn gen_statistics_handles_empty_iters() {
         let mut stats_iters = Vec::<
             std::iter::Peekable<
                 std::iter::Empty<anyhow::Result<crate::storage::KeyValue<Statistics>>>,
@@ -1652,13 +1692,14 @@ mod tests {
             &allowed_raw_event_kinds,
             None,
         )
+        .await
         .expect("gen_statistics should succeed with empty iter");
 
         assert!(stats.stats.is_empty());
     }
 
-    #[test]
-    fn gen_statistics_advances_iter_with_multiple_entries() {
+    #[tokio::test]
+    async fn gen_statistics_advances_iter_with_multiple_entries() {
         let schema = TestSchema::new();
         let store = schema.db.statistics_store().unwrap();
         let ts1 = 1_702_272_560;
@@ -1685,7 +1726,7 @@ mod tests {
             120,
         );
 
-        let iter = get_statistics_iter(&store, 0, "src1", None).peekable();
+        let iter = get_statistics_iter(&store, 0, "src1", None).await;
         let mut stats_iters = vec![iter];
         let allowed_raw_event_kinds = STATS_ALLOWED_KINDS.into_iter().collect::<HashSet<_>>();
 
@@ -1696,6 +1737,7 @@ mod tests {
             &allowed_raw_event_kinds,
             None,
         )
+        .await
         .expect("gen_statistics should succeed");
 
         let expected_timestamps = [ts2, ts1];
@@ -1715,8 +1757,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn gen_statistics_checks_aggregation_and_calculates_large_rates() {
+    #[tokio::test]
+    async fn gen_statistics_checks_aggregation_and_calculates_large_rates() {
         for (first, second, expected_error) in [
             ((u64::MAX - 1, 0), (1, 0), None),
             ((0, u64::MAX - 1), (0, 1), None),
@@ -1739,11 +1781,12 @@ mod tests {
                     size,
                 );
             }
-            let mut iters = (0..2)
-                .map(|core| get_statistics_iter(&store, core, "src1", None).peekable())
-                .collect();
+            let mut iters = Vec::new();
+            for core in 0..2 {
+                iters.push(get_statistics_iter(&store, core, "src1", None).await);
+            }
             let allowed = STATS_ALLOWED_KINDS.into_iter().collect::<HashSet<_>>();
-            let result = gen_statistics(&mut iters, "src1", false, &allowed, None);
+            let result = gen_statistics(&mut iters, "src1", false, &allowed, None).await;
             if let Some(message) = expected_error {
                 assert!(result.unwrap_err().message.contains(message));
             } else {

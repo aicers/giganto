@@ -7,9 +7,7 @@ mod session;
 pub(crate) mod tests;
 
 use std::{
-    collections::BTreeSet,
     fmt::Debug,
-    iter::Peekable,
     net::{IpAddr, Ipv6Addr},
 };
 
@@ -42,9 +40,8 @@ use self::{
 use super::{
     CaptureChannel, FromKeyValue, NetworkFilter, RawEventFilter, SearchFilter, StringNumberI64,
     StringNumberU32, StringNumberU64, StringNumberUsize, TimeRange, base64_engine, check_address,
-    check_agent_id, check_port, collect_exist_times, endpoint_header::to_hex,
-    events_vec_in_cluster, get_filtered_iter, get_time_from_key, min_max_time,
-    paged_events_in_cluster,
+    check_agent_id, check_port, endpoint_header::to_hex, events_vec_in_cluster, get_filtered_iter,
+    get_time_from_key, min_max_time, paged_events_in_cluster,
 };
 use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
@@ -5011,7 +5008,7 @@ fn network_cursor(key: &[u8], kind: NetworkEventKind) -> String {
     format!("{}:{}", base64_engine.encode(key), u8::from(kind))
 }
 
-fn get_network_iter<'db, T>(
+async fn get_network_iter<'db, T>(
     store: &RawEventStore<'db, T>,
     filter: &'db NetworkFilter,
     after: Option<&str>,
@@ -5019,12 +5016,15 @@ fn get_network_iter<'db, T>(
     first: Option<usize>,
     last: Option<usize>,
     kind: NetworkEventKind,
-) -> Result<(Peekable<FilteredIter<'db, T>>, usize)>
+) -> Result<(super::read::FilteredRows<'db, T>, usize)>
 where
     T: DeserializeOwned + EventFilter + 'db,
 {
-    let (iter, size) = get_network_filtered_iter(store, filter, after, before, first, last, kind)?;
-    Ok((iter.peekable(), size))
+    let (iter, size) = crate::storage::read::read_step(|| {
+        get_network_filtered_iter(store, filter, after, before, first, last, kind)
+    })
+    .await?;
+    Ok((super::read::FilteredRows::new(iter), size))
 }
 
 /// Returns the records of one kind that follow a cursor of the merged query,
@@ -5084,7 +5084,7 @@ async fn handle_network_raw_events(
 ) -> Result<Connection<String, NetworkRawEvents, ScanFields>> {
     let db = ctx.data::<Database>()?;
     let scan_limit = scan_limit.map(parse_scan_limit).transpose()?;
-    query(
+    Box::pin(query(
         after,
         before,
         first,
@@ -5098,7 +5098,7 @@ async fn handle_network_raw_events(
                     first,
                     last,
                 };
-                return sources.connection(db, scan_limit);
+                return sources.connection(db, scan_limit).await;
             }
 
             let (conn_iter, size) = get_network_iter(
@@ -5109,7 +5109,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Conn,
-            )?;
+            )
+            .await?;
 
             let (dns_iter, _) = get_network_iter(
                 &db.dns_store()?,
@@ -5119,7 +5120,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Dns,
-            )?;
+            )
+            .await?;
 
             let (malformed_dns_iter, _) = get_network_iter(
                 &db.malformed_dns_store()?,
@@ -5129,7 +5131,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::MalformedDns,
-            )?;
+            )
+            .await?;
 
             let (http_iter, _) = get_network_iter(
                 &db.http_store()?,
@@ -5139,7 +5142,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Http,
-            )?;
+            )
+            .await?;
 
             let (rdp_iter, _) = get_network_iter(
                 &db.rdp_store()?,
@@ -5149,7 +5153,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Rdp,
-            )?;
+            )
+            .await?;
 
             let (ntlm_iter, _) = get_network_iter(
                 &db.ntlm_store()?,
@@ -5159,7 +5164,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Ntlm,
-            )?;
+            )
+            .await?;
 
             let (kerberos_iter, _) = get_network_iter(
                 &db.kerberos_store()?,
@@ -5169,7 +5175,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Kerberos,
-            )?;
+            )
+            .await?;
 
             let (ssh_iter, _) = get_network_iter(
                 &db.ssh_store()?,
@@ -5179,7 +5186,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Ssh,
-            )?;
+            )
+            .await?;
 
             let (dce_rpc_iter, _) = get_network_iter(
                 &db.dce_rpc_store()?,
@@ -5189,7 +5197,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::DceRpc,
-            )?;
+            )
+            .await?;
 
             let (ftp_iter, _) = get_network_iter(
                 &db.ftp_store()?,
@@ -5199,7 +5208,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Ftp,
-            )?;
+            )
+            .await?;
 
             let (mqtt_iter, _) = get_network_iter(
                 &db.mqtt_store()?,
@@ -5209,7 +5219,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Mqtt,
-            )?;
+            )
+            .await?;
 
             let (ldap_iter, _) = get_network_iter(
                 &db.ldap_store()?,
@@ -5219,7 +5230,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Ldap,
-            )?;
+            )
+            .await?;
 
             let (tls_iter, _) = get_network_iter(
                 &db.tls_store()?,
@@ -5229,7 +5241,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Tls,
-            )?;
+            )
+            .await?;
 
             let (smb_iter, _) = get_network_iter(
                 &db.smb_store()?,
@@ -5239,7 +5252,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Smb,
-            )?;
+            )
+            .await?;
 
             let (nfs_iter, _) = get_network_iter(
                 &db.nfs_store()?,
@@ -5249,7 +5263,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Nfs,
-            )?;
+            )
+            .await?;
 
             let (smtp_iter, _) = get_network_iter(
                 &db.smtp_store()?,
@@ -5259,7 +5274,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Smtp,
-            )?;
+            )
+            .await?;
 
             let (bootp_iter, _) = get_network_iter(
                 &db.bootp_store()?,
@@ -5269,7 +5285,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Bootp,
-            )?;
+            )
+            .await?;
 
             let (dhcp_iter, _) = get_network_iter(
                 &db.dhcp_store()?,
@@ -5279,7 +5296,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Dhcp,
-            )?;
+            )
+            .await?;
 
             let (arp_iter, _) = get_network_iter(
                 &db.arp_store()?,
@@ -5289,7 +5307,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Arp,
-            )?;
+            )
+            .await?;
             let (tcp_syn_iter, _) = get_network_iter(
                 &db.tcp_syn_store()?,
                 &filter,
@@ -5298,7 +5317,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::TcpSyn,
-            )?;
+            )
+            .await?;
             let (llmnr_iter, _) = get_network_iter(
                 &db.llmnr_store()?,
                 &filter,
@@ -5307,7 +5327,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Llmnr,
-            )?;
+            )
+            .await?;
             let (mdns_iter, _) = get_network_iter(
                 &db.mdns_store()?,
                 &filter,
@@ -5316,7 +5337,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Mdns,
-            )?;
+            )
+            .await?;
             let (nbns_iter, _) = get_network_iter(
                 &db.nbns_store()?,
                 &filter,
@@ -5325,7 +5347,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Nbns,
-            )?;
+            )
+            .await?;
             let (ssdp_iter, _) = get_network_iter(
                 &db.ssdp_store()?,
                 &filter,
@@ -5334,7 +5357,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Ssdp,
-            )?;
+            )
+            .await?;
             let (ndp_iter, _) = get_network_iter(
                 &db.ndp_store()?,
                 &filter,
@@ -5343,7 +5367,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Ndp,
-            )?;
+            )
+            .await?;
             let (dhcpv6_iter, _) = get_network_iter(
                 &db.dhcpv6_store()?,
                 &filter,
@@ -5352,7 +5377,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Dhcpv6,
-            )?;
+            )
+            .await?;
 
             let (radius_iter, _) = get_network_iter(
                 &db.radius_store()?,
@@ -5362,7 +5388,8 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Radius,
-            )?;
+            )
+            .await?;
 
             let (icmp_iter, _) = get_network_iter(
                 &db.icmp_store()?,
@@ -5372,14 +5399,15 @@ async fn handle_network_raw_events(
                 first,
                 last,
                 NetworkEventKind::Icmp,
-            )?;
+            )
+            .await?;
 
             let mut is_forward: bool = true;
             if before.is_some() || last.is_some() {
                 is_forward = false;
             }
 
-            network_connection(
+            Box::pin(network_connection(
                 conn_iter,
                 dns_iter,
                 malformed_dns_iter,
@@ -5410,10 +5438,11 @@ async fn handle_network_raw_events(
                 icmp_iter,
                 size,
                 is_forward,
-            )
+            ))
+            .await
             .map(without_scan_limit)
         },
-    )
+    ))
     .await
 }
 
@@ -6304,14 +6333,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.conn_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<Conn>(&exist_data, filter))
+            Ok(super::search_times::<Conn>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6331,14 +6356,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.dns_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<Dns>(&exist_data, filter))
+            Ok(super::search_times::<Dns>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6358,14 +6379,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.malformed_dns_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<MalformedDns>(&exist_data, filter))
+            Ok(super::search_times::<MalformedDns>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6385,14 +6402,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.http_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<Http>(&exist_data, filter))
+            Ok(super::search_times::<Http>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -6411,14 +6424,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.rdp_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<Rdp>(&exist_data, filter))
+            Ok(super::search_times::<Rdp>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6438,14 +6447,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.smtp_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<Smtp>(&exist_data, filter))
+            Ok(super::search_times::<Smtp>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6465,14 +6470,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.ntlm_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<Ntlm>(&exist_data, filter))
+            Ok(super::search_times::<Ntlm>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6492,15 +6493,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.kerberos_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Kerberos>(&exist_data, filter))
+            Ok(super::search_times::<Kerberos>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -6519,15 +6515,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.ssh_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Ssh>(&exist_data, filter))
+            Ok(super::search_times::<Ssh>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6547,15 +6538,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.dce_rpc_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<DceRpc>(&exist_data, filter))
+            Ok(super::search_times::<DceRpc>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6575,15 +6561,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.ftp_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Ftp>(&exist_data, filter))
+            Ok(super::search_times::<Ftp>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6603,15 +6584,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.mqtt_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Mqtt>(&exist_data, filter))
+            Ok(super::search_times::<Mqtt>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6631,15 +6607,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.ldap_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Ldap>(&exist_data, filter))
+            Ok(super::search_times::<Ldap>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6659,15 +6630,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.tls_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Tls>(&exist_data, filter))
+            Ok(super::search_times::<Tls>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6687,16 +6653,11 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
 
             let store = db.smb_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Smb>(&exist_data, filter))
+            Ok(super::search_times::<Smb>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6716,15 +6677,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.nfs_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Nfs>(&exist_data, filter))
+            Ok(super::search_times::<Nfs>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6744,15 +6700,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.bootp_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Bootp>(&exist_data, filter))
+            Ok(super::search_times::<Bootp>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6772,15 +6723,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.dhcp_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Dhcp>(&exist_data, filter))
+            Ok(super::search_times::<Dhcp>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6800,15 +6746,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.arp_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Arp>(&exist_data, filter))
+            Ok(super::search_times::<Arp>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6828,15 +6769,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.tcp_syn_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<TcpSyn>(&exist_data, filter))
+            Ok(super::search_times::<TcpSyn>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6856,15 +6792,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.llmnr_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Llmnr>(&exist_data, filter))
+            Ok(super::search_times::<Llmnr>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6884,15 +6815,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.mdns_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Mdns>(&exist_data, filter))
+            Ok(super::search_times::<Mdns>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6912,15 +6838,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.nbns_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Nbns>(&exist_data, filter))
+            Ok(super::search_times::<Nbns>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6940,15 +6861,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.ssdp_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Ssdp>(&exist_data, filter))
+            Ok(super::search_times::<Ssdp>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6968,15 +6884,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.ndp_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Ndp>(&exist_data, filter))
+            Ok(super::search_times::<Ndp>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -6996,15 +6907,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.dhcpv6_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Dhcpv6>(&exist_data, filter))
+            Ok(super::search_times::<Dhcpv6>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -7024,15 +6930,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.radius_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Radius>(&exist_data, filter))
+            Ok(super::search_times::<Radius>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -7052,15 +6953,10 @@ impl NetworkQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.icmp_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-
-            Ok(collect_exist_times::<Icmp>(&exist_data, filter))
+            Ok(super::search_times::<Icmp>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -7082,35 +6978,35 @@ fn merged_read_error(error: &rocksdb::Error) -> async_graphql::Error {
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn network_connection(
-    mut conn_iter: Peekable<FilteredIter<Conn>>,
-    mut dns_iter: Peekable<FilteredIter<Dns>>,
-    mut malformed_dns_iter: Peekable<FilteredIter<MalformedDns>>,
-    mut http_iter: Peekable<FilteredIter<Http>>,
-    mut rdp_iter: Peekable<FilteredIter<Rdp>>,
-    mut ntlm_iter: Peekable<FilteredIter<Ntlm>>,
-    mut kerberos_iter: Peekable<FilteredIter<Kerberos>>,
-    mut ssh_iter: Peekable<FilteredIter<Ssh>>,
-    mut dce_rpc_iter: Peekable<FilteredIter<DceRpc>>,
-    mut ftp_iter: Peekable<FilteredIter<Ftp>>,
-    mut mqtt_iter: Peekable<FilteredIter<Mqtt>>,
-    mut ldap_iter: Peekable<FilteredIter<Ldap>>,
-    mut tls_iter: Peekable<FilteredIter<Tls>>,
-    mut smb_iter: Peekable<FilteredIter<Smb>>,
-    mut nfs_iter: Peekable<FilteredIter<Nfs>>,
-    mut smtp_iter: Peekable<FilteredIter<Smtp>>,
-    mut bootp_iter: Peekable<FilteredIter<Bootp>>,
-    mut dhcp_iter: Peekable<FilteredIter<Dhcp>>,
-    mut arp_iter: Peekable<FilteredIter<Arp>>,
-    mut tcp_syn_iter: Peekable<FilteredIter<TcpSyn>>,
-    mut llmnr_iter: Peekable<FilteredIter<Llmnr>>,
-    mut mdns_iter: Peekable<FilteredIter<Mdns>>,
-    mut nbns_iter: Peekable<FilteredIter<Nbns>>,
-    mut ssdp_iter: Peekable<FilteredIter<Ssdp>>,
-    mut ndp_iter: Peekable<FilteredIter<Ndp>>,
-    mut dhcpv6_iter: Peekable<FilteredIter<Dhcpv6>>,
-    mut radius_iter: Peekable<FilteredIter<Radius>>,
-    mut icmp_iter: Peekable<FilteredIter<Icmp>>,
+async fn network_connection(
+    mut conn_iter: super::read::FilteredRows<'_, Conn>,
+    mut dns_iter: super::read::FilteredRows<'_, Dns>,
+    mut malformed_dns_iter: super::read::FilteredRows<'_, MalformedDns>,
+    mut http_iter: super::read::FilteredRows<'_, Http>,
+    mut rdp_iter: super::read::FilteredRows<'_, Rdp>,
+    mut ntlm_iter: super::read::FilteredRows<'_, Ntlm>,
+    mut kerberos_iter: super::read::FilteredRows<'_, Kerberos>,
+    mut ssh_iter: super::read::FilteredRows<'_, Ssh>,
+    mut dce_rpc_iter: super::read::FilteredRows<'_, DceRpc>,
+    mut ftp_iter: super::read::FilteredRows<'_, Ftp>,
+    mut mqtt_iter: super::read::FilteredRows<'_, Mqtt>,
+    mut ldap_iter: super::read::FilteredRows<'_, Ldap>,
+    mut tls_iter: super::read::FilteredRows<'_, Tls>,
+    mut smb_iter: super::read::FilteredRows<'_, Smb>,
+    mut nfs_iter: super::read::FilteredRows<'_, Nfs>,
+    mut smtp_iter: super::read::FilteredRows<'_, Smtp>,
+    mut bootp_iter: super::read::FilteredRows<'_, Bootp>,
+    mut dhcp_iter: super::read::FilteredRows<'_, Dhcp>,
+    mut arp_iter: super::read::FilteredRows<'_, Arp>,
+    mut tcp_syn_iter: super::read::FilteredRows<'_, TcpSyn>,
+    mut llmnr_iter: super::read::FilteredRows<'_, Llmnr>,
+    mut mdns_iter: super::read::FilteredRows<'_, Mdns>,
+    mut nbns_iter: super::read::FilteredRows<'_, Nbns>,
+    mut ssdp_iter: super::read::FilteredRows<'_, Ssdp>,
+    mut ndp_iter: super::read::FilteredRows<'_, Ndp>,
+    mut dhcpv6_iter: super::read::FilteredRows<'_, Dhcpv6>,
+    mut radius_iter: super::read::FilteredRows<'_, Radius>,
+    mut icmp_iter: super::read::FilteredRows<'_, Icmp>,
     size: usize,
     is_forward: bool,
 ) -> Result<Connection<String, NetworkRawEvents>> {
@@ -7121,114 +7017,142 @@ fn network_connection(
 
     let mut conn_data = conn_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut dns_data = dns_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut malformed_dns_data = malformed_dns_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut http_data = http_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut rdp_data = rdp_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut ntlm_data = ntlm_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut kerberos_data = kerberos_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut ssh_data = ssh_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut dce_rpc_data = dce_rpc_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut ftp_data = ftp_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut mqtt_data = mqtt_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut ldap_data = ldap_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut tls_data = tls_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut smb_data = smb_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut nfs_data = nfs_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut smtp_data = smtp_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut bootp_data = bootp_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut dhcp_data = dhcp_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut arp_data = arp_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut tcp_syn_data = tcp_syn_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut llmnr_data = llmnr_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut mdns_data = mdns_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut nbns_data = nbns_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut ssdp_data = ssdp_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut ndp_data = ndp_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut dhcpv6_data = dhcpv6_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut radius_data = radius_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut icmp_data = icmp_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
 
@@ -7523,6 +7447,7 @@ fn network_connection(
                     ));
                     conn_data = conn_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7535,6 +7460,7 @@ fn network_connection(
                     ));
                     dns_data = dns_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7549,6 +7475,7 @@ fn network_connection(
                     ));
                     malformed_dns_data = malformed_dns_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7561,6 +7488,7 @@ fn network_connection(
                     ));
                     http_data = http_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7573,6 +7501,7 @@ fn network_connection(
                     ));
                     rdp_data = rdp_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7585,6 +7514,7 @@ fn network_connection(
                     ));
                     ntlm_data = ntlm_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7599,6 +7529,7 @@ fn network_connection(
                     ));
                     kerberos_data = kerberos_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7611,6 +7542,7 @@ fn network_connection(
                     ));
                     ssh_data = ssh_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7625,6 +7557,7 @@ fn network_connection(
                     ));
                     dce_rpc_data = dce_rpc_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7637,6 +7570,7 @@ fn network_connection(
                     ));
                     ftp_data = ftp_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7649,6 +7583,7 @@ fn network_connection(
                     ));
                     mqtt_data = mqtt_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7661,6 +7596,7 @@ fn network_connection(
                     ));
                     ldap_data = ldap_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7673,6 +7609,7 @@ fn network_connection(
                     ));
                     tls_data = tls_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7685,6 +7622,7 @@ fn network_connection(
                     ));
                     smb_data = smb_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7697,6 +7635,7 @@ fn network_connection(
                     ));
                     nfs_data = nfs_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7709,6 +7648,7 @@ fn network_connection(
                     ));
                     smtp_data = smtp_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7723,6 +7663,7 @@ fn network_connection(
                     ));
                     bootp_data = bootp_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7735,6 +7676,7 @@ fn network_connection(
                     ));
                     dhcp_data = dhcp_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7747,6 +7689,7 @@ fn network_connection(
                     ));
                     arp_data = arp_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7761,6 +7704,7 @@ fn network_connection(
                     ));
                     tcp_syn_data = tcp_syn_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7775,6 +7719,7 @@ fn network_connection(
                     ));
                     llmnr_data = llmnr_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7787,6 +7732,7 @@ fn network_connection(
                     ));
                     mdns_data = mdns_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7799,6 +7745,7 @@ fn network_connection(
                     ));
                     nbns_data = nbns_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7811,6 +7758,7 @@ fn network_connection(
                     ));
                     ssdp_data = ssdp_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7823,6 +7771,7 @@ fn network_connection(
                     ));
                     ndp_data = ndp_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7837,6 +7786,7 @@ fn network_connection(
                     ));
                     dhcpv6_data = dhcpv6_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7851,6 +7801,7 @@ fn network_connection(
                     ));
                     radius_data = radius_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -7863,6 +7814,7 @@ fn network_connection(
                     ));
                     icmp_data = icmp_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }

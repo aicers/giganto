@@ -250,9 +250,8 @@ impl EndpointStatusQuery {
 /// Runs a store read on Tokio's blocking pool, under the generation's
 /// top-level tracker, and awaits its result.
 ///
-/// Packet counts scan every packet in a request. `endpointLosses` scans the
-/// whole retained loss column family whatever `since` is, and
-/// `endpointEvents` reads an unpaged range; the 30-day
+/// `endpointLosses` scans the whole retained loss column family whatever
+/// `since` is, and `endpointEvents` reads an unpaged range; the 30-day
 /// retention bounds their age, not their size. Run on an async worker, any
 /// read would hold that worker for the whole scan, stalling the ingestion,
 /// timers and requests scheduled on it.

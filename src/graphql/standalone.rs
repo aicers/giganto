@@ -91,6 +91,7 @@ macro_rules! events_vec_in_cluster {
      $response_data_type:path,
      $field_name:ident) => {{
         crate::graphql::standalone::events_in_cluster!(
+            async_handler
             $ctx,
             $filter,
             $sensor,

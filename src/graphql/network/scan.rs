@@ -20,6 +20,7 @@ use super::{
     NetworkEventKind, NetworkRawEvents, get_network_filtered_iter, merged_read_error,
     network_cursor,
 };
+use crate::storage::read::read_step;
 use crate::{
     comm::ingest::implement::EventFilter,
     datetime::DateTime,
@@ -90,24 +91,29 @@ where
         |after, before, first, last| async move {
             let Some(scan_limit) = scan_limit else {
                 return load_connection::<N, T>(&store, &filter, after, before, first, last)
+                    .await
                     .map(without_scan_limit);
             };
             let is_forward = before.is_none() && last.is_none();
-            let (iter, _, size) = get_filtered_iter(
-                &store,
-                &filter,
-                after.as_deref(),
-                before.as_deref(),
-                first,
-                last,
-                false,
-            )?;
+            let (iter, _, size) = read_step(|| {
+                get_filtered_iter(
+                    &store,
+                    &filter,
+                    after.as_deref(),
+                    before.as_deref(),
+                    first,
+                    last,
+                    false,
+                )
+            })
+            .await?;
             let sources = vec![KindSource::boxed(iter, None, |node: N| node)];
             MergedScan {
                 sources,
                 is_forward,
             }
             .connection(size, scan_limit)
+            .await
         },
     )
     .await
@@ -132,10 +138,13 @@ impl Position {
 }
 
 /// The records of one kind in scan order, whatever type they are stored as.
-pub(super) trait ScanSource<N> {
+pub(super) trait ScanSource<N>: Send {
     /// Returns the position of the next record, which is read but neither
     /// decoded nor checked.
     fn peek(&mut self) -> Result<Option<&Position>>;
+
+    /// Returns whether the next merge position still needs a store read.
+    fn needs_read(&self) -> bool;
 
     /// Moves past the next record and checks it. Returns its position, and its
     /// node only if it matches.
@@ -149,6 +158,7 @@ struct KindSource<'db, T, N, U> {
     into_node: fn(N) -> U,
     /// The next record and its undecoded value, once it was peeked at.
     peeked: Option<(Position, Box<[u8]>)>,
+    exhausted: bool,
 }
 
 impl<'db, T, N, U> KindSource<'db, T, N, U>
@@ -167,6 +177,7 @@ where
             kind,
             into_node,
             peeked: None,
+            exhausted: false,
         })
     }
 }
@@ -177,15 +188,30 @@ where
     T: DeserializeOwned + EventFilter,
 {
     fn peek(&mut self) -> Result<Option<&Position>> {
-        if self.peeked.is_none()
-            && let Some(item) = self.iter.read_next()
-        {
-            let (key, value) = item.map_err(|error| merged_read_error(&error))?;
-            let time = get_time_from_key(&key)?;
-            let kind = self.kind;
-            self.peeked = Some((Position { key, time, kind }, value));
+        if self.peeked.is_none() && !self.exhausted {
+            if let Some(item) = self.iter.read_next() {
+                let (key, value) = item.map_err(|error| merged_read_error(&error))?;
+                if self.iter.valid_key(&key) {
+                    let time = get_time_from_key(&key)?;
+                    self.peeked = Some((
+                        Position {
+                            key,
+                            time,
+                            kind: self.kind,
+                        },
+                        value,
+                    ));
+                }
+            } else {
+                self.exhausted = true;
+            }
         }
+
         Ok(self.peeked.as_ref().map(|(position, _)| position))
+    }
+
+    fn needs_read(&self) -> bool {
+        self.peeked.is_none() && !self.exhausted
     }
 
     fn scan(&mut self) -> Result<Option<(Position, Option<U>)>> {
@@ -217,9 +243,13 @@ impl<'db, N: OutputType> MergedScan<'db, N> {
     ///
     /// Returns an error if any source cannot be read, as it is then unknown
     /// which record comes next.
-    pub(super) fn next_source(&mut self) -> Result<Option<&mut (dyn ScanSource<N> + 'db)>> {
+    pub(super) async fn next_source(&mut self) -> Result<Option<&mut (dyn ScanSource<N> + 'db)>> {
         let mut selected = None;
         for source in &mut self.sources {
+            // A malformed key used a raw step but has no merge position.
+            while source.needs_read() {
+                read_step(|| source.peek().map(|_| ())).await?;
+            }
             let Some(position) = source.peek()? else {
                 continue;
             };
@@ -243,7 +273,7 @@ impl<'db, N: OutputType> MergedScan<'db, N> {
     ///
     /// The scan ends when the page is full and one more match is found, when no
     /// record is left, or at the limit if a record is left after it.
-    fn connection(
+    async fn connection(
         mut self,
         size: usize,
         scan_limit: NonZeroUsize,
@@ -253,7 +283,7 @@ impl<'db, N: OutputType> MergedScan<'db, N> {
         let mut has_more = false;
         let mut last_scanned: Option<Position> = None;
         let mut scanned = 0;
-        while let Some(source) = self.next_source()? {
+        while let Some(source) = self.next_source().await? {
             if scanned == scan_limit.get() {
                 // The next record is not scanned; it only shows that one is left.
                 has_more = true;
@@ -308,19 +338,19 @@ impl<'a> NetworkScanSources<'a> {
     ///
     /// Returns an error if a cursor or the time range is invalid, or if a store
     /// cannot be read.
-    pub(super) fn connection(
+    pub(super) async fn connection(
         &self,
         db: &'a Database,
         scan_limit: NonZeroUsize,
     ) -> Result<Connection<String, NetworkRawEvents, ScanFields>> {
         // Merging the sources refuses the arguments that cannot be combined.
-        let scan = self.merged(db)?;
+        let scan = read_step(|| self.merged(db)).await?;
         let size = self
             .first
             .or(self.last)
             .unwrap_or(MAXIMUM_PAGE_SIZE)
             .min(MAXIMUM_PAGE_SIZE);
-        scan.connection(size, scan_limit)
+        scan.connection(size, scan_limit).await
     }
 
     /// Returns the records of all kinds in scan order.

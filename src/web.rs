@@ -37,6 +37,7 @@ use tokio::{
     time::{MissedTickBehavior, interval},
 };
 use tokio_rustls::{Accept, TlsAcceptor, server::TlsStream};
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::server::{Certs, graphql_server_config, service_name_from_cert};
@@ -74,6 +75,8 @@ impl WebController {
     /// [`serve`]. That timeout is what guarantees this returns — and thus that
     /// subsystem cancellation and drain can proceed — even if a request is
     /// stuck, so the task is never force-aborted here.
+    /// Store-reading GraphQL requests stop at their current part instead;
+    /// accepted exports finish under the separate task tracker.
     ///
     /// # Errors
     ///
@@ -149,9 +152,11 @@ pub async fn serve<S: Executor>(
     shutdown_timeout: Duration,
 ) -> Result<WebController> {
     let callers = Arc::new(GraphqlCallers::default());
+    let read_shutdown = CancellationToken::new();
     let graphql = GraphqlEndpoint {
         executor: schema,
         callers: Arc::clone(&callers),
+        read_shutdown: read_shutdown.clone(),
     };
 
     let playground = make_sync(move |_| {
@@ -190,6 +195,7 @@ pub async fn serve<S: Executor>(
             app,
             async move {
                 let _ = shutdown_rx.await;
+                read_shutdown.cancel();
             },
             Some(shutdown_timeout),
         );
@@ -280,6 +286,7 @@ impl GraphqlCallers {
 struct GraphqlEndpoint<E> {
     executor: E,
     callers: Arc<GraphqlCallers>,
+    read_shutdown: CancellationToken,
 }
 
 impl<E: Executor> Endpoint for GraphqlEndpoint<E> {
@@ -293,6 +300,17 @@ impl<E: Executor> Endpoint for GraphqlEndpoint<E> {
             let request = GraphQLRequest::from_request(&req, &mut body).await?.0;
             let request = request.data(remote).data(Arc::clone(&self.callers));
             let stream = self.executor.execute_stream(request, None);
+            let shutdown = self.read_shutdown.clone();
+            let stream = futures_util::stream::unfold(stream, move |mut stream| {
+                let shutdown = shutdown.clone();
+                async move {
+                    let response =
+                        crate::storage::read::cancel_reads_on_shutdown(&shutdown, stream.next())
+                            .await??;
+                    Some((response, stream))
+                }
+            })
+            .boxed();
             Ok(Response::builder()
                 .header("content-type", "multipart/mixed; boundary=graphql")
                 .body(Body::from_bytes_stream(
@@ -302,7 +320,13 @@ impl<E: Executor> Endpoint for GraphqlEndpoint<E> {
         } else {
             let batch = GraphQLBatchRequest::from_request(&req, &mut body).await?.0;
             let batch = batch.data(remote).data(Arc::clone(&self.callers));
-            Ok(GraphQLBatchResponse(self.executor.execute_batch(batch).await).into_response())
+            let response = crate::storage::read::cancel_reads_on_shutdown(
+                &self.read_shutdown,
+                self.executor.execute_batch(batch),
+            )
+            .await
+            .ok_or_else(|| poem::Error::from_status(poem::http::StatusCode::SERVICE_UNAVAILABLE))?;
+            Ok(GraphQLBatchResponse(response).into_response())
         }
     }
 }

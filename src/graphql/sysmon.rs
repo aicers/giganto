@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, iter::Peekable, net::IpAddr};
+use std::net::IpAddr;
 
 use async_graphql::{
     Context, Object, Result, SimpleObject, Union,
@@ -18,9 +18,8 @@ use graphql_client::GraphQLQuery;
 
 use super::{
     Engine, FromKeyValue, RawEventFilter, SearchFilter, SysmonEventFilter, base64_engine,
-    check_agent_id, collect_exist_times, endpoint_header::EndpointHeader, events_vec_in_cluster,
-    get_peekable_iter, get_time_from_key, handle_paged_events, min_max_time,
-    paged_events_in_cluster,
+    check_agent_id, endpoint_header::EndpointHeader, events_vec_in_cluster, get_peekable_iter,
+    get_time_from_key, handle_paged_events, min_max_time, paged_events_in_cluster,
 };
 use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
@@ -68,7 +67,7 @@ use crate::graphql::client::{
     },
 };
 use crate::graphql::{StringNumberU32, StringNumberU64};
-use crate::storage::{Database, FilteredIter, KeyExtractor};
+use crate::storage::{Database, KeyExtractor};
 
 #[derive(Default)]
 pub(super) struct SysmonQuery;
@@ -1790,14 +1789,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.process_create_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<ProcessCreate>(&exist_data, filter))
+            Ok(super::search_times::<ProcessCreate>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -1816,17 +1811,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.file_create_time_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<FileCreationTimeChanged>(
-                &exist_data,
-                filter,
-            ))
+            Ok(super::search_times::<FileCreationTimeChanged>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -1846,17 +1834,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.network_connect_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<NetworkConnection>(
-                &exist_data,
-                filter,
-            ))
+            Ok(super::search_times::<NetworkConnection>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -1875,17 +1856,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.process_terminate_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<ProcessTerminated>(
-                &exist_data,
-                filter,
-            ))
+            Ok(super::search_times::<ProcessTerminated>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -1904,14 +1878,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.image_load_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<ImageLoaded>(&exist_data, filter))
+            Ok(super::search_times::<ImageLoaded>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -1930,14 +1900,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.file_create_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<FileCreate>(&exist_data, filter))
+            Ok(super::search_times::<FileCreate>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -1957,14 +1923,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.registry_value_set_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<RegistryValueSet>(&exist_data, filter))
+            Ok(super::search_times::<RegistryValueSet>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -1983,17 +1945,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.registry_key_rename_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<RegistryKeyValueRename>(
-                &exist_data,
-                filter,
-            ))
+            Ok(super::search_times::<RegistryKeyValueRename>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2012,17 +1967,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.file_create_stream_hash_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<FileCreateStreamHash>(
-                &exist_data,
-                filter,
-            ))
+            Ok(super::search_times::<FileCreateStreamHash>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -2042,14 +1990,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.pipe_event_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<PipeEvent>(&exist_data, filter))
+            Ok(super::search_times::<PipeEvent>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2068,14 +2012,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.dns_query_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<DnsEvent>(&exist_data, filter))
+            Ok(super::search_times::<DnsEvent>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2094,14 +2034,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.file_delete_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<FileDelete>(&exist_data, filter))
+            Ok(super::search_times::<FileDelete>(&store, filter).await)
         };
 
         events_vec_in_cluster!(
@@ -2121,14 +2057,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.process_tamper_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<ProcessTampering>(&exist_data, filter))
+            Ok(super::search_times::<ProcessTampering>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2147,17 +2079,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.file_delete_detected_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<FileDeleteDetected>(
-                &exist_data,
-                filter,
-            ))
+            Ok(super::search_times::<FileDeleteDetected>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2392,14 +2317,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.driver_load_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<DriverLoad>(&exist_data, filter))
+            Ok(super::search_times::<DriverLoad>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2418,14 +2339,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.sysmon_error_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<SysmonError>(&exist_data, filter))
+            Ok(super::search_times::<SysmonError>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2444,17 +2361,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.sysmon_config_change_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<SysmonConfigChange>(
-                &exist_data,
-                filter,
-            ))
+            Ok(super::search_times::<SysmonConfigChange>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2473,17 +2383,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.sysmon_service_state_change_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<SysmonServiceStateChange>(
-                &exist_data,
-                filter,
-            ))
+            Ok(super::search_times::<SysmonServiceStateChange>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2502,17 +2405,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.create_remote_thread_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<CreateRemoteThread>(
-                &exist_data,
-                filter,
-            ))
+            Ok(super::search_times::<CreateRemoteThread>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2531,14 +2427,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.raw_access_read_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<RawAccessRead>(&exist_data, filter))
+            Ok(super::search_times::<RawAccessRead>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2557,14 +2449,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.process_access_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<ProcessAccess>(&exist_data, filter))
+            Ok(super::search_times::<ProcessAccess>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2583,17 +2471,10 @@ impl SysmonQuery {
         ctx: &Context<'_>,
         filter: SearchFilter,
     ) -> Result<Vec<DateTime>> {
-        let handler = |ctx: &Context<'_>, filter: &SearchFilter| {
+        let handler = async |ctx: &Context<'_>, filter: &SearchFilter| {
             let db = ctx.data::<Database>()?;
             let store = db.registry_object_add_del_store()?;
-            let exist_data = store
-                .batched_multi_get_from_ts(&filter.sensor, &filter.times)
-                .into_iter()
-                .collect::<BTreeSet<(DateTime, Vec<u8>)>>();
-            Ok(collect_exist_times::<RegistryObjectAddDel>(
-                &exist_data,
-                filter,
-            ))
+            Ok(super::search_times::<RegistryObjectAddDel>(&store, filter).await)
         };
         events_vec_in_cluster!(
             ctx,
@@ -2645,7 +2526,7 @@ async fn handle_sysmon_events(
     last: Option<i32>,
 ) -> Result<Connection<String, SysmonEvents>> {
     let db = ctx.data::<Database>()?;
-    query(
+    Box::pin(query(
         after,
         before,
         first,
@@ -2658,7 +2539,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (file_create_time_iter, _) = get_peekable_iter(
                 &db.file_create_time_store()?,
@@ -2667,7 +2549,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (network_connect_iter, _) = get_peekable_iter(
                 &db.network_connect_store()?,
@@ -2676,7 +2559,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (process_terminate_iter, _) = get_peekable_iter(
                 &db.process_terminate_store()?,
@@ -2685,7 +2569,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (image_load_iter, _) = get_peekable_iter(
                 &db.image_load_store()?,
@@ -2694,7 +2579,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (file_create_iter, _) = get_peekable_iter(
                 &db.file_create_store()?,
@@ -2703,7 +2589,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (registry_value_set_iter, _) = get_peekable_iter(
                 &db.registry_value_set_store()?,
@@ -2712,7 +2599,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (registry_key_rename_iter, _) = get_peekable_iter(
                 &db.registry_key_rename_store()?,
@@ -2721,7 +2609,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (file_create_stream_hash_iter, _) = get_peekable_iter(
                 &db.file_create_stream_hash_store()?,
@@ -2730,7 +2619,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (pipe_event_iter, _) = get_peekable_iter(
                 &db.pipe_event_store()?,
@@ -2739,7 +2629,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (dns_query_iter, _) = get_peekable_iter(
                 &db.dns_query_store()?,
@@ -2748,7 +2639,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (file_delete_iter, _) = get_peekable_iter(
                 &db.file_delete_store()?,
@@ -2757,7 +2649,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (process_tamper_iter, _) = get_peekable_iter(
                 &db.process_tamper_store()?,
@@ -2766,7 +2659,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (file_delete_detected_iter, _) = get_peekable_iter(
                 &db.file_delete_detected_store()?,
@@ -2775,7 +2669,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (driver_load_iter, _) = get_peekable_iter(
                 &db.driver_load_store()?,
@@ -2784,7 +2679,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (sysmon_service_state_change_iter, _) = get_peekable_iter(
                 &db.sysmon_service_state_change_store()?,
@@ -2793,7 +2689,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (sysmon_config_change_iter, _) = get_peekable_iter(
                 &db.sysmon_config_change_store()?,
@@ -2802,7 +2699,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (sysmon_error_iter, _) = get_peekable_iter(
                 &db.sysmon_error_store()?,
@@ -2811,7 +2709,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (create_remote_thread_iter, _) = get_peekable_iter(
                 &db.create_remote_thread_store()?,
@@ -2820,7 +2719,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (raw_access_read_iter, _) = get_peekable_iter(
                 &db.raw_access_read_store()?,
@@ -2829,7 +2729,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (process_access_iter, _) = get_peekable_iter(
                 &db.process_access_store()?,
@@ -2838,7 +2739,8 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let (registry_object_add_del_iter, _) = get_peekable_iter(
                 &db.registry_object_add_del_store()?,
@@ -2847,14 +2749,15 @@ async fn handle_sysmon_events(
                 before.as_deref(),
                 first,
                 last,
-            )?;
+            )
+            .await?;
 
             let mut is_forward: bool = true;
             if before.is_some() || last.is_some() {
                 is_forward = false;
             }
 
-            sysmon_connection(
+            Box::pin(sysmon_connection(
                 process_create_iter,
                 file_create_time_iter,
                 network_connect_iter,
@@ -2881,9 +2784,10 @@ async fn handle_sysmon_events(
                 is_forward,
                 after.is_some(),
                 before.is_some(),
-            )
+            ))
+            .await
         },
-    )
+    ))
     .await
 }
 
@@ -2893,34 +2797,60 @@ fn merged_read_error(error: &rocksdb::Error) -> async_graphql::Error {
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn sysmon_connection(
-    mut process_create_iter: Peekable<FilteredIter<ProcessCreate, SysmonEventFilter>>,
-    mut file_create_time_iter: Peekable<FilteredIter<FileCreationTimeChanged, SysmonEventFilter>>,
-    mut network_connect_iter: Peekable<FilteredIter<NetworkConnection, SysmonEventFilter>>,
-    mut process_terminate_iter: Peekable<FilteredIter<ProcessTerminated, SysmonEventFilter>>,
-    mut image_load_iter: Peekable<FilteredIter<ImageLoaded, SysmonEventFilter>>,
-    mut file_create_iter: Peekable<FilteredIter<FileCreate, SysmonEventFilter>>,
-    mut registry_value_set_iter: Peekable<FilteredIter<RegistryValueSet, SysmonEventFilter>>,
-    mut registry_key_rename_iter: Peekable<FilteredIter<RegistryKeyValueRename, SysmonEventFilter>>,
-    mut file_create_stream_hash_iter: Peekable<
-        FilteredIter<FileCreateStreamHash, SysmonEventFilter>,
+async fn sysmon_connection(
+    mut process_create_iter: super::read::FilteredRows<'_, ProcessCreate, SysmonEventFilter>,
+    mut file_create_time_iter: super::read::FilteredRows<
+        '_,
+        FileCreationTimeChanged,
+        SysmonEventFilter,
     >,
-    mut pipe_event_iter: Peekable<FilteredIter<PipeEvent, SysmonEventFilter>>,
-    mut dns_query_iter: Peekable<FilteredIter<DnsEvent, SysmonEventFilter>>,
-    mut file_delete_iter: Peekable<FilteredIter<FileDelete, SysmonEventFilter>>,
-    mut process_tamper_iter: Peekable<FilteredIter<ProcessTampering, SysmonEventFilter>>,
-    mut file_delete_detected_iter: Peekable<FilteredIter<FileDeleteDetected, SysmonEventFilter>>,
-    mut driver_load_iter: Peekable<FilteredIter<DriverLoad, SysmonEventFilter>>,
-    mut sysmon_error_iter: Peekable<FilteredIter<SysmonError, SysmonEventFilter>>,
-    mut sysmon_config_change_iter: Peekable<FilteredIter<SysmonConfigChange, SysmonEventFilter>>,
-    mut sysmon_service_state_change_iter: Peekable<
-        FilteredIter<SysmonServiceStateChange, SysmonEventFilter>,
+    mut network_connect_iter: super::read::FilteredRows<'_, NetworkConnection, SysmonEventFilter>,
+    mut process_terminate_iter: super::read::FilteredRows<'_, ProcessTerminated, SysmonEventFilter>,
+    mut image_load_iter: super::read::FilteredRows<'_, ImageLoaded, SysmonEventFilter>,
+    mut file_create_iter: super::read::FilteredRows<'_, FileCreate, SysmonEventFilter>,
+    mut registry_value_set_iter: super::read::FilteredRows<'_, RegistryValueSet, SysmonEventFilter>,
+    mut registry_key_rename_iter: super::read::FilteredRows<
+        '_,
+        RegistryKeyValueRename,
+        SysmonEventFilter,
     >,
-    mut create_remote_thread_iter: Peekable<FilteredIter<CreateRemoteThread, SysmonEventFilter>>,
-    mut raw_access_read_iter: Peekable<FilteredIter<RawAccessRead, SysmonEventFilter>>,
-    mut process_access_iter: Peekable<FilteredIter<ProcessAccess, SysmonEventFilter>>,
-    mut registry_object_add_del_iter: Peekable<
-        FilteredIter<RegistryObjectAddDel, SysmonEventFilter>,
+    mut file_create_stream_hash_iter: super::read::FilteredRows<
+        '_,
+        FileCreateStreamHash,
+        SysmonEventFilter,
+    >,
+    mut pipe_event_iter: super::read::FilteredRows<'_, PipeEvent, SysmonEventFilter>,
+    mut dns_query_iter: super::read::FilteredRows<'_, DnsEvent, SysmonEventFilter>,
+    mut file_delete_iter: super::read::FilteredRows<'_, FileDelete, SysmonEventFilter>,
+    mut process_tamper_iter: super::read::FilteredRows<'_, ProcessTampering, SysmonEventFilter>,
+    mut file_delete_detected_iter: super::read::FilteredRows<
+        '_,
+        FileDeleteDetected,
+        SysmonEventFilter,
+    >,
+    mut driver_load_iter: super::read::FilteredRows<'_, DriverLoad, SysmonEventFilter>,
+    mut sysmon_error_iter: super::read::FilteredRows<'_, SysmonError, SysmonEventFilter>,
+    mut sysmon_config_change_iter: super::read::FilteredRows<
+        '_,
+        SysmonConfigChange,
+        SysmonEventFilter,
+    >,
+    mut sysmon_service_state_change_iter: super::read::FilteredRows<
+        '_,
+        SysmonServiceStateChange,
+        SysmonEventFilter,
+    >,
+    mut create_remote_thread_iter: super::read::FilteredRows<
+        '_,
+        CreateRemoteThread,
+        SysmonEventFilter,
+    >,
+    mut raw_access_read_iter: super::read::FilteredRows<'_, RawAccessRead, SysmonEventFilter>,
+    mut process_access_iter: super::read::FilteredRows<'_, ProcessAccess, SysmonEventFilter>,
+    mut registry_object_add_del_iter: super::read::FilteredRows<
+        '_,
+        RegistryObjectAddDel,
+        SysmonEventFilter,
     >,
     size: usize,
     is_forward: bool,
@@ -2935,90 +2865,112 @@ fn sysmon_connection(
 
     let mut process_create_data = process_create_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut file_create_time_data = file_create_time_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut network_connect_data = network_connect_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut process_terminate_data = process_terminate_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut image_load_data = image_load_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut file_create_data = file_create_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut registry_value_set_data = registry_value_set_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut registry_key_rename_data = registry_key_rename_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut file_create_stream_hash_data = file_create_stream_hash_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut pipe_event_data = pipe_event_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut dns_query_data = dns_query_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut file_delete_data = file_delete_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut process_tamper_data = process_tamper_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut file_delete_detected_data = file_delete_detected_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut driver_load_data = driver_load_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut sysmon_error_data = sysmon_error_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut sysmon_config_change_data = sysmon_config_change_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut sysmon_service_state_change_data = sysmon_service_state_change_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut create_remote_thread_data = create_remote_thread_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut raw_access_read_data = raw_access_read_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut process_access_data = process_access_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
     let mut registry_object_add_del_data = registry_object_add_del_iter
         .next()
+        .await
         .transpose()
         .map_err(|error| merged_read_error(&error))?;
 
@@ -3273,6 +3225,7 @@ fn sysmon_connection(
                     ));
                     process_create_data = process_create_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3287,6 +3240,7 @@ fn sysmon_connection(
                     ));
                     file_create_time_data = file_create_time_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3301,6 +3255,7 @@ fn sysmon_connection(
                     ));
                     network_connect_data = network_connect_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3315,6 +3270,7 @@ fn sysmon_connection(
                     ));
                     process_terminate_data = process_terminate_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3329,6 +3285,7 @@ fn sysmon_connection(
                     ));
                     image_load_data = image_load_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3343,6 +3300,7 @@ fn sysmon_connection(
                     ));
                     file_create_data = file_create_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3357,6 +3315,7 @@ fn sysmon_connection(
                     ));
                     registry_value_set_data = registry_value_set_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3371,6 +3330,7 @@ fn sysmon_connection(
                     ));
                     registry_key_rename_data = registry_key_rename_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3387,6 +3347,7 @@ fn sysmon_connection(
                     ));
                     file_create_stream_hash_data = file_create_stream_hash_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3399,6 +3360,7 @@ fn sysmon_connection(
                     ));
                     pipe_event_data = pipe_event_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3411,6 +3373,7 @@ fn sysmon_connection(
                     ));
                     dns_query_data = dns_query_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3425,6 +3388,7 @@ fn sysmon_connection(
                     ));
                     file_delete_data = file_delete_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3439,6 +3403,7 @@ fn sysmon_connection(
                     ));
                     process_tamper_data = process_tamper_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3453,6 +3418,7 @@ fn sysmon_connection(
                     ));
                     file_delete_detected_data = file_delete_detected_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3467,6 +3433,7 @@ fn sysmon_connection(
                     ));
                     driver_load_data = driver_load_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3483,6 +3450,7 @@ fn sysmon_connection(
                     ));
                     sysmon_service_state_change_data = sysmon_service_state_change_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3497,6 +3465,7 @@ fn sysmon_connection(
                     ));
                     sysmon_config_change_data = sysmon_config_change_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3511,6 +3480,7 @@ fn sysmon_connection(
                     ));
                     sysmon_error_data = sysmon_error_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3525,6 +3495,7 @@ fn sysmon_connection(
                     ));
                     create_remote_thread_data = create_remote_thread_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3539,6 +3510,7 @@ fn sysmon_connection(
                     ));
                     raw_access_read_data = raw_access_read_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3553,6 +3525,7 @@ fn sysmon_connection(
                     ));
                     process_access_data = process_access_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
@@ -3569,6 +3542,7 @@ fn sysmon_connection(
                     ));
                     registry_object_add_del_data = registry_object_add_del_iter
                         .next()
+                        .await
                         .transpose()
                         .map_err(|error| merged_read_error(&error))?;
                 }
