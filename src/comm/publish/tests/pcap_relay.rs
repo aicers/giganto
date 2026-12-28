@@ -360,6 +360,67 @@ impl Drop for PacketSensor {
     }
 }
 
+#[tokio::test]
+#[serial_test::serial(publish_cluster)]
+async fn malformed_node_requests_are_refused_without_preventing_subsequent_requests() {
+    use giganto_client::publish::range::StoringNodePcapRequest;
+
+    init_crypto();
+    let sensors = new_pcap_sensors();
+    let mut sensor = PacketSensor::attach(&sensors, OWN_SENSOR, Answer::Accept).await;
+    let node = Node::start(&NODE1, Ipv4Addr::LOCALHOST.into(), sensors);
+    let peer = node.connect_as(TestNode::Node2).await;
+    let filter = build_filter_for_sensor(OWN_SENSOR, 10, 20);
+    for code in [
+        MessageCode::PcapToRecordingNode,
+        MessageCode::PcapToStoringNode,
+    ] {
+        let (mut send, mut recv) = peer.conn.open_bi().await.unwrap();
+        // A complete frame with a body that cannot decode as either request.
+        send_range_data_request(&mut send, code, [255_u8; 4])
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        let error = tokio::time::timeout(TIMEOUT, recv_ack_response(&mut recv))
+            .await
+            .unwrap()
+            .expect_err("a malformed node request must be refused");
+        assert!(
+            error.to_string().contains("decoding node PCAP request"),
+            "{code:?}: {error}"
+        );
+
+        let request = SensorPcapRequest {
+            filter: filter.clone(),
+            on_behalf: code == MessageCode::PcapToStoringNode,
+            compare_vlans: code == MessageCode::PcapToStoringNode,
+        };
+        let (mut send, mut recv) = peer.conn.open_bi().await.unwrap();
+        if code == MessageCode::PcapToRecordingNode {
+            send_range_data_request(&mut send, code, &filter).await
+        } else {
+            send_range_data_request(
+                &mut send,
+                code,
+                StoringNodePcapRequest {
+                    storing_sensor: OWN_SENSOR.into(),
+                    request: request.clone(),
+                },
+            )
+            .await
+        }
+        .unwrap();
+        tokio::time::timeout(TIMEOUT, recv_ack_response(&mut recv))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sensor.next().await, request);
+    }
+    peer.close(b"done").await;
+    node.shutdown().await;
+    assert!(sensor.rx.try_recv().is_err());
+}
+
 async fn wait_for_completion(logs: &LogCapture, sensor: &str, start: i64) {
     let expected = format!("Finished PCAP recording sensor {sensor} at {start}");
     tokio::time::timeout(StdDuration::from_secs(15), async {
@@ -747,6 +808,178 @@ async fn a_disconnected_recording_sensor_is_handled_both_locally_and_by_its_peer
         }
         assert!(sensor.rx.try_recv().is_err());
     }
+    engine.close(b"done").await;
+    first.shutdown().await;
+    second.shutdown().await;
+}
+
+#[tokio::test]
+#[serial_test::serial(publish_cluster)]
+async fn a_storing_node_stops_waiting_for_a_silent_sensor_on_shutdown() {
+    init_crypto();
+    for form in REQUEST_FORMS {
+        let sensors = new_pcap_sensors();
+        let mut sensor = PacketSensor::attach(&sensors, PEER_SENSOR, Answer::Silent).await;
+        let (first, second) = start_two_nodes(new_pcap_sensors(), sensors).await;
+        announce(
+            &first,
+            OWN_SENSOR,
+            PacketSources::Groups(vec![vec![PEER_SENSOR.into()]]),
+            &[],
+        );
+        let mut engine = first.connect_as(TestNode::Reconverge).await;
+        let filter = build_filter_for_sensor(OWN_SENSOR, 10, 20);
+        form.send(&mut engine, vec![filter.clone()]).await;
+        assert_eq!(sensor.next().await.filter, filter);
+        tokio::time::timeout(StdDuration::from_secs(3), second.shutdown())
+            .await
+            .expect(
+                "shutdown must cancel the storing-node exchange before its ten-second deadline",
+            );
+        engine.close(b"done").await;
+        first.shutdown().await;
+    }
+}
+
+// Keep the real routing, ingest and packet query assertions in one scenario.
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+#[serial_test::serial(publish_cluster)]
+async fn duplicate_returns_from_two_handling_nodes_are_queryable_by_recording_sensor() {
+    use giganto_client::{
+        RawEventKind,
+        frame::send_raw,
+        ingest::{Packet, receive_ack_timestamp, send_record_header},
+    };
+
+    init_crypto();
+    let certs = bootroot_cluster_certs(TestNode::Reconverge);
+    let (_, storing) = crate::server::service_fqdn_from_cert(&certs.certs).unwrap();
+    let sensors = new_pcap_sensors();
+    let mut sensor = PacketSensor::attach(&sensors, &storing, Answer::Accept).await;
+    let (first, second) = start_two_nodes(sensors, new_pcap_sensors()).await;
+    second.hold_in_charge(&NODE1, first.addr, &storing).await;
+    for node in [&first, &second] {
+        announce(
+            node,
+            PEER_SENSOR,
+            PacketSources::Groups(vec![vec![storing.clone()]]),
+            &[&capture_origin().input_port],
+        );
+    }
+
+    let server_certs = NODE1.build_certs();
+    let bound = crate::comm::ingest::Server::new(
+        SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0),
+        &server_certs,
+    )
+    .bind()
+    .unwrap();
+    let ingest_addr = bound.local_addr();
+    let token = CancellationToken::new();
+    let ingest_task = tokio::spawn(bound.run(
+        first.db.clone(),
+        new_pcap_sensors(),
+        crate::comm::new_ingest_sensors(&first.db),
+        crate::comm::new_runtime_ingest_sensors(),
+        new_stream_direct_channels(),
+        None,
+        1,
+        build_test_tls_watch(&server_certs),
+        token.clone(),
+        StdDuration::from_secs(1),
+    ));
+    let mut endpoint = Endpoint::client(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0)).unwrap();
+    endpoint.set_default_client_config(config_client(&certs).unwrap());
+    let ingest = endpoint
+        .connect(ingest_addr, NODE1.server_name())
+        .unwrap()
+        .await
+        .unwrap();
+    client_handshake(&ingest, env!("CARGO_PKG_VERSION"))
+        .await
+        .unwrap();
+    let (mut send, mut recv) = ingest.open_bi().await.unwrap();
+    send_record_header(&mut send, RawEventKind::Packet)
+        .await
+        .unwrap();
+    let schema = async_graphql::Schema::build(
+        crate::graphql::Query::default(),
+        async_graphql::EmptyMutation,
+        async_graphql::EmptySubscription,
+    )
+    .data(first.db.clone())
+    .finish();
+    let mut engine = first.connect_as(TestNode::Reconverge).await;
+    for (index, form) in REQUEST_FORMS.into_iter().enumerate() {
+        let timestamp = 1_674_172_800_000_000_000 + i64::try_from(index).unwrap();
+        let filter = PcapFilter {
+            origin: Some(capture_origin()),
+            ..build_filter_for_sensor(PEER_SENSOR, timestamp, timestamp + 10)
+        };
+        form.send(&mut engine, vec![filter.clone()]).await;
+        for _ in 0..2 {
+            let request = sensor.next().await;
+            assert_eq!(request.filter, filter);
+            assert!(request.on_behalf);
+            assert!(request.compare_vlans);
+            // Both handling nodes ask the same storing sensor, which returns
+            // identical packets each time, including a timestamp collision.
+            let records: Vec<_> = [vec![1], vec![2]]
+                .into_iter()
+                .map(|packet| {
+                    (
+                        request.filter.start_time,
+                        bincode::serialize(&Packet {
+                            requested_sensor: request.filter.sensor.clone(),
+                            packet_timestamp: timestamp,
+                            packet,
+                        })
+                        .unwrap(),
+                    )
+                })
+                .collect();
+            send_raw(&mut send, &bincode::serialize(&records).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                tokio::time::timeout(TIMEOUT, receive_ack_timestamp(&mut recv))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                timestamp
+            );
+        }
+        for (requested, expected) in [
+            (
+                PEER_SENSOR,
+                serde_json::json!([{"node":{"packet":"AQ=="}}, {"node":{"packet":"Ag=="}}]),
+            ),
+            (ORPHAN_SENSOR, serde_json::json!([])),
+        ] {
+            let response = schema
+                .execute(format!(
+                    "{{packets(localOnly:true, first:10, filter:{{sensor:{storing:?}, requestedSensor:{requested:?}, requestTime:{:?}}}) {{edges {{node {{packet}}}}}}}}",
+                    DateTime::from_timestamp_nanos(timestamp).to_string()
+                ))
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(
+                response.data.into_json().unwrap(),
+                serde_json::json!({"packets":{"edges":expected}})
+            );
+        }
+    }
+    send.finish().unwrap();
+    endpoint.close(0_u32.into(), b"done");
+    endpoint.wait_idle().await;
+    token.cancel();
+    tokio::time::timeout(TIMEOUT, ingest_task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    drop(schema);
     engine.close(b"done").await;
     first.shutdown().await;
     second.shutdown().await;

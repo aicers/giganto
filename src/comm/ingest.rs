@@ -1332,13 +1332,33 @@ async fn store_packet_source_announcement(
     sensor: &str,
     token: &CancellationToken,
 ) -> Result<()> {
-    let store = async {
-        let result = match receive_packet_source_announcement(&mut recv).await {
-            Ok(announcement) => db.store_packet_sources(sensor, &announcement),
-            Err(error) => {
-                Err(anyhow!(error).context(format!("reading packet sources of {sensor}")))
+    let Some(received) = token
+        .run_until_cancelled(receive_packet_source_announcement(&mut recv))
+        .await
+    else {
+        return Ok(());
+    };
+    let result = match received {
+        Ok(announcement) => {
+            let db = db.clone();
+            let target = sensor.to_owned();
+            // The synchronous write protects an acknowledged announcement from
+            // crashes. Await the worker even on cancellation so shutdown cannot
+            // close the database while it is still writing.
+            match tokio::task::spawn_blocking(move || {
+                db.store_packet_sources(&target, &announcement)
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    Err(anyhow!(error).context(format!("joining packet source write for {sensor}")))
+                }
             }
-        };
+        }
+        Err(error) => Err(anyhow!(error).context(format!("reading packet sources of {sensor}"))),
+    };
+    let answer = async {
         let mut buf = Vec::new();
         match result {
             Ok(()) => giganto_client::publish::send_ok(&mut send, &mut buf, ()).await,
@@ -1350,7 +1370,7 @@ async fn store_packet_source_announcement(
         Ok(())
     };
     // Dropping an incomplete exchange leaves the sensor without an acknowledgement.
-    token.run_until_cancelled(store).await.unwrap_or(Ok(()))
+    token.run_until_cancelled(answer).await.unwrap_or(Ok(()))
 }
 
 /// Receives one raw frame, handing `recv` and `buf` back to the caller.

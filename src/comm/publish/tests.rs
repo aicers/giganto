@@ -1011,7 +1011,7 @@ mod fixtures {
                 if let Ok(request) =
                     giganto_client::publish::pcap_extract_response(send, recv).await
                 {
-                    // Giganto asks only the sensor that recorded the session.
+                    // These fixtures have no announcement, so the recording sensor is asked.
                     assert!(!request.on_behalf);
                     assert!(!request.compare_vlans);
                     let _ = filter_tx.send(request.filter);
@@ -8009,8 +8009,8 @@ async fn request_pcap_extract() {
     harness.shutdown().await;
 }
 
-/// The two PCAP requests between nodes are answered with an error, and no
-/// sensor is asked for packets.
+/// A client without a peer certificate receives an error for either node
+/// request, and no sensor is asked for packets.
 #[tokio::test]
 async fn pcap_requests_for_recording_and_storing_nodes_are_refused() {
     use giganto_client::publish::range::StoringNodePcapRequest;
