@@ -590,7 +590,7 @@ CSV에서는 클라이언트 형식대로 `logins`, `omitted_logins` 앞에 옵�
 | --- | --- | --- |
 | `command` | `Int!` | 명령 번호. 암호화로 가려지면 65535 |
 | `fid` | `String!` | 파일 ID. 파일에 관한 레코드가 아니면 모두 0 |
-| `dialect` | `Int!` | 협상된 dialect. SMB1은 1, 버전 미상의 SMB2/3은 767, 그조차 모르면 0 |
+| `dialect` | `Int!` | 협상된 dialect. SMB1은 1, SMB2/3이지만 버전을 알 수 없으면 767 (0x02ff), 그조차 알 수 없으면 0 <!-- markdownlint-disable-line MD013 --> |
 | `status` | `StringNumberU32!` | NT 상태. 알 수 없으면 4294967295 |
 | `sessionId` | `StringNumberU64!` | 세션 ID. 알 수 없으면 0 |
 | `treeId` | `StringNumberU32!` | 트리 연결 ID. 알 수 없으면 0 |
@@ -619,8 +619,11 @@ CSV에서는 클라이언트 형식대로 `logins`, `omitted_logins` 앞에 옵�
 - `readBytes`, `writeBytes`는 이 레코드 동안의 값이며 named pipe로 주고받은
   데이터를 포함합니다. `writeBytes`는 서버 안에서 파일로 복사된 데이터도 포함합니다.
 - `deleted`는 열 때 지정한 delete-on-close를 포함합니다.
-- 같은 열린 파일의 후속 레코드는 `continued`가 true입니다. `fileSize`,
-  `createOptions`, `fileAttributes`를 반복하고, 오프셋, 설정 길이, 이름 대체 여부와
+- `continued`는 새로 열린 파일이나 새 로그온을 시작하는 레코드가 아니라는
+  뜻입니다. 파일의 경우 센서가 열기를 보지 못했거나 더 이상 기억하지 못할 때,
+  또는 끊긴 연결 이후 파일을 재개하는 열기가 수락되었을 때도 true입니다.
+  같은 열린 파일의 후속 레코드도 true입니다. `fileSize`, `createOptions`,
+  `fileAttributes`를 반복하고, `minWriteOffset`, `setFileSize`, `renameReplaces`와
   바이트 수는 해당 레코드만의 값입니다. 세션 설정에서는 새 성공 로그온이 아니라는
   뜻입니다. 거부된 세션 설정은 이 값과 관계없이 독립된 시도입니다.
 - `previousSessionId`는 이 세션 설정이 대체하는 끊긴 세션의 ID입니다.
@@ -640,27 +643,25 @@ JSON 내보내기는 `fid`와 `server_guid`를 GraphQL과 같은 텍스트로, �
 
 | 필드 | 타입 | 의미와 알 수 없을 때의 값 |
 | --- | --- | --- |
-| `minWriteOffset` | `StringNumberU64!` | 아래 설명 참조 |
-| `setFileSize` | `StringNumberU64!` | 아래 설명 참조 |
-| `renameReplaces` | `Boolean!` | 아래 설명 참조 |
-| `createOptions` | `StringNumberU32!` | 아래 설명 참조 |
-| `fileAttributes` | `StringNumberU32!` | 열기 응답의 디렉터리 등 파일 속성. 미상: 0 |
-| `serverFlags` | `StringNumberU32!` | 아래 설명 참조 |
+| `minWriteOffset` | `StringNumberU64!` | 이 레코드에서 수락된 요청이 쓴 최저 파일 오프셋. 알 수 없거나 없으면 18446744073709551615 <!-- markdownlint-disable-line MD013 --> |
+| `setFileSize` | `StringNumberU64!` | 이 레코드에서 수락된 요청이 설정한 최소 파일 길이. 알 수 없거나 없으면 18446744073709551615 <!-- markdownlint-disable-line MD013 --> |
+| `renameReplaces` | `Boolean!` | 수락된 이름 변경이 새 이름의 기존 파일 대체를 요청했는지 여부. 알 수 없거나 없으면 false <!-- markdownlint-disable-line MD013 --> |
+| `createOptions` | `StringNumberU32!` | 열기에서 요청한 옵션. 알 수 없으면 0 |
+| `fileAttributes` | `StringNumberU32!` | 열기 응답이 보고한 디렉터리 등의 파일 속성. 알 수 없으면 0 |
+| `serverFlags` | `StringNumberU32!` | 세션 설정 응답의 SessionFlags 또는 트리 연결 응답의 ShareFlags. 그 밖에는 0. 알 수 없으면 0이며 실제 값이기도 함 <!-- markdownlint-disable-line MD013 --> |
 
-`minWriteOffset`: 수락된 쓰기의 최저 오프셋. 서버 내부 복사, 범위 0 채우기, 블록 복제를 포함하고 append는 제외.
-열기를 알 때 `fileSize` 미만이면 기존 내용 덮어쓰기. 미상: 18446744073709551615
+- `minWriteOffset`은 서버 내부에서 파일로 복사하기, 범위를 0으로 채우기, 블록
+  복제를 포함하고 append 요청은 제외합니다. 열기를 알고 있을 때 이 값이
+  `fileSize`보다 작으면 기존 내용을 덮어썼다는 뜻입니다.
+- `setFileSize`는 파일 끝을 설정하거나 파일을 줄이는 할당 크기를 설정한 경우를
+  포함합니다.
+- `renameReplaces`는 새 이름의 파일이 실제로 존재했는지는 나타내지 않습니다.
+- `createOptions`에는 디렉터리, 닫을 때 삭제, 백업 의도, 파일 ID로 열기 등이
+  포함됩니다.
+- `serverFlags`는 세션 설정이면 응답의 `SessionFlags`(게스트, 익명, 암호화 필수),
+  트리 연결이면 응답의 `ShareFlags`입니다.
 
-`setFileSize`: 수락된 요청이 파일 끝 또는 파일을 줄이는 할당 크기로 설정한 최소 파일 길이. 미상:
-18446744073709551615
-
-`renameReplaces`: 수락된 이름 변경이 새 이름의 기존 파일 대체를 요청했는지. 실제 존재 여부는 아님. 미상: false
-
-`createOptions`: 열기에서 요청한 디렉터리, 닫을 때 삭제, 백업 의도, 파일 ID로 열기 등의 옵션. 미상: 0
-
-`serverFlags`: 세션 설정 응답의 SessionFlags(게스트, 익명, 암호화 필수), 트리 연결 응답의 ShareFlags. 그
-밖에는 0. 미상: 0이며 실제 값이기도 함
-
-SMB1과 암호화 트래픽은 여섯 필드가 모두 미상 값입니다. JSON은 기존 키 뒤,
+SMB1과 암호화 트래픽은 여섯 필드가 모두 알 수 없을 때의 값입니다. JSON은 기존 키 뒤,
 수집 지점 세 키 앞에 `min_write_offset`, `set_file_size`, `rename_replaces`,
 `create_options`, `file_attributes`, `server_flags`를 순서대로 둡니다. 숫자는 JSON
 숫자이고 `rename_replaces`는 불리언입니다. CSV와 publish 범위 응답의 행은
@@ -678,16 +679,16 @@ SMB 파이프 안에서는 연결마다가 아니라 열린 파이프마다 하�
 
 | 필드 | 타입 | 의미와 알 수 없을 때의 값 |
 | --- | --- | --- |
-| `pipe` | `String!` | 아래 설명 참조 |
-| `sessionId` | `StringNumberU64!` | 파이프를 연 SMB 세션. SmbRawEvent와 같음. 미상: 0 |
-| `fid` | `String!` | 파이프의 SMB2 파일 ID. 모두 0이 아니면 `pipe`가 비어도 파이프 레코드. 미상: 모두 0 |
-| `serverGuid` | `String!` | 아래 설명 참조 |
+| `pipe` | `String!` | 열기 요청의 SMB named pipe 이름. 호스트 이름을 포함할 수 있음. 알 수 없거나 열기를 못 보았으면 빈 문자열 <!-- markdownlint-disable-line MD013 --> |
+| `sessionId` | `StringNumberU64!` | 파이프를 연 SMB 세션. SmbRawEvent와 같음. 알 수 없으면 0 |
+| `fid` | `String!` | 파이프의 SMB2 파일 ID. 알 수 없으면 모두 0 |
+| `serverGuid` | `String!` | SMB 서버 GUID. SmbRawEvent와 같음. 알 수 없거나 협상을 못 보았으면 모두 0 <!-- markdownlint-disable-line MD013 --> |
 
-`pipe`: 열기 요청의 SMB named pipe 이름. 호스트 이름을 포함할 수 있음. 미상 또는 열기를 못 보았으면 빈 문자열
+`fid`가 모두 0인 값이 아니면 `pipe`가 비어 있어도 파이프 안의 레코드입니다.
 
-`serverGuid`: SMB 서버 GUID. SmbRawEvent와 같음. 미상 또는 협상을 못 보았으면 모두 0
-
-직접 TCP이면 네 필드는 모두 빈 문자열 또는 0입니다. `fid`와 `serverGuid`는 패킷
+직접 TCP이면 `startTime`은 세션 시작 시각이고, `duration`은 그 시각부터 연결의
+마지막 패킷까지의 나노초 단위 시간입니다. 새 필드 네 개는 모두 빈 문자열 또는
+0입니다. `fid`와 `serverGuid`는 패킷
 순서의 소문자 16진수 32자리입니다. JSON은 기존 키 뒤, 수집 지점 세 키 앞에
 `pipe`, `session_id`, `fid`, `server_guid`를 순서대로 둡니다. `session_id`는 JSON
 숫자이며 ID는 GraphQL과 같은 텍스트입니다. CSV와 publish 범위 응답의 행은

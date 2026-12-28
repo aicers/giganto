@@ -618,7 +618,7 @@ encrypted traffic of one session.
 | --- | --- | --- |
 | `command` | `Int!` | Command number, 65535 when encryption hides it |
 | `fid` | `String!` | File ID, all 0 when not about a file |
-| `dialect` | `Int!` | See below |
+| `dialect` | `Int!` | Negotiated dialect; 1 for SMB1, 767 (0x02ff) for SMB2/3 of unknown version, 0 if even that is unknown <!-- markdownlint-disable-line MD013 --> |
 | `status` | `StringNumberU32!` | NT status, 4294967295 when unknown |
 | `sessionId` | `StringNumberU64!` | Session ID, 0 when unknown |
 | `treeId` | `StringNumberU32!` | Tree connect ID, 0 when unknown |
@@ -630,16 +630,10 @@ encrypted traffic of one session.
 | `writeBytes` | `StringNumberU64!` | Bytes written, 0 when unknown |
 | `newFileName` | `String!` | New name after an accepted rename, else empty |
 | `deleted` | `Boolean!` | Whether a request to delete the file was accepted |
-| `encrypted` | `Boolean!` | See below |
+| `encrypted` | `Boolean!` | Whether SMB3 encryption or compression covering the command header hides the content; false when unknown <!-- markdownlint-disable-line MD013 --> |
 | `continued` | `Boolean!` | Whether the record starts nothing new |
 | `previousSessionId` | `StringNumberU64!` | Lost session replaced, 0 if none |
 | `serverGuid` | `String!` | GUID of the server, all 0 when unknown |
-
-`dialect`: Negotiated dialect, 1 for SMB1, 767 for SMB2/3 of unknown version, 0
-if even that is unknown
-
-`encrypted`: Whether SMB3 encryption or compression covering the command header
-hides the content
 
 - `command` is an SMB1 or SMB2 command number; `dialect` tells which.
 - `fid` is 32 lowercase hexadecimal digits: the 16 bytes in packet order. An SMB1
@@ -654,7 +648,10 @@ hides the content
   through a named pipe. `writeBytes` also includes data copied into the file
   inside the server.
 - `deleted` includes delete-on-close at the open.
-- A later record of the same open file has `continued: true`. It repeats
+- `continued` means the record does not start a newly opened file or a new logon.
+  For a file, it is also true when the sensor did not see the open or no longer
+  remembers it, or when an accepted open resumes a file after a lost connection.
+  A later record of the same open file has `continued: true`. It repeats
   `fileSize`, `createOptions` and `fileAttributes`, while `minWriteOffset`,
   `setFileSize`, `renameReplaces` and byte counts cover this record only. For
   session setup, true means it is not a new successful logon. A refused setup
@@ -678,33 +675,23 @@ with replacement is recorded like a rename.
 
 | Field | Type | Meaning and unknown value |
 | --- | --- | --- |
-| `minWriteOffset` | `StringNumberU64!` | See below |
-| `setFileSize` | `StringNumberU64!` | See below |
-| `renameReplaces` | `Boolean!` | See below |
-| `createOptions` | `StringNumberU32!` | See below |
-| `fileAttributes` | `StringNumberU32!` | See below |
-| `serverFlags` | `StringNumberU32!` | See below |
+| `minWriteOffset` | `StringNumberU64!` | Lowest file offset written by accepted requests in this record; 18446744073709551615 when unknown or none <!-- markdownlint-disable-line MD013 --> |
+| `setFileSize` | `StringNumberU64!` | Smallest file length set by accepted requests in this record; 18446744073709551615 when unknown or none <!-- markdownlint-disable-line MD013 --> |
+| `renameReplaces` | `Boolean!` | Whether the accepted rename requested replacement at the new name; false when unknown or none <!-- markdownlint-disable-line MD013 --> |
+| `createOptions` | `StringNumberU32!` | Options requested by the open; 0 when unknown <!-- markdownlint-disable-line MD013 --> |
+| `fileAttributes` | `StringNumberU32!` | File attributes reported by the open response, such as directory; 0 when unknown <!-- markdownlint-disable-line MD013 --> |
+| `serverFlags` | `StringNumberU32!` | Response SessionFlags for session setup or ShareFlags for tree connect; 0 otherwise or when unknown, also a real value <!-- markdownlint-disable-line MD013 --> |
 
-`minWriteOffset`: Lowest offset written by accepted requests, including
-server-side copies, zeroed ranges and cloned blocks, excluding append requests.
-With a known open, below `fileSize` means overwritten content. Unknown:
-18446744073709551615
-
-`setFileSize`: Smallest file length set by accepted requests, by end of file or
-an allocation size that shortens it. Unknown: 18446744073709551615
-
-`renameReplaces`: Whether the accepted rename asked to replace an existing file
-at the new name, without saying one existed. Unknown: false
-
-`createOptions`: Requested open options: directory, delete on close, backup
-intent, open by file ID. Unknown: 0
-
-`fileAttributes`: Attributes reported by the open response, such as directory.
-Unknown: 0
-
-`serverFlags`: Response SessionFlags for session setup (guest, anonymous,
-encryption required), ShareFlags for tree connect, 0 otherwise. Unknown: 0, also
-a real value
+- `minWriteOffset` includes server-side copies into the file, zeroed ranges and
+  cloned blocks, but excludes append requests. When the open is known, a value
+  below `fileSize` means that existing content was overwritten.
+- `setFileSize` covers setting the end of the file or an allocation size that
+  shortens it.
+- `renameReplaces` does not say that a file with the new name existed.
+- `createOptions` includes directory, delete on close, backup intent and open
+  by file ID.
+- `serverFlags` is the response's `SessionFlags` for session setup (guest,
+  anonymous, encryption required), or `ShareFlags` for tree connect.
 
 SMB1 and encrypted traffic have the unknown value in all six fields. JSON
 appends `min_write_offset`, `set_file_size`, `rename_replaces`, `create_options`,
@@ -725,23 +712,16 @@ connection; packet and byte counts are 0. A frame-byte filter with `min` above
 
 | Field | Type | Meaning and unknown value |
 | --- | --- | --- |
-| `pipe` | `String!` | See below |
-| `sessionId` | `StringNumberU64!` | See below |
-| `fid` | `String!` | See below |
-| `serverGuid` | `String!` | See below |
+| `pipe` | `String!` | SMB named pipe name from the open request, possibly including a host name; empty when unknown or the open was not seen <!-- markdownlint-disable-line MD013 --> |
+| `sessionId` | `StringNumberU64!` | SMB session that opened the pipe, as in SmbRawEvent; 0 when unknown <!-- markdownlint-disable-line MD013 --> |
+| `fid` | `String!` | SMB2 file ID of the pipe; all 0 when unknown |
+| `serverGuid` | `String!` | SMB server GUID, as in SmbRawEvent; all 0 when unknown or negotiation was not seen <!-- markdownlint-disable-line MD013 --> |
 
-`pipe`: SMB named pipe name in the open request, possibly including a host name.
-Unknown: empty, also when the open was not seen
+A `fid` that is not all 0 marks a record inside a pipe even when `pipe` is empty.
 
-`sessionId`: SMB session that opened the pipe, as in SmbRawEvent. Unknown: 0
-
-`fid`: SMB2 file ID of the pipe. Nonzero marks a pipe record even with empty
-`pipe`. Unknown: all 0
-
-`serverGuid`: SMB server GUID, as in SmbRawEvent. Unknown: all 0, also when
-negotiation was not seen
-
-All four are empty or 0 over direct TCP. `fid` and `serverGuid` are 32 lowercase
+For direct TCP, `startTime` is the session start time and `duration` runs from
+that time to the last packet of the connection, in nanoseconds. All four new
+fields are empty or 0 over direct TCP. `fid` and `serverGuid` are 32 lowercase
 hexadecimal digits in packet order. JSON appends `pipe`, `session_id`, `fid`,
 `server_guid` in this order before the three origin keys. `session_id` is a
 JSON number; the IDs have GraphQL's text form. CSV and publish range rows have

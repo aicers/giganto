@@ -1287,13 +1287,16 @@ struct DceRpcRawEvent {
     ///
     /// TCP is 6, UDP is 17.
     proto: u8,
-    /// The first DCE/RPC message in this record inside a pipe.
     /// Start Time
+    ///
+    /// The session start time for direct TCP. Inside an SMB pipe, the time of
+    /// the first DCE/RPC message in this record.
     start_time: DateTime,
     /// Duration
     ///
-    /// From the first to the last DCE/RPC message in this record inside a pipe,
-    /// in nanoseconds.
+    /// From `startTime` to the last packet of the connection for direct TCP,
+    /// in nanoseconds. Inside an SMB pipe, from the first to the last DCE/RPC
+    /// message in this record.
     duration: StringNumberI64,
     /// Packets Sent by Source; 0 inside an SMB pipe
     orig_pkts: StringNumberU64,
@@ -1937,6 +1940,9 @@ struct SmbRawEvent {
     encrypted: bool,
     /// Continued
     ///
+    /// Whether this record does not start a newly opened file or a new logon.
+    /// For a file, true also covers an open the sensor did not see or no longer
+    /// remembers, or an accepted open that resumes a file after a lost connection.
     /// A later record of the same open file has true. It repeats `fileSize`,
     /// `createOptions` and `fileAttributes`; `minWriteOffset`, `setFileSize`,
     /// `renameReplaces` and byte counts cover this record only. For session setup,

@@ -2,15 +2,11 @@
 //! clients against.
 
 /// Expands to a version requirement whose lower bound is `MAJOR.MINOR.0` of
-/// the crate's own version, or the release given, and whose exclusive upper
-/// bound is `MAJOR.(MINOR+1).0` of the crate's own version.
+/// the crate's own version, and whose exclusive upper bound is
+/// `MAJOR.(MINOR+1).0` of the crate's own version.
 ///
-/// At 0.38.x, `version_req!()` expands to `">=0.38.0,<0.39.0"` and
-/// `version_req!("0.36.0")` to `">=0.36.0,<0.39.0"`.
+/// At 0.38.x, `version_req!()` expands to `">=0.38.0,<0.39.0"`.
 macro_rules! version_req {
-    ($lower:literal) => {
-        concat!(">=", $lower, ",<", env!("GIGANTO_NEXT_MINOR_VERSION"))
-    };
     () => {
         concat!(
             ">=",
@@ -69,14 +65,14 @@ mod tests {
     /// The nodes of a cluster, sensors and publish clients run one minor
     /// release, including the data directory format.
     #[test]
-    fn bounds_start_at_their_oldest_accepted_release() {
+    fn bounds_start_at_the_current_minor_release() {
         let current = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
         let own_minor = Version::new(current.major, current.minor, 0);
-        for (name, req, oldest) in [
-            ("PEER_VERSION_REQ", PEER_VERSION_REQ, &own_minor),
-            ("COMPATIBLE_VERSION_REQ", COMPATIBLE_VERSION_REQ, &own_minor),
-            ("INGEST_VERSION_REQ", INGEST_VERSION_REQ, &own_minor),
-            ("PUBLISH_VERSION_REQ", PUBLISH_VERSION_REQ, &own_minor),
+        for (name, req) in [
+            ("PEER_VERSION_REQ", PEER_VERSION_REQ),
+            ("COMPATIBLE_VERSION_REQ", COMPATIBLE_VERSION_REQ),
+            ("INGEST_VERSION_REQ", INGEST_VERSION_REQ),
+            ("PUBLISH_VERSION_REQ", PUBLISH_VERSION_REQ),
         ] {
             let parsed = VersionReq::parse(req).unwrap();
             let lower = parsed
@@ -84,17 +80,17 @@ mod tests {
                 .first()
                 .expect("each requirement has a lower comparator");
             assert_eq!(lower.op, Op::GreaterEq, "{name}: {req}");
-            assert_eq!(lower.major, oldest.major, "{name}: {req}");
-            assert_eq!(lower.minor, Some(oldest.minor), "{name}: {req}");
-            assert_eq!(lower.patch, Some(oldest.patch), "{name}: {req}");
+            assert_eq!(lower.major, own_minor.major, "{name}: {req}");
+            assert_eq!(lower.minor, Some(own_minor.minor), "{name}: {req}");
+            assert_eq!(lower.patch, Some(own_minor.patch), "{name}: {req}");
             assert!(lower.pre.is_empty(), "{name}: {req}");
             assert_eq!(
                 req,
-                format!(">={oldest},<{}.{}.0", current.major, current.minor + 1),
+                format!(">={own_minor},<{}.{}.0", current.major, current.minor + 1),
                 "{name}: {req}"
             );
             let next_minor = Version::new(current.major, current.minor + 1, 0);
-            assert!(parsed.matches(oldest), "{name}: {req}");
+            assert!(parsed.matches(&own_minor), "{name}: {req}");
             assert!(parsed.matches(&current), "{name}: {req}");
             assert!(!parsed.matches(&next_minor), "{name}: {req}");
         }
