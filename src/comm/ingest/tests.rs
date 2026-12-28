@@ -3514,7 +3514,7 @@ async fn check_sensors_conn_updates_runtime_state() {
     tx.send((
         sensor_name.clone(),
         now,
-        ConnState::Connected,
+        ConnState::Connected(oneshot::channel().0),
         false,
         harness.client.conn.clone(),
     ))
@@ -3609,7 +3609,7 @@ async fn notify_sensor_on_connect_updates_state_and_db() {
     tx.send((
         sensor_name,
         now,
-        ConnState::Connected,
+        ConnState::Connected(oneshot::channel().0),
         false,
         harness.client.conn.clone(),
     ))
@@ -3654,7 +3654,7 @@ async fn notify_sensor_on_connect_updates_state_and_db() {
     tx.send((
         "notify_sensor".to_string(),
         now,
-        ConnState::Connected,
+        ConnState::Connected(oneshot::channel().0),
         false,
         harness.client.conn.clone(),
     ))
@@ -3691,7 +3691,7 @@ async fn notify_sensor_on_connect_updates_state_and_db() {
     tx.send((
         "notify_sensor".to_string(),
         now,
-        ConnState::Connected,
+        ConnState::Connected(oneshot::channel().0),
         false,
         harness.client.conn.clone(),
     ))
@@ -3875,7 +3875,7 @@ async fn check_sensors_conn_pcap_removes_runtime_on_disconnect() {
     tx.send((
         sensor_name.clone(),
         now,
-        ConnState::Connected,
+        ConnState::Connected(oneshot::channel().0),
         true,
         harness.client.conn.clone(),
     ))
@@ -3960,7 +3960,7 @@ async fn assert_overlapping_pcap_disconnects(b_first: bool) {
             (
                 sensor.to_string(),
                 DateTime::now(),
-                super::ConnState::Connected,
+                super::ConnState::Connected(oneshot::channel().0),
                 true,
                 conn.clone(),
             ),
@@ -4048,7 +4048,7 @@ async fn stale_disconnect_after_customer_cleanup_does_not_recreate_sensor() {
         (
             sensor.to_string(),
             DateTime::now(),
-            super::ConnState::Connected,
+            super::ConnState::Connected(oneshot::channel().0),
             true,
             conn.clone(),
         ),
@@ -4106,7 +4106,7 @@ async fn a_connecting_sensor_writes_its_row_under_the_runtime_lock() {
         (
             sensor.to_string(),
             DateTime::now(),
-            super::ConnState::Connected,
+            super::ConnState::Connected(oneshot::channel().0),
             true,
             harness.client.conn.clone(),
         ),
@@ -6384,6 +6384,112 @@ async fn closed_subscribers_before_a_reader_do_not_interrupt_storage_or_acknowle
     assert_eq!(stored, records);
     send.finish().unwrap();
     harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn announcements_wait_for_connection_registration_during_deletion() {
+    use giganto_client::{
+        ingest::packet_source::{
+            PACKET_SOURCE_ANNOUNCEMENT_CODE, PacketSourceAnnouncement, PacketSources,
+        },
+        publish::recv_ack_response,
+    };
+
+    init_crypto();
+    for cancel in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let sensor = test_sensor_name();
+        let original = PacketSourceAnnouncement {
+            sources: PacketSources::Itself,
+            vlan_split_ports: vec![],
+        };
+        db.store_packet_sources(&sensor, &original).unwrap();
+        let bound = server(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0))
+            .bind()
+            .unwrap();
+        let addr = bound.local_addr();
+        let endpoint = bound.endpoint;
+        let (sender, mut updates) = mpsc::channel(1);
+        let tracker = TaskTracker::new();
+        let token = tracker.root_token().clone();
+        let connection = tokio::spawn({
+            let endpoint = endpoint.clone();
+            let db = db.clone();
+            let tracker = tracker.clone();
+            let token = token.clone();
+            async move {
+                let incoming = endpoint.accept().await.unwrap();
+                super::handle_connection(
+                    incoming,
+                    db,
+                    new_pcap_sensors(),
+                    sender,
+                    new_stream_direct_channels(),
+                    tracker,
+                    token,
+                    1,
+                )
+                .await
+            }
+        });
+        let client = TestClient::new(addr).await;
+        let update = updates.recv().await.unwrap();
+        assert!(matches!(update.2, super::ConnState::Connected(_)));
+        let replacement = PacketSourceAnnouncement {
+            sources: PacketSources::Groups(vec![vec!["storing".into()]]),
+            vlan_split_ports: vec!["new port".into()],
+        };
+        let (mut send, mut recv) = client.conn.open_bi().await.unwrap();
+        send_bytes(&mut send, &PACKET_SOURCE_ANNOUNCEMENT_CODE.to_le_bytes())
+            .await
+            .unwrap();
+        send_raw(&mut send, &bincode::serialize(&replacement).unwrap())
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        assert_eq!(tracker.pending_count(), 0, "streams wait for registration");
+        // Settlement still sees an unconnected sensor at this point. Once
+        // registration finishes, its new announcement must survive cleanup.
+        db.delete_packet_sources(&sensor).unwrap();
+        if cancel {
+            token.cancel();
+        } else {
+            super::apply_sensor_update(
+                update,
+                &mut std::collections::HashMap::new(),
+                &db.sensors_store().unwrap(),
+                &new_pcap_sensors(),
+                &new_ingest_sensors(&db),
+                &new_runtime_ingest_sensors(),
+                None,
+            )
+            .await;
+            with_timeout(
+                "announcement after registration",
+                SHUTDOWN_TIMEOUT,
+                recv_ack_response(&mut recv),
+            )
+            .await
+            .unwrap();
+            assert_eq!(db.packet_sources(&sensor).unwrap(), Some(replacement));
+        }
+        client.conn.close(0_u32.into(), b"done");
+        with_timeout(
+            "connection registration cleanup",
+            SHUTDOWN_TIMEOUT,
+            connection,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tracker.cancel_and_drain(SHUTDOWN_TIMEOUT).await.unwrap();
+        endpoint.close(0_u32.into(), b"done");
+        endpoint.wait_idle().await;
+        if cancel {
+            assert_eq!(db.packet_sources(&sensor).unwrap(), None);
+        }
+    }
 }
 
 #[tokio::test]

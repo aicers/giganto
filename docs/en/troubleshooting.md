@@ -74,6 +74,10 @@ another recording node. This also applies to an engine-form request received
 from a peer. Storing-node requests are passed unchanged only to connected
 storing sensors. Both node messages require a peer's client certificate.
 
+One engine request processes at most 32 filters at a time. The remaining
+filters wait for their turn. Each sensor or node exchange has its own
+10-second deadline, including connection time, starting when it is asked.
+
 - `PCAP recording sensor <recording>: no node lists the sensor` means neither
   this node nor a listed peer can handle the recording sensor. For
   `PCAP recording sensor <recording>, storing sensor <storing>: no node lists

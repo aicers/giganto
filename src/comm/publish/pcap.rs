@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use futures_util::future::join_all;
+use futures_util::{StreamExt, future::join_all, stream};
 use giganto_client::{
     connection::client_handshake,
     ingest::packet_source::{PacketSourceAnnouncement, PacketSources},
@@ -34,6 +34,18 @@ use crate::{
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const FILTER_CONCURRENCY: usize = 32;
+
+/// Gives each filter a turn without starting every peer exchange in a large batch.
+pub(super) async fn for_each_filter<F, Fut>(filters: Vec<PcapFilter>, handle: F)
+where
+    F: FnMut(PcapFilter) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    stream::iter(filters)
+        .for_each_concurrent(FILTER_CONCURRENCY, handle)
+        .await;
+}
 
 /// The persistent announcements and live cluster state for PCAP routing.
 pub(super) struct Routing {

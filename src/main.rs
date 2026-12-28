@@ -3002,6 +3002,8 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn recovery_deletes_by_the_periods_stored_with_the_job() {
+        use giganto_client::ingest::packet_source::{PacketSourceAnnouncement, PacketSources};
+
         use crate::{
             datetime::DateTime,
             storage::sensor_periods::{DeletionPeriod, SensorDeletionPeriods},
@@ -3013,6 +3015,11 @@ mod tests {
         let ended = "piglet.ended.example.test";
         let going_on = "piglet.goingon.example.test";
         let after = "piglet.after.example.test";
+        let emptied = "piglet.emptied.example.test";
+        let announcement = PacketSourceAnnouncement {
+            sources: PacketSources::Groups(vec![vec!["storing".into()]]),
+            vlan_split_ports: vec!["port".into()],
+        };
         let times = [-5, 10, 20, REQUESTED_AT - 1, REQUESTED_AT, REQUESTED_AT + 1];
         let record_key =
             |sensor: &str, time: i64| [sensor.as_bytes(), &[0], &time.to_be_bytes()].concat();
@@ -3028,12 +3035,16 @@ mod tests {
             ),
             // Starts after the request, so nothing of it is left to delete.
             SensorDeletionPeriods::new(after.to_string(), vec![period(REQUESTED_AT + 1, None)]),
+            SensorDeletionPeriods::new(emptied.to_string(), vec![period(i64::MIN, None)]),
         ];
         let dir = tempfile::tempdir().expect("tempdir");
         {
             let database = storage::Database::open(dir.path(), &storage::DbOptions::default())
                 .expect("open database");
             for sensor in [whole, ended, going_on, after] {
+                database
+                    .store_packet_sources(sensor, &announcement)
+                    .expect("store announcement");
                 database
                     .sensors_store()
                     .expect("open sensor store")
@@ -3045,6 +3056,17 @@ mod tests {
                         .expect("seed a record");
                 }
             }
+            database
+                .store_packet_sources(emptied, &announcement)
+                .expect("store announcement");
+            database
+                .sensors_store()
+                .expect("sensor store")
+                .insert(emptied, DateTime::now())
+                .expect("register sensor");
+            database
+                .put_cf_for_test("conn", &record_key(emptied, REQUESTED_AT - 1), b"record")
+                .expect("seed deleted record");
             database
                 .set_sensor_deletion_periods(CUSTOMER_ID, &periods.to_vec().into())
                 .expect("seed the job's periods");
@@ -3122,6 +3144,20 @@ mod tests {
                 [after, ended, going_on].map(String::from).into()
             );
             assert!(state.1.read().await.contains_key(going_on));
+            for sensor in [whole, emptied] {
+                assert_eq!(
+                    database.packet_sources(sensor).expect("read announcement"),
+                    None,
+                    "{sensor}"
+                );
+            }
+            for sensor in [ended, going_on, after] {
+                assert_eq!(
+                    database.packet_sources(sensor).expect("read announcement"),
+                    Some(announcement.clone()),
+                    "{sensor}"
+                );
+            }
         }
     }
 

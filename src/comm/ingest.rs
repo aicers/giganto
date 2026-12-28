@@ -100,7 +100,7 @@ type SensorInfo = (String, DateTime, ConnState, bool, quinn::Connection);
 static GENERATOR: OnceLock<Arc<SequenceGenerator>> = OnceLock::new();
 
 enum ConnState {
-    Connected,
+    Connected(tokio::sync::oneshot::Sender<()>),
     Disconnected,
 }
 
@@ -490,17 +490,22 @@ async fn handle_connection(
             .push(connection.clone());
     }
 
-    if let Err(error) = sender
+    let (registered, registration) = tokio::sync::oneshot::channel();
+    sender
         .send((
             sensor.clone(),
             DateTime::now(),
-            ConnState::Connected,
+            ConnState::Connected(registered),
             is_pcap_sensor,
             connection.clone(),
         ))
         .await
-    {
-        error!("Failed to send channel data : {error}");
+        .with_context(|| format!("sending connection state of ingest sensor {sensor}"))?;
+    // Period deletion uses the runtime lock to protect a sensor connecting
+    // for its next customer. Do not let its announcement outrun registration
+    // and get removed while deletion still sees an unconnected sensor.
+    if let Some(result) = token.run_until_cancelled(registration).await {
+        result.with_context(|| format!("registering ingest sensor {sensor}"))?;
     }
 
     loop {
@@ -1829,7 +1834,7 @@ async fn apply_sensor_update(
 ) {
     let connection_id = connection.stable_id();
     match conn_state {
-        ConnState::Connected => {
+        ConnState::Connected(registered) => {
             live_connections
                 .entry(sensor_key.clone())
                 .or_default()
@@ -1849,6 +1854,7 @@ async fn apply_sensor_update(
             if let Some(notify) = notify_sensor {
                 notify.notify_one();
             }
+            let _ = registered.send(());
         }
         ConnState::Disconnected => {
             // Always clean up the connection set, even if the sensor was deleted.

@@ -21,6 +21,73 @@ enum RequestForm {
 
 const REQUEST_FORMS: [RequestForm; 2] = [RequestForm::Stream, RequestForm::Message];
 
+#[tokio::test(start_paused = true)]
+async fn a_large_batch_limits_active_filters_and_starts_each_deadline_with_its_turn() {
+    use std::{cell::RefCell, rc::Rc};
+
+    let started = Rc::new(RefCell::new(Vec::new()));
+    let completed = Rc::new(RefCell::new(Vec::new()));
+    let release = tokio::sync::Notify::new();
+    let epoch = tokio::time::Instant::now();
+    let batch = super::super::pcap::for_each_filter(
+        (0..65)
+            .map(|index| build_filter_for_sensor(PEER_SENSOR, index, index + 1))
+            .collect(),
+        |filter| {
+            let started = Rc::clone(&started);
+            let completed = Rc::clone(&completed);
+            let release = &release;
+            async move {
+                started
+                    .borrow_mut()
+                    .push((filter.start_time, epoch.elapsed()));
+                assert!(started.borrow().len() - completed.borrow().len() <= 32);
+                let answer = async {
+                    if filter.start_time == 1 {
+                        release.notified().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                let _ = tokio::time::timeout(TIMEOUT, answer).await;
+                completed.borrow_mut().push(filter.start_time);
+            }
+        },
+    );
+    tokio::pin!(batch);
+    assert!(futures_util::poll!(&mut batch).is_pending());
+    assert_eq!(started.borrow().len(), 32);
+    tokio::time::advance(StdDuration::from_secs(2)).await;
+    release.notify_one();
+    assert!(futures_util::poll!(&mut batch).is_pending());
+    assert_eq!(
+        started.borrow().last(),
+        Some(&(32, StdDuration::from_secs(2)))
+    );
+    assert_eq!(*completed.borrow(), [1]);
+
+    tokio::time::advance(StdDuration::from_secs(8)).await;
+    assert!(futures_util::poll!(&mut batch).is_pending());
+    assert_eq!(completed.borrow().len(), 32);
+    assert!(
+        !completed.borrow().contains(&32),
+        "a queued filter gets its own ten seconds"
+    );
+    assert_eq!(started.borrow().len(), 64);
+    tokio::time::advance(StdDuration::from_secs(2)).await;
+    assert!(futures_util::poll!(&mut batch).is_pending());
+    assert_eq!(
+        started.borrow().last(),
+        Some(&(64, StdDuration::from_secs(12)))
+    );
+    tokio::time::advance(StdDuration::from_secs(8)).await;
+    assert!(futures_util::poll!(&mut batch).is_pending());
+    assert_eq!(completed.borrow().len(), 64);
+    tokio::time::advance(StdDuration::from_secs(2)).await;
+    assert!(futures_util::poll!(&mut batch).is_ready());
+    assert_eq!(completed.borrow().len(), 65);
+}
+
 impl RequestForm {
     /// Sends `filters` in this form and waits for the acknowledgement.
     async fn send(self, client: &mut TestClient, filters: Vec<PcapFilter>) {
@@ -154,6 +221,35 @@ async fn a_relayed_request_reaches_the_sensor_of_the_other_node_unchanged() {
     }
 
     client.close(b"done").await;
+    first.shutdown().await;
+    second.shutdown().await;
+}
+
+#[tokio::test]
+#[serial_test::serial(publish_cluster)]
+async fn both_engine_request_forms_forward_batches_larger_than_the_concurrency_limit() {
+    init_crypto();
+    let sensors = new_pcap_sensors();
+    let mut sensor = PacketSensor::attach(&sensors, PEER_SENSOR, Answer::Accept).await;
+    let (first, second) = start_two_nodes(new_pcap_sensors(), sensors).await;
+    let mut engine = first.connect_as(TestNode::Reconverge).await;
+    for form in REQUEST_FORMS {
+        let filters: Vec<_> = (0..65)
+            .map(|index| build_filter_for_sensor(PEER_SENSOR, index, index + 1))
+            .collect();
+        form.send(&mut engine, filters.clone()).await;
+        let mut received = Vec::new();
+        for _ in &filters {
+            let request = sensor.next().await;
+            assert!(!request.on_behalf);
+            assert!(!request.compare_vlans);
+            received.push(request.filter);
+        }
+        received.sort_unstable_by_key(|filter| filter.start_time);
+        assert_eq!(received, filters, "{form:?}");
+        assert!(sensor.rx.try_recv().is_err());
+    }
+    engine.close(b"done").await;
     first.shutdown().await;
     second.shutdown().await;
 }

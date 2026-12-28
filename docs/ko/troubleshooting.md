@@ -69,6 +69,10 @@ Giganto는 세션을 기록한 센서가 알린 모든 그룹의 모든 저장 �
 센서 노드 요청은 연결된 저장 센서에만 원본 그대로 전달합니다. 두 노드 메시지는
 피어의 클라이언트 인증서가 있어야 사용할 수 있습니다.
 
+엔진 요청 하나에서 동시에 처리하는 필터는 최대 32개이며, 나머지는 차례를
+기다립니다. 각 센서 또는 노드 요청의 제한 시간은 연결 시간을 포함하여
+10초이고, 해당 요청을 시작할 때부터 계산합니다.
+
 - `PCAP recording sensor <recording>: no node lists the sensor`는 이 노드와
   나열된 피어 중 기록 센서를 처리할 노드가 없다는 뜻입니다. 저장 센서도 명시된
   `PCAP recording sensor <recording>, storing sensor <storing>: no node lists

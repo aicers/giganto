@@ -834,7 +834,7 @@ async fn process_pcap_extract_filters(
     // so cancellation drops the open requests without leaving detached work.
     let relay_name = task_name.clone();
     let spawned = tracker.spawn(task_name.clone(), move |token| async move {
-        let work = futures_util::future::join_all(accepted.into_iter().map(|filter| {
+        pcap::for_each_filter(accepted, |filter| {
             let routing = &routing;
             let token = &token;
             let task_name = &relay_name;
@@ -844,8 +844,7 @@ async fn process_pcap_extract_filters(
                     warn!("{task_name}: PCAP recording sensor {sensor}: gave up PCAP request on shutdown");
                 }
             }
-        }));
-        work.await;
+        }).await;
     });
     if let Err(error) = spawned {
         warn!("Rejected {task_name}: {error}");
