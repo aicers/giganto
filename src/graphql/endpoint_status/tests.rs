@@ -584,3 +584,117 @@ async fn a_dropped_history_read_holds_the_generation_drain_until_it_finishes() {
     Database::open(dir.path(), &DbOptions::default())
         .expect("the store should open again once the read has released it");
 }
+
+#[tokio::test]
+async fn blocking_read_errors_preserve_their_context() {
+    use anyhow::Context as _;
+
+    let tracker = TaskTracker::new();
+    let error = super::read_off_runtime(&tracker, "packet counts", || {
+        Err::<(), _>(anyhow::anyhow!("store unavailable"))
+            .context("reading packets for sensor alpha")
+    })
+    .await
+    .expect_err("the read failure must reach the caller");
+    assert_eq!(
+        error.message,
+        "reading packets for sensor alpha: store unavailable"
+    );
+}
+
+#[tokio::test]
+async fn a_panicking_blocking_read_returns_an_error() {
+    let tracker = TaskTracker::new();
+    let error = super::read_off_runtime(&tracker, "packet counts", || -> anyhow::Result<()> {
+        panic!("the simulated store read panicked");
+    })
+    .await
+    .expect_err("a panic must not leave the caller waiting for a result");
+    assert!(
+        error
+            .message
+            .contains("the packet counts read did not finish"),
+        "{error:?}"
+    );
+    assert!(
+        error.message.contains("the simulated store read panicked"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_closed_tracker_refuses_to_start_a_blocking_read() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let tracker = TaskTracker::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let read_calls = Arc::clone(&calls);
+    let read = move || {
+        read_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    };
+    super::read_off_runtime(&tracker, "packet counts", read.clone())
+        .await
+        .expect("an open tracker should admit the read");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    tracker.close().expect("close the tracker");
+    let error = super::read_off_runtime(&tracker, "packet counts", read)
+        .await
+        .expect_err("a closed tracker must reject new store reads");
+    assert!(
+        error
+            .message
+            .contains("could not start the packet counts read"),
+        "{error:?}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_failed_read_is_logged_after_its_request_is_dropped() {
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    let (logs, _guard) = crate::test_bootroot::capture_logs();
+    let tracker = TaskTracker::new();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let request = tokio::spawn({
+        let tracker = tracker.clone();
+        async move {
+            super::read_off_runtime(&tracker, "packet counts", move || {
+                let _ = started_tx.send(());
+                release_rx.recv_timeout(TIMEOUT)?;
+                Err::<(), _>(anyhow::anyhow!("the simulated store read failed"))
+            })
+            .await
+        }
+    });
+    started_rx.await.expect("the read should have started");
+    request.abort();
+    assert!(
+        request
+            .await
+            .expect_err("the request was aborted")
+            .is_cancelled()
+    );
+    release_tx
+        .send(())
+        .expect("the read should still be running");
+    assert_eq!(
+        tracker
+            .drain(TIMEOUT)
+            .await
+            .expect("drain the read supervisor"),
+        DrainOutcome::Drained
+    );
+    let contents = logs.contents();
+    assert!(
+        contents.contains(
+            "packet counts read for a dropped request failed: the simulated store read failed"
+        ),
+        "{contents}"
+    );
+}
