@@ -43,9 +43,35 @@ pub(crate) fn free_addr() -> SocketAddr {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, thread};
+    use std::{
+        collections::HashSet,
+        io::{self, ErrorKind},
+        thread,
+        time::{Duration, Instant},
+    };
 
     use super::*;
+
+    fn bind_eventually<T>(
+        addr: SocketAddr,
+        protocol: &str,
+        bind: impl Fn(SocketAddr) -> io::Result<T>,
+    ) {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        const RETRY_INTERVAL: Duration = Duration::from_millis(10);
+
+        let start = Instant::now();
+        loop {
+            match bind(addr) {
+                Ok(_socket) => return,
+                Err(error) if error.kind() == ErrorKind::AddrInUse && start.elapsed() < TIMEOUT => {
+                    // An unrelated process can briefly take a port after free_addr releases it.
+                    thread::sleep(RETRY_INTERVAL);
+                }
+                Err(error) => panic!("{addr} is not free for {protocol}: {error}"),
+            }
+        }
+    }
 
     #[test]
     fn every_caller_gets_a_port_of_its_own_that_the_kernel_never_hands_out() {
@@ -72,8 +98,8 @@ mod tests {
             assert!(port >= FIRST_PORT + PORT_COUNT, "{port}");
         }
         for addr in addrs {
-            let _udp = UdpSocket::bind(addr).expect("the port is still free for UDP");
-            let _tcp = TcpListener::bind(addr).expect("the port is still free for TCP");
+            bind_eventually(addr, "UDP", UdpSocket::bind);
+            bind_eventually(addr, "TCP", TcpListener::bind);
         }
     }
 }

@@ -25,17 +25,25 @@ const RECORDS: [(&str, u16, &str, u16); 8] = [
 
 fn store(db: &Database, sensor: &str) {
     for (index, (orig, orig_port, resp, resp_port)) in RECORDS.iter().enumerate() {
-        let conn = create_conn_body(
+        let mut conn = create_conn_body(
             Some(orig.parse().unwrap()),
             Some(*orig_port),
             Some(resp.parse().unwrap()),
             Some(*resp_port),
         );
+        conn.proto = if [0, 3, 5, 7].contains(&index) { 6 } else { 17 };
+        conn.origin.input_port = if [1, 2, 3, 6].contains(&index) {
+            "eth0".to_string()
+        } else {
+            String::new()
+        };
         let dns = Dns {
             orig_addr: conn.orig_addr,
             resp_addr: conn.resp_addr,
             orig_port: conn.orig_port,
             resp_port: conn.resp_port,
+            proto: conn.proto,
+            origin: conn.origin.clone(),
             ..dns_body()
         };
         let key = super::ndp::key(sensor, super::filter::time(index));
@@ -66,8 +74,18 @@ const CASES: &[(&str, &[usize])] = &[
     ("ports: [{start: 80, end: 81}]", &[0, 1, 3, 5, 6]),
     ("ports: [{end: 1}, {start: 65535}]", &[4]),
     (
-        r#"hosts: [{start: "192.0.2.1", end: "192.0.2.2"}], ports: [{start: 443, end: 444}], protos: [6, 17], channels: [{inputPort: ""}]"#,
+        r#"hosts: [{start: "192.0.2.1", end: "192.0.2.2"}], ports: [{start: 443, end: 444}], protos: [6, 17], channels: [{inputPort: ""}, {inputPort: "eth0"}]"#,
         &[0, 1, 2],
+    ),
+    // Each condition admits records that the other excludes.
+    (
+        r#"hosts: [{start: "192.0.2.1", end: "192.0.2.2"}], protos: [6]"#,
+        &[0],
+    ),
+    ("ports: [{start: 443, end: 444}], protos: [6]", &[0, 5]),
+    (
+        r#"ports: [{start: 443, end: 444}], channels: [{inputPort: "eth0"}]"#,
+        &[1, 2, 6],
     ),
     (
         "ports: [{start: 80, end: 81}, {start: 80, end: 444}]",
