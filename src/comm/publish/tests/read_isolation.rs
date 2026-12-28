@@ -918,21 +918,11 @@ fn graphql_shutdown_stops_after_the_running_part() {
             let _result = tls.read_to_end(&mut response).await;
         });
         within("query entering its first part", gate.blocked()).await;
+        let read_shutdown = web.read_shutdown_started();
         let shutdown = server.spawn(web.shutdown());
-        // Observe the real listener closing before releasing the store; merely
-        // spawning shutdown does not prove that the server saw the signal.
-        within("GraphQL listener closing", async {
-            loop {
-                match tokio::net::TcpStream::connect(address).await {
-                    Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => break,
-                        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
-                    Err(error) => panic!("probe GraphQL listener: {error}"),
-                    Ok(connection) => drop(connection),
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
+        // Observe the server processing shutdown before releasing the store.
+        // TCP probes can race listener closure and wait for a retransmission.
+        within("GraphQL read shutdown starting", read_shutdown.cancelled()).await;
         gate.open();
         within("GraphQL shutdown", shutdown).await.unwrap().unwrap();
         // A server that cancels the request may close without a GraphQL body.

@@ -63,9 +63,17 @@ const SHUTDOWN_REPORT_INTERVAL: Duration = Duration::from_secs(5);
 pub struct WebController {
     shutdown_tx: oneshot::Sender<()>,
     handle: JoinHandle<()>,
+    #[cfg(test)]
+    read_shutdown_started: CancellationToken,
 }
 
 impl WebController {
+    /// Returns a test observer of the server's read-shutdown signal.
+    #[cfg(test)]
+    pub(crate) fn read_shutdown_started(&self) -> CancellationToken {
+        self.read_shutdown_started.clone()
+    }
+
     /// Initiates graceful shutdown and awaits the web task's completion.
     ///
     /// While the web task winds down, this reports the still-pending shutdown
@@ -190,6 +198,8 @@ pub async fn serve<S: Executor>(
     info!("GraphQL web server is starting on https://{addr:?} with mTLS enabled");
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    #[cfg(test)]
+    let read_shutdown_started = read_shutdown.clone();
     let handle = task::spawn(async move {
         let server = Server::new_with_acceptor(acceptor).run_with_graceful_shutdown(
             app,
@@ -208,6 +218,8 @@ pub async fn serve<S: Executor>(
     Ok(WebController {
         shutdown_tx,
         handle,
+        #[cfg(test)]
+        read_shutdown_started,
     })
 }
 
