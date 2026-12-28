@@ -1,4 +1,7 @@
-use std::{collections::HashSet, net::IpAddr};
+use std::{
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+};
 
 use async_graphql::{Context, InputObject, Object, Result, SimpleObject, connection::Connection};
 use base64::{Engine, engine::general_purpose::STANDARD as base64_engine};
@@ -11,7 +14,7 @@ use tracing::info;
 
 use super::{
     Direction, FromKeyValue, PcapReaperTracker, RawEventFilter, StringNumberU64, TIMESTAMP_SIZE,
-    TimeRange, handle_paged_events, write_run_tcpdump,
+    TimeRange, collect_records, handle_paged_events, write_run_tcpdump,
 };
 use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
@@ -21,7 +24,7 @@ use crate::graphql::client::{
 };
 use crate::{
     graphql::{events_in_cluster, paged_events_in_cluster},
-    storage::{Database, KeyExtractor, StorageKey},
+    storage::{Database, KeyExtractor, RawEventStore, StorageKey},
 };
 
 #[derive(Default)]
@@ -162,9 +165,8 @@ async fn handle_pcap(ctx: &Context<'_>, filter: &PacketFilter) -> Result<Pcap> {
         .key();
     let (start, end) = filter.get_range_end_key();
     let iter = store.timestamp_range_iter(&prefix, start, end, None, Direction::Forward);
-    let packet_vector = iter
-        .map(|record| record.map(|(_, packet)| packet))
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let (records, _) = collect_records(iter, 10, filter);
+    let packet_vector: Vec<_> = records.into_iter().map(|(_, packet)| packet).collect();
 
     // The web-owned reaper tracker: if the web graceful-shutdown timeout drops
     // this request future mid-`tcpdump`, the child's kill-and-reap runs on this
@@ -176,6 +178,87 @@ async fn handle_pcap(ctx: &Context<'_>, filter: &PacketFilter) -> Result<Pcap> {
         request_time: filter.request_time,
         parsed_pcap: pcap,
     })
+}
+
+fn count_local(
+    store: &RawEventStore<'_, pk>,
+    sensor: &str,
+    requested_sensor: &str,
+    request_time: DateTime,
+) -> Result<PacketCount> {
+    let filter = PacketFilter {
+        sensor: sensor.to_owned(),
+        requested_sensor: requested_sensor.to_owned(),
+        request_time,
+        packet_time: None,
+    };
+    let prefix = StorageKey::builder()
+        .start_key(sensor)
+        .mid_key(filter.get_mid_key())
+        .build()
+        .key();
+    let mut count = 0_u64;
+    let mut size = 0_u64;
+    // Match packets' handling of unreadable records.
+    for (_, packet) in store
+        .timestamp_range_iter(&prefix, None, None, None, Direction::Forward)
+        .flatten()
+    {
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| async_graphql::Error::new("packet count overflow"))?;
+        size = size
+            .checked_add(u64::try_from(packet.packet.len())?)
+            .ok_or_else(|| async_graphql::Error::new("packet size overflow"))?;
+    }
+    Ok(PacketCount {
+        sensor: sensor.to_owned(),
+        count: StringNumberU64(count),
+        size: StringNumberU64(size),
+    })
+}
+
+#[cfg(feature = "cluster")]
+async fn count_peer(
+    ctx: &Context<'_>,
+    peer: std::net::SocketAddr,
+    sensors: Vec<String>,
+    requested_sensor: &str,
+    request_time: DateTime,
+) -> Result<Vec<PacketCount>> {
+    use crate::graphql::client::derives::{PacketCounts, packet_counts};
+
+    let mut expected: HashSet<_> = sensors.iter().cloned().collect();
+    let response = crate::graphql::client::cluster::request_peer(
+        ctx,
+        peer,
+        PacketCounts::build_query(packet_counts::Variables {
+            requested_sensor: requested_sensor.to_owned(),
+            request_time,
+            sensors,
+            local_only: Some(true),
+        }),
+        |data: Option<packet_counts::ResponseData>| data,
+    )
+    .await?
+    .ok_or_else(|| async_graphql::Error::new("missing packet counts from peer"))?;
+    let mut result = Vec::new();
+    for item in response.packet_counts {
+        if !expected.remove(&item.sensor) {
+            return Err(async_graphql::Error::new(
+                "unexpected sensor counts from peer",
+            ));
+        }
+        result.push(PacketCount {
+            sensor: item.sensor,
+            count: item.count,
+            size: item.size,
+        });
+    }
+    if !expected.is_empty() {
+        return Err(async_graphql::Error::new("missing sensor count from peer"));
+    }
+    Ok(result)
 }
 
 #[Object]
@@ -191,98 +274,67 @@ impl PacketQuery {
         requested_sensor: String,
         request_time: DateTime,
         sensors: Vec<String>,
-        local_only: Option<bool>,
+        // Keep localOnly in the standalone schema, where every read is local.
+        #[cfg_attr(not(feature = "cluster"), allow(unused_variables))] local_only: Option<bool>,
     ) -> Result<Vec<PacketCount>> {
         super::validate_key_time_bounds((Some(request_time), None))?;
         let mut seen = HashSet::new();
-        let mut result = Vec::new();
-        for sensor in sensors {
-            if !seen.insert(sensor.clone()) {
-                continue;
-            }
+        let sensors: Vec<_> = sensors
+            .into_iter()
+            .filter(|s| seen.insert(s.clone()))
+            .collect();
+        let mut counts = HashMap::new();
+        #[cfg(feature = "cluster")]
+        let mut peers = HashMap::<_, Vec<String>>::new();
+        let db = ctx.data::<Database>()?;
+        let store = db.packet_store()?;
+        for sensor in &sensors {
             #[cfg(feature = "cluster")]
             if !local_only.unwrap_or(false)
-                && !crate::graphql::client::cluster::is_current_giganto_in_charge(ctx, &sensor)
-                    .await
-                && let Some(peer) =
-                    crate::graphql::client::cluster::peer_in_charge_graphql_addr(ctx, &sensor).await
+                && !crate::graphql::client::cluster::is_current_giganto_in_charge(ctx, sensor).await
             {
-                use crate::graphql::client::derives::{PacketCounts, packet_counts};
-                let response = crate::graphql::client::cluster::request_peer(
-                    ctx,
-                    peer,
-                    PacketCounts::build_query(packet_counts::Variables {
-                        requested_sensor: requested_sensor.clone(),
-                        request_time,
-                        sensors: vec![sensor.clone()],
-                        local_only: Some(true),
-                    }),
-                    |data: Option<packet_counts::ResponseData>| data,
-                )
-                .await?
-                .ok_or_else(|| async_graphql::Error::new("missing packet counts from peer"))?;
-                let mut counts = response.packet_counts.into_iter();
-                let item = counts
-                    .next()
-                    .ok_or_else(|| async_graphql::Error::new("missing sensor count from peer"))?;
-                if item.sensor != sensor || counts.next().is_some() {
-                    return Err(async_graphql::Error::new(
-                        "unexpected sensor counts from peer",
-                    ));
+                if let Some(peer) =
+                    crate::graphql::client::cluster::peer_in_charge_graphql_addr(ctx, sensor).await
+                {
+                    peers.entry(peer).or_default().push(sensor.clone());
+                } else {
+                    counts.insert(
+                        sensor.clone(),
+                        PacketCount {
+                            sensor: sensor.clone(),
+                            count: StringNumberU64(0),
+                            size: StringNumberU64(0),
+                        },
+                    );
                 }
-                result.push(PacketCount {
-                    sensor: item.sensor,
-                    count: item.count,
-                    size: item.size,
-                });
                 continue;
             }
-            #[cfg(feature = "cluster")]
-            if !local_only.unwrap_or(false)
-                && !crate::graphql::client::cluster::is_current_giganto_in_charge(ctx, &sensor)
-                    .await
-            {
-                result.push(PacketCount {
-                    sensor,
-                    count: StringNumberU64(0),
-                    size: StringNumberU64(0),
-                });
-                continue;
-            }
-            let _ = local_only;
-            let filter = PacketFilter {
-                sensor: sensor.clone(),
-                requested_sensor: requested_sensor.clone(),
-                request_time,
-                packet_time: None,
-            };
-            super::validate_key_time_bounds((Some(request_time), None))?;
-            let db = ctx.data::<Database>()?;
-            let store = db.packet_store()?;
-            let prefix = StorageKey::builder()
-                .start_key(&sensor)
-                .mid_key(filter.get_mid_key())
-                .build()
-                .key();
-            let mut count = 0_u64;
-            let mut size = 0_u64;
-            for record in store.timestamp_range_iter(&prefix, None, None, None, Direction::Forward)
-            {
-                let (_, packet) = record?;
-                count = count
-                    .checked_add(1)
-                    .ok_or_else(|| async_graphql::Error::new("packet count overflow"))?;
-                size = size
-                    .checked_add(u64::try_from(packet.packet.len())?)
-                    .ok_or_else(|| async_graphql::Error::new("packet size overflow"))?;
-            }
-            result.push(PacketCount {
-                sensor,
-                count: StringNumberU64(count),
-                size: StringNumberU64(size),
-            });
+            counts.insert(
+                sensor.clone(),
+                count_local(&store, sensor, &requested_sensor, request_time)?,
+            );
         }
-        Ok(result)
+        #[cfg(feature = "cluster")]
+        {
+            let responses =
+                futures_util::future::try_join_all(peers.into_iter().map(|(peer, sensors)| {
+                    count_peer(ctx, peer, sensors, &requested_sensor, request_time)
+                }))
+                .await?;
+            for response in responses {
+                for item in response {
+                    counts.insert(item.sensor.clone(), item);
+                }
+            }
+        }
+        sensors
+            .into_iter()
+            .map(|sensor| {
+                counts
+                    .remove(&sensor)
+                    .ok_or_else(|| async_graphql::Error::new("missing sensor count"))
+            })
+            .collect()
     }
 
     // GraphQL exposes pagination and localOnly as separate query arguments.
@@ -1100,8 +1152,11 @@ mod tests {
         let res = schema.execute(query).await;
         assert!(res.errors.is_empty(), "{:?}", res.errors);
         assert_eq!(
-            res.data.into_json().unwrap()["packetCounts"][1]["count"],
-            "7"
+            res.data.into_json().unwrap()["packetCounts"],
+            serde_json::json!([
+                {"sensor":"ingest src 1", "count":"1", "size":"4"},
+                {"sensor":"ingest src 2", "count":"7", "size":"20"}
+            ])
         );
         mock.assert_async().await;
         let local = query.replace("sensors:", "localOnly:true, sensors:");
@@ -1211,7 +1266,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn counts_fail_without_partial_results_when_a_stored_packet_cannot_be_decoded() {
+    async fn counts_match_packets_when_a_stored_packet_cannot_be_decoded() {
         let schema = TestSchema::new();
         let store = schema.db.packet_store().unwrap();
         let ts = PACKET_TS_2023_01_20_00_00_00;
@@ -1224,8 +1279,130 @@ mod tests {
             .key();
         store.append(&key, b"malformed").unwrap();
         let res = schema.execute(r#"{packetCounts(requestedSensor:"requested", requestTime:"2023-01-20T00:00:00Z", sensors:["missing", "src 1"], localOnly:true) {sensor count size}}"#).await;
-        assert_eq!(res.errors.len(), 1);
-        assert_eq!(res.data, async_graphql::Value::Null);
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        assert_eq!(
+            res.data.into_json().unwrap()["packetCounts"],
+            serde_json::json!([
+                {"sensor":"missing", "count":"0", "size":"0"},
+                {"sensor":"src 1", "count":"1", "size":"4"}
+            ])
+        );
+        let res = schema.execute(r#"{packets(localOnly:true, filter:{sensor:"src 1", requestedSensor:"requested", requestTime:"2023-01-20T00:00:00Z"}) {edges {node {packet}}}}"#).await;
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        assert_eq!(
+            res.data.into_json().unwrap()["packets"]["edges"],
+            serde_json::json!([
+                {"node":{"packet":"AAECAw=="}}
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn pcap_limits_output_to_ten_decodable_packets() {
+        let schema = TestSchema::new();
+        let store = schema.db.packet_store().unwrap();
+        let ts = PACKET_TS_2023_01_20_00_00_00;
+        for offset in 0..12 {
+            insert_packet(&store, "src 1", ts, ts + offset * 1_000_000_000);
+        }
+        let key = crate::storage::StorageKey::builder()
+            .start_key("src 1")
+            .mid_key(Some([ts.to_be_bytes().as_slice(), b"\0requested"].concat()))
+            .end_key(ts - 1)
+            .build()
+            .key();
+        store.append(&key, b"malformed").unwrap();
+        let res = schema.execute(r#"{pcap(localOnly:true, filter:{sensor:"src 1", requestedSensor:"requested", requestTime:"2023-01-20T00:00:00Z"}) {parsedPcap}}"#).await;
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+        let timestamps = regex::Regex::new(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+").unwrap();
+        let times: Vec<_> = timestamps
+            .find_iter(data["pcap"]["parsedPcap"].as_str().unwrap())
+            .map(|m| convert_to_utc_timezone(m.as_str()))
+            .collect();
+        let expected: Vec<_> = (0..10)
+            .map(|second| format!("2023-01-20 00:00:{second:02}.000000 UTC"))
+            .collect();
+        assert_eq!(times, expected);
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "cluster")]
+    async fn counts_batch_sensors_on_one_peer_and_restore_input_order() {
+        let mut peer = mockito::Server::new_async().await;
+        let schema = TestSchema::new_with_graphql_peer(peer.socket_address().port());
+        let mock = peer.mock("POST", "/graphql")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({"variables": {
+                "requestedSensor":"requested", "requestTime":"2023-01-20T00:00:00Z",
+                "sensors":["src2", "src 2"], "localOnly":true
+            }})))
+            .with_body(r#"{"data":{"packetCounts":[{"sensor":"src 2","count":"2","size":"8"},{"sensor":"src2","count":"1","size":"4"}]}}"#)
+            .expect(1).create_async().await;
+        let res = schema.execute(r#"{packetCounts(requestedSensor:"requested", requestTime:"2023-01-20T00:00:00Z", sensors:["src2", "src1", "src 2", "src2"]) {sensor count size}}"#).await;
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        assert_eq!(
+            res.data.into_json().unwrap()["packetCounts"],
+            serde_json::json!([
+                {"sensor":"src2", "count":"1", "size":"4"},
+                {"sensor":"src1", "count":"0", "size":"0"},
+                {"sensor":"src 2", "count":"2", "size":"8"}
+            ])
+        );
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "cluster")]
+    async fn local_queries_on_two_nodes_return_each_moved_sensors_packet_once() {
+        // Both nodes have a peer configured; any accidental forwarding fails.
+        let mut peer = mockito::Server::new_async().await;
+        let unexpected = peer.mock("POST", "/graphql").expect(0).create_async().await;
+        let nodes = [
+            TestSchema::new_with_graphql_peer(peer.socket_address().port()),
+            TestSchema::new_with_graphql_peer(peer.socket_address().port()),
+        ];
+        let ts = PACKET_TS_2023_01_20_00_00_00;
+        let mut packets = Vec::new();
+        let mut pcap_times = Vec::new();
+        let timestamps = regex::Regex::new(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+").unwrap();
+        for (node, packet_ts) in nodes.iter().zip([ts, ts + 1_000_000_000]) {
+            insert_packet(
+                &node.db.packet_store().unwrap(),
+                "ingest src 2",
+                ts,
+                packet_ts,
+            );
+            let res = node.execute(r#"{
+                packets(localOnly:true, filter:{sensor:"ingest src 2", requestedSensor:"requested", requestTime:"2023-01-20T00:00:00Z"}) {edges {node {packetTime}}}
+                packetCounts(localOnly:true, requestedSensor:"requested", requestTime:"2023-01-20T00:00:00Z", sensors:["ingest src 2"]) {sensor count size}
+                pcap(localOnly:true, filter:{sensor:"ingest src 2", requestedSensor:"requested", requestTime:"2023-01-20T00:00:00Z"}) {parsedPcap}
+            }"#).await;
+            assert!(res.errors.is_empty(), "{:?}", res.errors);
+            let data = res.data.into_json().unwrap();
+            assert_eq!(
+                data["packetCounts"],
+                serde_json::json!([
+                    {"sensor":"ingest src 2", "count":"1", "size":"4"}
+                ])
+            );
+            let edges = data["packets"]["edges"].as_array().unwrap();
+            assert_eq!(edges.len(), 1);
+            packets.push(edges[0]["node"]["packetTime"].as_str().unwrap().to_owned());
+            pcap_times.extend(
+                timestamps
+                    .find_iter(data["pcap"]["parsedPcap"].as_str().unwrap())
+                    .map(|m| convert_to_utc_timezone(m.as_str())),
+            );
+        }
+        assert_eq!(packets, ["2023-01-20T00:00:00Z", "2023-01-20T00:00:01Z"]);
+        assert_eq!(
+            pcap_times,
+            [
+                "2023-01-20 00:00:00.000000 UTC",
+                "2023-01-20 00:00:01.000000 UTC"
+            ]
+        );
+        unexpected.assert_async().await;
     }
 
     #[test]

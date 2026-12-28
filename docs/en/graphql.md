@@ -1563,7 +1563,8 @@ cannot open a database this release has opened.
 
 `packets(filter: PacketFilter!, localOnly: Boolean, first: Int, after: String,
 last: Int, before: String)` returns a paged packet connection. `pcap(filter:
-PacketFilter!, localOnly: Boolean)` returns `requestTime` and `parsedPcap`.
+PacketFilter!, localOnly: Boolean)` returns `requestTime` and `parsedPcap` for
+the first ten decodable packets in the range.
 Both filters require `sensor` (the storing sensor that sent the records),
 `requestedSensor` (the sensor that recorded the session), and `requestTime`.
 The optional `packetTime: {start, end}` range and paging order use storage key
@@ -1579,7 +1580,8 @@ the packet's original time. Retention uses request time and storing sensor.
 storing sensor in input order, including zeros when none are stored. Each entry
 has `sensor`, `count`, and `size`; count and size are decimal strings, and size
 is the sum of packet bytes before Base64 encoding. An empty sensor list returns
-an empty list. A required peer failure fails the whole query.
+an empty list. Like `packets` and `pcap`, counts skip records that cannot be
+decoded. A required peer failure fails the whole query.
 
 For all three queries, omitted or false `localOnly` reads each storing sensor
 from the node responsible for it. With `localOnly: true`, only this node's store
