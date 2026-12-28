@@ -1448,11 +1448,13 @@ where
                 .build()
                 .key();
             let mut iter = read_for_stream(sender, || {
-                snapshot.timestamp_range_scan(
-                    &prefix,
-                    Some(DateTime::from_timestamp_nanos(msg.start_time())),
-                    None,
-                )
+                snapshot
+                    .timestamp_range_scan(
+                        &prefix,
+                        Some(DateTime::from_timestamp_nanos(msg.start_time())),
+                        None,
+                    )
+                    .peekable()
             })
             .await?;
             loop {
@@ -3170,11 +3172,13 @@ where
 
     let prefix = key_builder.build().key();
     let mut iter = read_for_stream(send, || {
-        store.timestamp_range_scan(
-            &prefix,
-            Some(DateTime::from_timestamp_nanos(request_range.start)),
-            Some(DateTime::from_timestamp_nanos(request_range.end)),
-        )
+        store
+            .timestamp_range_scan(
+                &prefix,
+                Some(DateTime::from_timestamp_nanos(request_range.start)),
+                Some(DateTime::from_timestamp_nanos(request_range.end)),
+            )
+            .peekable()
     })
     .await?;
     let mut remaining = request_range.count;

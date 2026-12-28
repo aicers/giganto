@@ -1764,6 +1764,10 @@ impl<T> StoreSnapshot<'_, T> {
 
     /// Reads a bounded part of the series index, resuming at `cursor`.
     ///
+    /// Counts raw keys and values before admitting each record. A record that
+    /// would exceed the byte budget resumes in the next part; an oversized
+    /// record occupies a part alone.
+    ///
     /// # Errors
     ///
     /// Returns an error if seeking or reading the series index fails.
@@ -1785,10 +1789,15 @@ impl<T> StoreSnapshot<'_, T> {
             let mut iter = self.db.raw_iterator_cf_opt(self.cf, read_options);
             iter.seek(&from);
             while let Some(key) = iter.key() {
-                records += 1;
-                bytes = bytes
-                    .saturating_add(key.len())
+                let record_bytes = key
+                    .len()
                     .saturating_add(iter.value().map_or(0, <[u8]>::len));
+                if records > 0 && record_bytes > read::RANGE_BYTES.saturating_sub(bytes) {
+                    *cursor = Some((segment, key.to_vec()));
+                    return Ok((ids, false));
+                }
+                records += 1;
+                bytes = bytes.saturating_add(record_bytes);
                 let next = if let Some(id) = key_first_component(key) {
                     if let Ok(id) = std::str::from_utf8(id) {
                         ids.push(id.to_owned());
@@ -3325,6 +3334,64 @@ mod tests {
     }
 
     #[test]
+    fn series_index_parts_defer_records_that_exceed_the_remaining_byte_budget() {
+        for sizes in [
+            vec![3 * 1024 * 1024, 3 * 1024 * 1024],
+            vec![1, super::read::RANGE_BYTES, 1],
+        ] {
+            let (_dir, db) = setup_db();
+            let store = db.periodic_time_series_store().unwrap();
+            for (index, size) in sizes.iter().enumerate() {
+                store
+                    .append(
+                        &StorageKey::builder()
+                            .start_key(&format!("42/{index}"))
+                            .end_key(-1)
+                            .build()
+                            .key(),
+                        &vec![0; *size],
+                    )
+                    .unwrap();
+            }
+            let snapshot = store.snapshot();
+            let mut cursor = None;
+            let mut done = false;
+            for index in 0..sizes.len() {
+                assert!(!done);
+                let (part, finished) = snapshot.series_ids_part("42", &mut cursor).unwrap();
+                assert_eq!(part, [format!("42/{index}")]);
+                done = finished;
+            }
+            if !done {
+                let (part, finished) = snapshot.series_ids_part("42", &mut cursor).unwrap();
+                assert_eq!(part.len(), 0);
+                assert!(finished);
+            }
+        }
+    }
+
+    #[test]
+    fn series_index_parts_count_malformed_and_non_utf8_record_bytes() {
+        let (_dir, db) = setup_db();
+        let store = db.periodic_time_series_store().unwrap();
+        let malformed = b"42/0";
+        let non_utf8 = b"42/1\xff\0";
+        for key in [malformed.as_slice(), non_utf8.as_slice()] {
+            store.append(key, &vec![0; 3 * 1024 * 1024]).unwrap();
+        }
+        store.append(b"42/2\0", b"undecodable").unwrap();
+        let snapshot = store.snapshot();
+        let mut cursor = None;
+        let (part, done) = snapshot.series_ids_part("42", &mut cursor).unwrap();
+        assert_eq!(part.len(), 0);
+        assert!(!done);
+        assert_eq!(cursor, Some((1, non_utf8.to_vec())));
+        let (part, done) = snapshot.series_ids_part("42", &mut cursor).unwrap();
+        assert_eq!(part, ["42/2"]);
+        assert!(done);
+    }
+
+    #[test]
     fn series_index_parts_bound_discovery_before_decoding() {
         let (_dir, db) = setup_db();
         let store = db.periodic_time_series_store().unwrap();
@@ -3363,7 +3430,7 @@ mod tests {
             key.extend_from_slice(&u16::try_from(index).unwrap().to_be_bytes());
             store.append(&key, b"invalid").unwrap();
         }
-        let mut iter = store.timestamp_range_scan(prefix, None, None);
+        let mut iter = store.timestamp_range_scan(prefix, None, None).peekable();
         assert_eq!(
             super::read::range_part(&mut iter, usize::MAX).len(),
             super::read::RANGE_RECORDS,
@@ -3371,7 +3438,7 @@ mod tests {
         );
         assert_eq!(super::read::range_part(&mut iter, usize::MAX).len(), 1);
         let snapshot = store.snapshot();
-        let mut iter = snapshot.timestamp_range_scan(prefix, None, None);
+        let mut iter = snapshot.timestamp_range_scan(prefix, None, None).peekable();
         assert_eq!(
             super::read::range_part(&mut iter, usize::MAX).len(),
             super::read::RANGE_RECORDS
@@ -3388,7 +3455,7 @@ mod tests {
         store
             .append(&key, &vec![0; super::read::RANGE_BYTES])
             .unwrap();
-        let mut iter = store.timestamp_range_scan(prefix, None, None);
+        let mut iter = store.timestamp_range_scan(prefix, None, None).peekable();
         assert_eq!(super::read::range_part(&mut iter, usize::MAX).len(), 1);
         assert_eq!(
             super::read::range_part(&mut iter, usize::MAX).len(),
