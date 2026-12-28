@@ -19,9 +19,9 @@
 //!
 //! An admitted connection's telemetry messages go, one at a time and in
 //! order, to the generation's telemetry streams, [`EndpointFlows`], which
-//! store each batch's records together with the stream's state in one synced
-//! write before the batch is acknowledged. An endpoint whose records are
-//! stored joins the generation's sensor sets under its endpoint id.
+//! store each batch's records together with the stream's state atomically,
+//! then share a WAL sync across batches before acknowledging them. An endpoint
+//! whose records are durable joins the sensor sets under its endpoint id.
 
 mod active_list;
 mod convert;
@@ -570,8 +570,8 @@ enum Next {
 }
 
 impl Session {
-    /// Handles a delivered telemetry message on a blocking thread, holding
-    /// the `ReceiverStream` lock, and waits for it to end: once started, the
+    /// Handles a delivered telemetry message on a blocking thread, including
+    /// its shared WAL sync, and waits for it to end: once started, the
     /// call runs to its end whatever happens to the connection meanwhile.
     async fn deliver(&mut self, envelope: &Envelope, remote: SocketAddr) -> Next {
         let delivered = match TelemetryMessage::decode(envelope.t(), envelope.body()) {

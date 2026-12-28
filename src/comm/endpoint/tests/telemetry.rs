@@ -204,6 +204,12 @@ async fn records_are_acknowledged_once_stored_and_read_as_the_endpoints_sensor()
 
     let mut endpoint = Telemetry::connect(&running, &node, ENTRY_ID).await;
     assert_eq!(endpoint.open_stream(STREAM).await.a, 0);
+    let (tx, mut rx) = crate::comm::stream_channel::stream_channel("durability".to_owned());
+    running.stream_direct_channels.write().await.insert(
+        semi_supervised_channel(&sensor, "durability", RequestStreamRecord::ProcessCreate),
+        tx,
+    );
+    let gate = running.flows.controls().hold_next_sync();
     endpoint
         .send_batch(
             STREAM,
@@ -213,7 +219,24 @@ async fn records_are_acknowledged_once_stored_and_read_as_the_endpoints_sensor()
             ],
         )
         .await;
+    gate.entered().await;
+    let listed_early = running.ingest_sensors.read().await.contains(&sensor);
+    let live_early = running
+        .runtime_ingest_sensors
+        .read()
+        .await
+        .contains_key(&sensor);
+    let notified_early = rx.try_recv().is_ok();
+    let answered_early = futures_util::FutureExt::now_or_never(endpoint.next()).is_some();
+    let readable = stored_seqs(&running.db, &sensor, STREAM);
+    gate.release();
+    assert!(!listed_early);
+    assert!(!live_early);
+    assert!(!notified_early, "no real-time notice before WAL sync");
+    assert!(!answered_early, "no answer before WAL sync");
+    assert_eq!(readable, [1]);
     assert_eq!(endpoint.next().await, ack(STREAM, 2));
+    assert!(rx.try_recv().is_ok(), "notice is queued before the answer");
     // Acknowledged once stored, with the stream's state.
     assert_eq!(stored_seqs(&running.db, &sensor, STREAM), [1]);
     let state = running.db.endpoint_streams(ENTRY_ID).unwrap();
@@ -2140,4 +2163,128 @@ async fn a_stalled_subscriber_loses_records_past_the_bound_without_holding_up_ot
     assert!(stalled_rx.try_recv().is_err());
     assert!(reader_rx.try_recv().is_err());
     running.stop().await;
+}
+
+#[tokio::test]
+async fn stopping_a_connection_waits_for_its_shared_wal_sync() {
+    let piped = Piped::new(DEFAULT_LEASE_LENGTH).await;
+    let (mut endpoint, task) = piped.connect(KEY_A).await;
+    endpoint.open_stream(STREAM).await;
+    let gate = piped.flows.controls().hold_next_sync();
+    endpoint
+        .send_batch(
+            STREAM,
+            vec![process_create(ENDPOINT_ID, STREAM, 1, BASE, "a.exe")],
+        )
+        .await;
+    gate.entered().await;
+    piped.token.cancel();
+    assert!(!task.is_finished(), "delivery owns the pending sync");
+    gate.release();
+    tokio::time::timeout(IO_TIMEOUT, task)
+        .await
+        .unwrap()
+        .unwrap();
+    endpoint.until_closed().await;
+    assert_eq!(
+        stored_seqs(&piped.db, &ENDPOINT_ID.to_string(), STREAM),
+        [1]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_sync_closes_connections_of_both_rounds_and_future_messages() {
+    for panic in [false, true] {
+        let piped = Piped::new(DEFAULT_LEASE_LENGTH).await;
+        let (mut a, a_task) = piped.connect(KEY_A).await;
+        let (mut b, b_task) = piped.connect(KEY_B).await;
+        a.open_stream(STREAM).await;
+        b.open_stream(STREAM).await;
+        let gate = piped.flows.controls().hold_next_sync();
+        piped.flows.controls().fail_sync(panic);
+        a.send_batch(
+            STREAM,
+            vec![process_create(ENDPOINT_ID, STREAM, 1, BASE, "a.exe")],
+        )
+        .await;
+        gate.entered().await;
+        let second = Uuid::from_u128(2);
+        b.send_batch(
+            STREAM,
+            vec![process_create(second, STREAM, 1, BASE, "b.exe")],
+        )
+        .await;
+        // This write finishes after the first round has begun, so its
+        // connection must wait for a later round.
+        let written = tokio::time::timeout(
+            IO_TIMEOUT,
+            until(|| stored_seqs(&piped.db, &second.to_string(), STREAM) == [1]),
+        )
+        .await;
+        gate.release();
+        written.expect("the second connection writes while the first sync is held");
+        assert_eq!(a.until_closed().await, Vec::<TelemetryMessage>::new());
+        assert_eq!(b.until_closed().await, Vec::<TelemetryMessage>::new());
+        a_task.await.unwrap();
+        b_task.await.unwrap();
+
+        // Even a read-only open_stream and a new batch on a fresh
+        // connection must close without acknowledging unsafe state.
+        for message in [
+            TelemetryMessage::OpenStream(OpenStream { stream: STREAM }),
+            TelemetryMessage::RecordBatch(
+                RecordBatch::new(
+                    STREAM,
+                    vec![process_create(ENDPOINT_ID, STREAM, 2, BASE, "c.exe")],
+                )
+                .unwrap(),
+            ),
+        ] {
+            let (mut endpoint, task) = piped.connect(KEY_A).await;
+            endpoint.send(&message).await;
+            assert_eq!(
+                endpoint.until_closed().await,
+                Vec::<TelemetryMessage>::new()
+            );
+            task.await.unwrap();
+        }
+        assert_eq!(
+            stored_seqs(&piped.db, &ENDPOINT_ID.to_string(), STREAM),
+            [1]
+        );
+    }
+}
+
+#[tokio::test]
+async fn pipelined_batches_keep_reply_order_across_sync_rounds() {
+    let piped = Piped::new(DEFAULT_LEASE_LENGTH).await;
+    let (mut endpoint, task) = piped.connect(KEY_A).await;
+    endpoint.open_stream(STREAM).await;
+    let first = piped.flows.controls().hold_next_sync();
+    endpoint
+        .send_batch(
+            STREAM,
+            vec![process_create(ENDPOINT_ID, STREAM, 1, BASE, "a.exe")],
+        )
+        .await;
+    first.entered().await;
+    endpoint
+        .send_batch(
+            STREAM,
+            vec![process_create(ENDPOINT_ID, STREAM, 2, BASE, "b.exe")],
+        )
+        .await;
+    let second = piped.flows.controls().hold_next_sync();
+    let before = stored_seqs(&piped.db, &ENDPOINT_ID.to_string(), STREAM);
+    first.release();
+    second.entered().await;
+    let first_reply = endpoint.next().await;
+    let second_reply_early = futures_util::FutureExt::now_or_never(endpoint.next()).is_some();
+    second.release();
+    assert_eq!(before, [1], "the next delivery waits for the first sync");
+    assert_eq!(first_reply, ack(STREAM, 1));
+    assert!(!second_reply_early);
+    assert_eq!(endpoint.next().await, ack(STREAM, 2));
+    piped.token.cancel();
+    task.await.unwrap();
 }

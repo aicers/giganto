@@ -4,14 +4,14 @@
 //!
 //! The stream rules — which records a batch stores, acknowledgements, gaps,
 //! dropped and lost ranges, closed streams — are the crate's. What is here is
-//! the store: each change set the crate writes becomes one synced RocksDB
+//! the store: each change set the crate writes becomes one atomic RocksDB
 //! write, its records converted into the Giganto structs of their kinds,
 //! together with the streams' states and loss records, so that what is
 //! acknowledged and what is stored never disagree.
 
 use std::{
     cell::Cell,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
 };
 
 use anyhow::{Context, Result};
@@ -42,14 +42,103 @@ pub(crate) type Notification = (RequestStreamRecord, EndpointRecordRow);
 ///
 /// It holds the stream of the `entry_id` stored, or none while no `entry_id`
 /// is stored or its state could not be read. Every call that takes the lock
-/// blocks — a batch write and its sync happen under it — so it is taken only
-/// on blocking threads. It is taken before the active list's lock, never
-/// while that is held.
+/// blocks for a batch write, so it is taken only on blocking threads. It is
+/// taken before the active list's lock, never while that is held.
 pub(crate) struct EndpointFlows {
     database: Database,
+    durability: Arc<Durability>,
     stream: Mutex<Option<ReceiverStream<EndpointStore>>>,
     #[cfg(test)]
     controls: std::sync::Arc<tests::Controls>,
+}
+
+/// Progress belongs to the entry, not the rebuildable receiver. A round
+/// covers only writes completed before its flush began. Later arrivals
+/// gather for the next round without holding any storage or stream lock.
+#[derive(Default)]
+struct Durability {
+    state: Mutex<SyncState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct SyncState {
+    written: u64,
+    synced: u64,
+    running: bool,
+    failed: bool,
+}
+
+impl Durability {
+    fn record_write(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .written += 1;
+    }
+
+    fn written(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .written
+    }
+
+    fn failed(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .failed
+    }
+
+    // Called only from blocking handlers. The leader owns the flush until
+    // completion, even if its connection stops; there is no detached task.
+    fn wait(&self, target: u64, sync: impl Fn() -> Result<()>) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if state.failed {
+                return false;
+            }
+            if state.synced >= target {
+                return true;
+            }
+            if state.running {
+                state = self
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            let through = state.written;
+            state.running = true;
+            drop(state);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&sync));
+            state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.running = false;
+            match result {
+                Ok(Ok(())) => state.synced = through,
+                failure => {
+                    state.failed = true;
+                    let reason = match failure {
+                        Ok(Err(e)) => format!("{e:#}"),
+                        _ => "WAL sync panicked".to_owned(),
+                    };
+                    error!(
+                        "Endpoint entry: {reason}; the node must be restarted before serving telemetry again"
+                    );
+                }
+            }
+            self.wake.notify_all();
+        }
+    }
+}
+
+fn disconnected() -> Handled {
+    Handled::Done {
+        output: ReceiverOutput::Disconnect,
+        stored_at: None,
+        notifications: Vec::new(),
+    }
 }
 
 /// The `ReceiverStream` lock, held.
@@ -92,6 +181,7 @@ impl EndpointFlows {
     pub(crate) fn new(database: Database) -> Self {
         Self {
             database,
+            durability: Arc::default(),
             stream: Mutex::new(None),
             #[cfg(test)]
             controls: std::sync::Arc::default(),
@@ -160,6 +250,7 @@ impl EndpointFlows {
     fn store(&self) -> EndpointStore {
         EndpointStore {
             database: self.database.clone(),
+            durability: Arc::clone(&self.durability),
             stored_at: Cell::new(None),
             notifications: Cell::new(Vec::new()),
             #[cfg(test)]
@@ -187,6 +278,9 @@ impl EndpointFlows {
         let mut guard = self.lock();
         if stop.is_cancelled() {
             return Handled::Stopped;
+        }
+        if self.durability.failed() {
+            return disconnected();
         }
         let endpoint_id = connection.endpoint_id();
         // Refused rather than written when the block cannot be read: a write
@@ -218,10 +312,23 @@ impl EndpointFlows {
             Delivered::Message(message) => stream.receive(connection, message, now),
             Delivered::BatchTooLarge(id) => stream.receive_batch_too_large(connection, id, now),
         };
-        Handled::Done {
+        let handled = Handled::Done {
             output,
             stored_at: stream.store().stored_at.take(),
             notifications: stream.store().notifications.take(),
+        };
+        // Capture all earlier writes, including writes made by another
+        // connection or before a poisoned stream was rebuilt.
+        let target = self.durability.written();
+        drop(guard);
+        if self.durability.wait(target, || {
+            #[cfg(test)]
+            self.controls.before_sync()?;
+            self.database.sync_endpoint_wal()
+        }) {
+            handled
+        } else {
+            disconnected()
         }
     }
 
@@ -233,6 +340,9 @@ impl EndpointFlows {
     /// It blocks, so it must not be called on an async worker thread.
     pub(super) fn prune(&self, now: Timestamp) {
         let mut guard = self.lock();
+        if self.durability.failed() {
+            return;
+        }
         let Some(stream) = guard.stream.as_mut() else {
             return;
         };
@@ -314,10 +424,11 @@ impl FlowsGuard<'_> {
 /// database.
 pub(crate) struct EndpointStore {
     database: Database,
+    durability: Arc<Durability>,
     /// The received time of the last write that stored a record, taken by
     /// [`EndpointFlows::handle`].
     stored_at: Cell<Option<Timestamp>>,
-    /// Collected after each successful synced write, drained after receive.
+    /// Collected after each successful write, drained after receive.
     notifications: Cell<Vec<Notification>>,
     #[cfg(test)]
     controls: std::sync::Arc<tests::Controls>,
@@ -423,6 +534,9 @@ impl EndpointStore {
             batch.changes.push(change);
         }
         let stored = self.database.write_endpoint_batch(batch)?;
+        self.durability.record_write();
+        #[cfg(test)]
+        self.controls.after_write();
         if !stored.is_empty() {
             self.stored_at.set(Some(received));
         }

@@ -585,8 +585,8 @@ impl Database {
         }
     }
 
-    /// Writes `batch` as one synced write, returning its records in write
-    /// order with their actual stored-key timestamps.
+    /// Writes `batch` atomically without syncing the WAL, returning records
+    /// in write order with their actual stored-key timestamps.
     ///
     /// Each record takes the first key, from its own time on, that neither
     /// the store nor an earlier record of the batch holds; a byte-identical
@@ -703,13 +703,23 @@ impl Database {
         for sensor in sensors {
             write.put_cf(sensors_cf, sensor, received_ns.to_be_bytes());
         }
-        // The endpoint is told the records are stored once this returns. The
-        // database flushes its WAL only when asked (`manual_wal_flush`), so
-        // only a synced write is on disk by then.
+        // The receiver releases both its stream lock and these append locks
+        // before waiting for the shared WAL flush that makes this durable.
         self.db
-            .write_opt(write, &synced())
+            .write_opt(write, &WriteOptions::default())
             .context("cannot write an endpoint batch")?;
         Ok(stored)
+    }
+
+    /// Flushes and syncs endpoint writes buffered by `manual_wal_flush`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if RocksDB cannot flush or sync the WAL.
+    pub(crate) fn sync_endpoint_wal(&self) -> Result<()> {
+        self.db
+            .flush_wal(true)
+            .context("cannot sync the endpoint WAL")
     }
 
     /// Returns the first key of `row`, from its own time on, that neither the

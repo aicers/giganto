@@ -1,6 +1,4 @@
-//! What tests control in the receiver: failed writes, a panic under the
-//! lock, a batch write held until released, and how many calls wait for
-//! the lock.
+//! Receiver failure injection and gates for batch writes and shared WAL syncs.
 
 pub(crate) mod macos;
 mod scenes;
@@ -18,6 +16,12 @@ use tokio::sync::watch;
 #[derive(Default)]
 pub(crate) struct Controls {
     fail: AtomicBool,
+    sync_fail: AtomicBool,
+    sync_panic: AtomicBool,
+    write_panic: AtomicBool,
+    sync_gate: Mutex<Option<Arc<Gate>>>,
+    syncs: AtomicU64,
+    sync_delay_ms: AtomicU64,
     panic: AtomicBool,
     gate: Mutex<Option<Arc<Gate>>>,
     waiting: AtomicUsize,
@@ -34,6 +38,46 @@ impl Drop for Waiting<'_> {
 }
 
 impl Controls {
+    /// Fails subsequent WAL syncs, with either an error or a panic.
+    pub(crate) fn fail_sync(&self, panic: bool) {
+        self.sync_fail.store(!panic, Ordering::SeqCst);
+        self.sync_panic.store(panic, Ordering::SeqCst);
+    }
+
+    pub(crate) fn hold_next_sync(&self) -> Arc<Gate> {
+        let gate = Arc::new(Gate::new());
+        *self.sync_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        gate
+    }
+
+    pub(super) fn before_sync(&self) -> Result<()> {
+        self.syncs.fetch_add(1, Ordering::SeqCst);
+        let delay = self.sync_delay_ms.load(Ordering::SeqCst);
+        if delay != 0 {
+            // Simulates disk latency for the requested throughput measurement.
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+        let gate = self.sync_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.hold();
+        }
+        assert!(
+            !self.sync_panic.load(Ordering::SeqCst),
+            "injected sync panic"
+        );
+        if self.sync_fail.load(Ordering::SeqCst) {
+            bail!("injected sync failure");
+        }
+        Ok(())
+    }
+
+    pub(super) fn after_write(&self) {
+        assert!(
+            !self.write_panic.swap(false, Ordering::SeqCst),
+            "injected panic after write"
+        );
+    }
+
     pub(super) fn waiting(&self) -> Waiting<'_> {
         self.waiting.fetch_add(1, Ordering::SeqCst);
         Waiting(&self.waiting)
@@ -2299,5 +2343,324 @@ fn malformed_verdicts_use_conversion_loss_without_partial_storage() {
             vec![]
         );
         assert_eq!(node.records(), vec![]);
+    }
+}
+
+/// Releases a held sync even if an assertion fails, so scoped workers join.
+struct ReleaseGate<'a>(&'a Gate);
+
+impl Drop for ReleaseGate<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// Waits for a gate without sleeping or polling on a test thread.
+fn entered(gate: &Gate) {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(gate.entered());
+}
+
+fn copy_database(node: &Node) -> TempDir {
+    let copy = tempfile::tempdir().unwrap();
+    for file in std::fs::read_dir(node.dir.path()).unwrap() {
+        let file = file.unwrap();
+        if file.file_type().unwrap().is_file() {
+            std::fs::copy(file.path(), copy.path().join(file.file_name())).unwrap();
+        }
+    }
+    copy
+}
+
+#[test]
+fn shared_sync_holds_records_state_and_notifications_until_durable() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let gate = node.flows.controls().hold_next_sync();
+    std::thread::scope(|scope| {
+        let _release = ReleaseGate(&gate);
+        let send = scope.spawn(|| {
+            node.flows.handle(
+                &CancellationToken::new(),
+                &mut conn,
+                Delivered::Message(batch(
+                    STREAM,
+                    vec![process_create(ENDPOINT, STREAM, 1, BASE, "a.exe")],
+                )),
+            )
+        });
+        entered(&gate);
+        assert!(!send.is_finished());
+        assert_eq!(node.records().len(), 1, "queries can see unsynced data");
+        // Taking the stream lock succeeds while the WAL sync is held.
+        assert_eq!(node.flows.entry_id(), Some(ENTRY));
+        let store = node.db.process_create_store().unwrap();
+        let key = record_key(&ENDPOINT.to_string(), BASE);
+        let value = stored_value(&process_create(ENDPOINT, STREAM, 1, BASE, "a.exe"));
+        assert!(
+            matches!(
+                futures_util::FutureExt::now_or_never(store.append_unique(&key, &value)),
+                Some(Ok(crate::storage::UniqueAppend::Duplicate(BASE)))
+            ),
+            "module ingest can take the same append lock during sync"
+        );
+        let copy = copy_database(&node);
+        let before = Database::open(copy.path(), &DbOptions::default()).unwrap();
+        assert_eq!(
+            stored_seqs(&before, &ENDPOINT.to_string(), STREAM),
+            Vec::<u64>::new()
+        );
+        assert_eq!(stored_state(&before, ENTRY, ENDPOINT, STREAM).unwrap().a, 0);
+        gate.release();
+        match send.join().unwrap() {
+            Handled::Done {
+                output,
+                stored_at,
+                notifications,
+            } => {
+                assert_eq!(output, reply(vec![ack(STREAM, 1)]));
+                assert!(stored_at.is_some());
+                assert_eq!(notifications.len(), 1);
+            }
+            Handled::Stopped => panic!("not stopped"),
+        }
+    });
+    let copy = copy_database(&node);
+    let after = Database::open(copy.path(), &DbOptions::default()).unwrap();
+    assert_eq!(stored_seqs(&after, &ENDPOINT.to_string(), STREAM), [1]);
+    assert_eq!(stored_state(&after, ENTRY, ENDPOINT, STREAM).unwrap().a, 1);
+    assert_eq!(node.flows.controls().syncs.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn replay_after_a_panic_waits_for_the_original_write() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let record = process_create(ENDPOINT, STREAM, 1, BASE, "a.exe");
+    node.flows
+        .controls()
+        .write_panic
+        .store(true, Ordering::SeqCst);
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = node.send(&mut conn, batch(STREAM, vec![record.clone()]));
+        }))
+        .is_err()
+    );
+    assert_eq!(node.flows.durability.written(), 2);
+    let gate = node.flows.controls().hold_next_sync();
+    std::thread::scope(|scope| {
+        let _release = ReleaseGate(&gate);
+        let replay = scope.spawn(|| {
+            let mut conn = node.connection();
+            node.open_stream(&mut conn, STREAM)
+        });
+        entered(&gate);
+        assert!(!replay.is_finished(), "even a read-only reply must wait");
+        gate.release();
+        replay.join().unwrap();
+    });
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    assert_eq!(
+        node.send(&mut conn, batch(STREAM, vec![record])),
+        reply(vec![ack(STREAM, 1)])
+    );
+    assert_eq!(node.records().len(), 1);
+}
+
+#[test]
+fn failed_or_panicked_sync_is_final_until_reopen() {
+    for panic in [false, true] {
+        let node = Node::new();
+        let mut conn = node.connection();
+        node.open_stream(&mut conn, STREAM);
+        node.flows
+            .controls()
+            .sync_fail
+            .store(!panic, Ordering::SeqCst);
+        node.flows
+            .controls()
+            .sync_panic
+            .store(panic, Ordering::SeqCst);
+        let record = process_create(ENDPOINT, STREAM, 1, BASE, "a.exe");
+        assert_eq!(
+            node.send(&mut conn, batch(STREAM, vec![record.clone()])),
+            ReceiverOutput::Disconnect
+        );
+        let mut conn = node.connection();
+        assert_eq!(
+            node.send(
+                &mut conn,
+                TelemetryMessage::OpenStream(OpenStream { stream: STREAM })
+            ),
+            ReceiverOutput::Disconnect
+        );
+        assert_eq!(
+            node.send(&mut conn, batch(STREAM, vec![record.clone()])),
+            ReceiverOutput::Disconnect
+        );
+        assert_eq!(node.flows.controls().syncs.load(Ordering::SeqCst), 2);
+        let node = node.reopen();
+        let mut conn = node.connection();
+        node.open_stream(&mut conn, STREAM);
+        assert_eq!(
+            node.send(&mut conn, batch(STREAM, vec![record])),
+            reply(vec![ack(STREAM, 1)])
+        );
+        assert_eq!(node.records().len(), 1);
+    }
+}
+
+#[test]
+fn arrivals_during_sync_need_the_next_round_and_failure_wakes_both_rounds() {
+    // Both an ordinary error and a panic must fail every sync cohort.
+    for (fail, panic) in [(false, false), (true, false), (true, true)] {
+        let durability = super::Durability::default();
+        durability.record_write();
+        let first = Gate::new();
+        let second = Gate::new();
+        std::thread::scope(|scope| {
+            let _first_release = ReleaseGate(&first);
+            let _second_release = ReleaseGate(&second);
+            let leader = scope.spawn(|| {
+                durability.wait(1, || {
+                    first.hold();
+                    assert!(!panic, "injected sync panic with two cohorts");
+                    if fail {
+                        bail!("sync failed")
+                    }
+                    Ok(())
+                })
+            });
+            entered(&first);
+            let same_round = scope.spawn(|| {
+                durability.wait(1, || panic!("the first round already covers this waiter"))
+            });
+            durability.record_write();
+            let later = scope.spawn(|| {
+                durability.wait(2, || {
+                    second.hold();
+                    Ok(())
+                })
+            });
+            first.release();
+            if fail {
+                assert!(!leader.join().unwrap());
+            } else {
+                entered(&second);
+                assert!(leader.join().unwrap());
+                assert!(!later.is_finished());
+                second.release();
+            }
+            assert_eq!(same_round.join().unwrap(), !fail);
+            assert_eq!(later.join().unwrap(), !fail);
+            assert_eq!(durability.failed(), fail);
+        });
+    }
+}
+
+#[test]
+fn blocking_an_endpoint_during_sync_prevents_its_next_write() {
+    let node = Node::new();
+    let mut conn = node.connection();
+    node.open_stream(&mut conn, STREAM);
+    let gate = node.flows.controls().hold_next_sync();
+    std::thread::scope(|scope| {
+        let _release = ReleaseGate(&gate);
+        let send = scope.spawn(|| {
+            node.send(
+                &mut conn,
+                batch(
+                    STREAM,
+                    vec![process_create(ENDPOINT, STREAM, 1, BASE, "a.exe")],
+                ),
+            )
+        });
+        entered(&gate);
+        {
+            let _guard = node.flows.lock();
+            node.db.block_endpoints(&[ENDPOINT], BASE).unwrap();
+        }
+        gate.release();
+        let _ = send.join().unwrap();
+    });
+    assert_eq!(
+        node.send(
+            &mut conn,
+            batch(
+                STREAM,
+                vec![process_create(ENDPOINT, STREAM, 2, BASE + 1, "b.exe")]
+            )
+        ),
+        ReceiverOutput::Disconnect
+    );
+    assert_eq!(node.records().len(), 1);
+}
+
+/// The deliberate delay models the disk requested by the issue; it is
+/// benchmark workload, not synchronisation between test threads.
+#[test]
+fn measure_shared_sync_throughput() {
+    use std::time::{Duration, Instant};
+    for delay in [0, 50] {
+        for endpoints in [1_u128, 10, 50] {
+            let node = Node::new();
+            let connections: Vec<_> = (1..=endpoints)
+                .map(|id| {
+                    let endpoint = Uuid::from_u128(id);
+                    let mut conn = ReceiverConnection::new(endpoint, convert::accepted_kinds());
+                    node.open_stream(&mut conn, STREAM);
+                    (endpoint, conn)
+                })
+                .collect();
+            node.flows.controls().syncs.store(0, Ordering::SeqCst);
+            node.flows
+                .controls()
+                .sync_delay_ms
+                .store(delay, Ordering::SeqCst);
+            let start = Instant::now();
+            let latencies = std::thread::scope(|scope| {
+                let mut tasks = Vec::new();
+                for (endpoint, mut conn) in connections {
+                    let node = &node;
+                    tasks.push(scope.spawn(move || {
+                        let mut latencies = Vec::new();
+                        for seq in 1..=20 {
+                            let record = process_create(endpoint, STREAM, seq, BASE, "a.exe");
+                            let start = Instant::now();
+                            assert_eq!(
+                                node.send(&mut conn, batch(STREAM, vec![record])),
+                                reply(vec![ack(STREAM, seq)])
+                            );
+                            latencies.push(start.elapsed());
+                        }
+                        latencies
+                    }));
+                }
+                tasks
+                    .into_iter()
+                    .flat_map(|task| task.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            let elapsed = start.elapsed();
+            let syncs = node.flows.controls().syncs.load(Ordering::SeqCst);
+            let mean = latencies.iter().sum::<Duration>().as_secs_f64() * 1000.0
+                / f64::from(u32::try_from(latencies.len()).unwrap());
+            eprintln!(
+                "endpoint benchmark: endpoints={endpoints} sync_ms={delay} batches/s={:.1} mean_reply_ms={mean:.1} syncs={syncs}",
+                f64::from(u32::try_from(endpoints * 20).unwrap()) / elapsed.as_secs_f64()
+            );
+            if delay == 50 && endpoints == 50 {
+                assert!(syncs <= 45, "1000 batches used {syncs} syncs");
+            }
+            if endpoints == 1 {
+                assert_eq!(syncs, 20);
+            }
+        }
     }
 }
