@@ -1,11 +1,4 @@
-//! Routines to check the format version of the data directory.
-//!
-//! No migration step exists: this release opens the data directories of 0.42.0
-//! and later as they are. Column families they lack are created when the
-//! database is opened, and records in an earlier layout are read as described in
-//! `decode`, without being rewritten. A later release whose format can neither be
-//! added to nor read that way, and that must keep opening an earlier one, adds
-//! its migration step to `migrate_data_dir`.
+//! Checks data directory versions; only the current minor release is accepted.
 
 use std::{
     fs::{File, create_dir_all},
@@ -19,13 +12,8 @@ use semver::{Version, VersionReq};
 use super::DbOptions;
 use crate::version_req::version_req;
 
-// The `COMPATIBLE_VERSION_REQ` defines the data directory format versions this release opens.
-// Its lower bound is a literal, because everything stored since 0.42.0 can still be read: what has
-// changed since then is only added column families and the record layouts `decode_record` covers.
-// A release that changes more lets the lower bound follow its own minor release again, or keeps
-// opening the earlier ones and adds a migration step to `migrate_data_dir`.
-// The upper bound is derived, so a release pull request needs no hand edit.
-pub(crate) const COMPATIBLE_VERSION_REQ: &str = version_req!("0.42.0");
+// Data directories, like clients and peers, must match this crate's minor release.
+pub(crate) const COMPATIBLE_VERSION_REQ: &str = version_req!();
 
 /// Checks the format version of the data directory.
 ///
@@ -117,11 +105,11 @@ mod tests {
         let compatible = VersionReq::parse(COMPATIBLE_VERSION_REQ).expect("valid semver");
         let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("valid semver");
 
-        // The crate version, the first release of its minor and the first
-        // release with this format are compatible.
+        // Only this minor release is compatible.
         assert!(compatible.matches(&current));
         assert!(compatible.matches(&current_minor_version()));
-        assert!(compatible.matches(&Version::new(0, 42, 0)));
+        assert!(!compatible.matches(&Version::new(0, 42, 0)));
+        assert!(!compatible.matches(&crate::version_req::previous_minor_version()));
 
         // Releases before that are not.
         assert!(!compatible.matches(&Version::new(0, 41, 0)));
@@ -130,7 +118,8 @@ mod tests {
 
     #[test]
     fn migrate_data_dir_refuses_earlier_versions() {
-        for marker in ["0.13.0", "0.21.0", "0.33.0", "0.41.0"] {
+        let previous = crate::version_req::previous_minor_version().to_string();
+        for marker in ["0.13.0", "0.21.0", "0.33.0", "0.41.0", "0.42.0", &previous] {
             let version_dir = tempfile::tempdir().unwrap();
             let version_path = mock_version_file(&version_dir, marker);
             let db_options = DbOptions::new(8000, 512, 8, 2, true);
@@ -157,18 +146,15 @@ mod tests {
 
     #[test]
     fn migrate_data_dir_opens_releases_with_this_format() {
-        // Every minor release from 0.42 to the current one.
-        for minor in 42..=current_minor_version().minor {
-            let marker = Version::new(0, minor, 0).to_string();
-            let version_dir = tempfile::tempdir().unwrap();
-            let version_path = mock_version_file(&version_dir, &marker);
+        let marker = current_minor_version().to_string();
+        let version_dir = tempfile::tempdir().unwrap();
+        let version_path = mock_version_file(&version_dir, &marker);
 
-            migrate_data_dir(version_dir.path(), &DbOptions::default())
-                .expect("a data directory with this format must open");
+        migrate_data_dir(version_dir.path(), &DbOptions::default())
+            .expect("a data directory with this format must open");
 
-            assert_eq!(fs::read_to_string(&version_path).unwrap(), marker);
-            assert!(!version_dir.path().join("db").exists());
-        }
+        assert_eq!(fs::read_to_string(&version_path).unwrap(), marker);
+        assert!(!version_dir.path().join("db").exists());
     }
 
     #[test]

@@ -436,6 +436,10 @@ query NetworkSession(
         request
         omittedContexts
         omittedRequests
+        pipe
+        sessionId
+        fid
+        serverGuid
         inputPort
         channelVlan
         vlan
@@ -611,6 +615,12 @@ query NetworkSession(
         continued
         previousSessionId
         serverGuid
+        minWriteOffset
+        setFileSize
+        renameReplaces
+        createOptions
+        fileAttributes
+        serverFlags
         inputPort
         channelVlan
         vlan

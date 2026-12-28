@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{ndp::ndp_body, *};
-use crate::storage::Database;
+use crate::{graphql::network::format_bytes, storage::Database};
 
 const HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -655,11 +655,11 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
             vec![
                 "785\t3221225506\t18446744073709551615\t4294967295\tuser\tDOMAIN\t4294967295\t\
                  4294967295\t3\t18446744073709551615\t18446744073709551615\trenamed\ttrue\ttrue\t\
-                 true\t18446744073709551615\tf0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+                 true\t18446744073709551615\tf0f1f2f3f4f5f6f7f8f9fafbfcfdfeff\t18446744073709551615\t18446744073709551615\tfalse\t0\t0\t0"
                     .to_string(),
                 format!(
                     "0\t4294967295\t0\t0\t-\t-\t0\t0\t4294967295\t0\t0\t-\tfalse\tfalse\tfalse\t0\t\
-                     {zeros}"
+                     {zeros}\t18446744073709551615\t18446744073709551615\tfalse\t0\t0\t0"
                 ),
             ],
         ),
@@ -682,6 +682,108 @@ pub(crate) fn field_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -
             }
         })
         .collect()
+}
+
+/// Distinct, unknown and largest values of the SMB and SMB-pipe fields.
+fn smb_pipe_cases(db: &Database, sensor: Option<&str>, timestamp: i64) -> Vec<FieldCase> {
+    let mut cases = Vec::new();
+    let smb = [
+        Smb {
+            min_write_offset: 17,
+            set_file_size: 29,
+            rename_replaces: true,
+            create_options: 31,
+            file_attributes: 37,
+            server_flags: 41,
+            ..smb_body()
+        },
+        smb_body(),
+        Smb {
+            min_write_offset: u64::MAX,
+            set_file_size: u64::MAX,
+            rename_replaces: true,
+            create_options: u32::MAX,
+            file_attributes: u32::MAX,
+            server_flags: u32::MAX,
+            ..smb_body()
+        },
+    ];
+    let dce = [
+        DceRpc {
+            pipe: String::new(),
+            omitted_contexts: 23,
+            omitted_requests: 29,
+            session_id: 43,
+            fid: std::array::from_fn(|i| u8::try_from(i).unwrap()),
+            server_guid: std::array::from_fn(|i| u8::try_from(i + 16).unwrap()),
+            ..dce_rpc_body()
+        },
+        dce_rpc_body(),
+        DceRpc {
+            pipe: "host\t\"파이프".to_string(),
+            omitted_contexts: u64::MAX,
+            omitted_requests: u64::MAX,
+            session_id: u64::MAX,
+            fid: [255; 16],
+            server_guid: [255; 16],
+            ..dce_rpc_body()
+        },
+    ];
+    let mut stored = store_cases!(db, sensor, timestamp;
+        Smb "smbRawEvents" "smb" "smb": smb;
+        DceRpc "dceRpcRawEvents" "dce_rpc" "dce rpc": dce;
+    )
+    .into_iter();
+    let record = stored.next().unwrap();
+    cases.push(FieldCase {
+        columns: vec!["17\t29\ttrue\t31\t37\t41".into(),
+            format!("{0}\t{0}\tfalse\t0\t0\t0", u64::MAX),
+            format!("{0}\t{0}\ttrue\t{1}\t{1}\t{1}", u64::MAX, u32::MAX)],
+        record,
+        selection: "minWriteOffset setFileSize renameReplaces createOptions fileAttributes serverFlags",
+        nodes: smb.iter().map(|r| json!({"minWriteOffset": r.min_write_offset.to_string(),
+            "setFileSize": r.set_file_size.to_string(), "renameReplaces": r.rename_replaces,
+            "createOptions": r.create_options.to_string(), "fileAttributes": r.file_attributes.to_string(),
+            "serverFlags": r.server_flags.to_string()})).collect(),
+        rows: smb.iter().map(|r| json!({"min_write_offset": r.min_write_offset,
+            "set_file_size": r.set_file_size, "rename_replaces": r.rename_replaces,
+            "create_options": r.create_options, "file_attributes": r.file_attributes,
+            "server_flags": r.server_flags})).collect(),
+        keys: vec!["server_guid", "min_write_offset", "set_file_size", "rename_replaces",
+            "create_options", "file_attributes", "server_flags"],
+    });
+    let record = stored.next().unwrap();
+    cases.push(FieldCase {
+        columns: vec![
+            "-\t43\t000102030405060708090a0b0c0d0e0f\t101112131415161718191a1b1c1d1e1f".into(),
+            format!("-\t0\t{0}\t{0}", "0".repeat(32)),
+            format!("host \"파이프\t{}\t{1}\t{1}", u64::MAX, "f".repeat(32)),
+        ],
+        record,
+        selection: "pipe sessionId fid serverGuid",
+        nodes: dce
+            .iter()
+            .map(|r| {
+                json!({"pipe": r.pipe, "sessionId": r.session_id.to_string(),
+            "fid": format_bytes(r.fid), "serverGuid": format_bytes(r.server_guid)})
+            })
+            .collect(),
+        rows: dce
+            .iter()
+            .map(|r| {
+                json!({"pipe": r.pipe, "session_id": r.session_id,
+            "fid": format_bytes(r.fid), "server_guid": format_bytes(r.server_guid)})
+            })
+            .collect(),
+        keys: vec![
+            "omitted_requests",
+            "pipe",
+            "session_id",
+            "fid",
+            "server_guid",
+        ],
+    });
+    cases
 }
 
 /// Stores part numbers and trailing omission counts at distinct, unknown and
@@ -719,7 +821,7 @@ pub(crate) fn part_and_omission_cases(
             let base = $body.to_string();
             let base_columns: Vec<_> = base.split('\t').collect();
             let prefix_len = base_columns.len() - 3 - values.len()
-                - if $protocol == "ftp" { 2 } else { 0 };
+                - if $protocol == "ftp" { 2 } else if $protocol == "dce rpc" { 4 } else { 0 };
             for text in &record.texts {
                 assert!(text.split('\t').take(prefix_len)
                     .eq(base_columns.iter().take(prefix_len).copied()), "{text}");
@@ -748,6 +850,33 @@ pub(crate) fn part_and_omission_cases(
     ftp.columns = [43_u32, 1, u32::MAX]
         .map(|part| format!("{part}\t-\t0"))
         .to_vec();
+    for added in smb_pipe_cases(db, sensor, timestamp) {
+        if added.record.protocol == "dce rpc" {
+            let existing = cases
+                .iter_mut()
+                .find(|case| case.record.protocol == "dce rpc")
+                .unwrap();
+            existing.record = added.record;
+            existing.selection = "omittedContexts omittedRequests pipe sessionId fid serverGuid";
+            for (old, new) in existing.nodes.iter_mut().zip(added.nodes) {
+                old.as_object_mut()
+                    .unwrap()
+                    .extend(new.as_object().unwrap().clone());
+            }
+            for (old, new) in existing.rows.iter_mut().zip(added.rows) {
+                old.as_object_mut()
+                    .unwrap()
+                    .extend(new.as_object().unwrap().clone());
+            }
+            for (old, new) in existing.columns.iter_mut().zip(added.columns) {
+                old.push('\t');
+                old.push_str(&new);
+            }
+            existing.keys.extend(added.keys.into_iter().skip(1));
+        } else {
+            cases.push(added);
+        }
+    }
     cases
 }
 
@@ -881,6 +1010,10 @@ async fn new_network_fields_have_the_documented_types() {
             vec![
                 ("omittedContexts", "StringNumberU64!"),
                 ("omittedRequests", "StringNumberU64!"),
+                ("pipe", "String!"),
+                ("sessionId", "StringNumberU64!"),
+                ("fid", "String!"),
+                ("serverGuid", "String!"),
             ],
         ),
         (
@@ -954,6 +1087,12 @@ async fn new_network_fields_have_the_documented_types() {
                 ("encrypted", "Boolean!"),
                 ("continued", "Boolean!"),
                 ("previousSessionId", "StringNumberU64!"),
+                ("minWriteOffset", "StringNumberU64!"),
+                ("setFileSize", "StringNumberU64!"),
+                ("renameReplaces", "Boolean!"),
+                ("createOptions", "StringNumberU32!"),
+                ("fileAttributes", "StringNumberU32!"),
+                ("serverFlags", "StringNumberU32!"),
                 ("serverGuid", "String!"),
             ],
         ),

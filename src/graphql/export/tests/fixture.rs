@@ -1900,6 +1900,10 @@ pub(super) fn insert_dce_rpc_raw_event(
     key.extend(timestamp.to_be_bytes());
 
     let dce_rpc_body = DceRpc {
+        pipe: String::new(),
+        session_id: 0,
+        fid: [0; 16],
+        server_guid: [0; 16],
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
@@ -2153,6 +2157,12 @@ pub(super) fn insert_smb_raw_event(store: &RawEventStore<Smb>, sensor: &str, tim
     key.extend(timestamp.to_be_bytes());
 
     let smb_body = Smb {
+        min_write_offset: u64::MAX,
+        set_file_size: u64::MAX,
+        rename_replaces: false,
+        create_options: 0,
+        file_attributes: 0,
+        server_flags: 0,
         orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
         orig_port: 46378,
         resp_addr: "31.3.245.133".parse::<IpAddr>().unwrap(),

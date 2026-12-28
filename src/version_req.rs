@@ -67,15 +67,14 @@ mod tests {
     }
 
     /// The nodes of a cluster, sensors and publish clients run one minor
-    /// release. Data directories of 0.42 stay accepted by the releases after it.
+    /// release, including the data directory format.
     #[test]
     fn bounds_start_at_their_oldest_accepted_release() {
         let current = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
         let own_minor = Version::new(current.major, current.minor, 0);
-        let kept = Version::new(0, 42, 0);
         for (name, req, oldest) in [
             ("PEER_VERSION_REQ", PEER_VERSION_REQ, &own_minor),
-            ("COMPATIBLE_VERSION_REQ", COMPATIBLE_VERSION_REQ, &kept),
+            ("COMPATIBLE_VERSION_REQ", COMPATIBLE_VERSION_REQ, &own_minor),
             ("INGEST_VERSION_REQ", INGEST_VERSION_REQ, &own_minor),
             ("PUBLISH_VERSION_REQ", PUBLISH_VERSION_REQ, &own_minor),
         ] {

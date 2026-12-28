@@ -1337,30 +1337,6 @@ mod tests {
         }
     }
 
-    /// Records that release 0.43 stored without the number of omitted files are
-    /// served, both by range and by timestamp.
-    #[test]
-    fn records_of_the_earlier_layout_are_served() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = crate::storage::Database::open(dir.path(), &crate::storage::DbOptions::default())
-            .unwrap();
-        let record = crate::graphql::network::tests::http_body();
-        let trailing = bincode::serialize(&record.origin).unwrap().len();
-        let bytes = crate::storage::earlier_layout(&record, size_of::<u64>(), trailing);
-        let key = crate::storage::StorageKey::builder()
-            .start_key("sensor")
-            .end_key(7)
-            .build()
-            .key();
-        db.http_store().unwrap().append(&key, &bytes).unwrap();
-
-        let expected = super::encode_frame(&record, 7, "sensor").unwrap();
-        let store = super::open_kind_store(&db, "http").unwrap().store;
-        let by_range: Vec<_> = store.range_frames("sensor", None, 0, 10).collect();
-        assert_eq!(by_range, [Ok(expected.clone())]);
-        assert_eq!(store.lookup_frames("sensor", None, &[7]), [Ok(expected)]);
-    }
-
     #[test]
     fn host_state_range_reads_are_served() {
         let dir = tempfile::tempdir().unwrap();

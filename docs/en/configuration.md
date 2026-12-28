@@ -118,8 +118,8 @@ as `0.42.x` and `0.43.x`, refuse each other, and until all nodes run the same
 one, a query does not reach the sensors of a node that refused the connection.
 Upgrade sensors and other clients to the same minor release too, because the
 records and requests they exchange with Giganto have changed. This release
-refuses those of earlier ones, but it opens a data directory of 0.42, 0.43 or
-0.44 as it is.
+refuses clients and data directories of earlier minor releases. An older data
+directory is left unchanged; install the deployment anew without migration.
 
 ## Endpoint Entry
 

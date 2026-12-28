@@ -83,7 +83,8 @@ use crate::version_req::version_req;
 // bound follows the crate's minor release, because what these clients exchange with Giganto has
 // changed since 0.43: the PCAP request a sensor receives, and the FTP, NFS, DCE/RPC, LDAP, MQTT and
 // HTTP records in streams. FTP records have changed again since 0.44, and so have the columns of
-// range responses. A client made for an earlier release would misread them.
+// range responses. SMB and DCE/RPC change again in the next minor release.
+// A client made for an earlier release would misread them.
 // The upper bound is derived too, so a release pull request needs no hand edit.
 pub(crate) const PUBLISH_VERSION_REQ: &str = version_req!();
 /// Names the publish subsystem tracker in the drain progress log.

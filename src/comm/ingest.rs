@@ -86,7 +86,7 @@ const SENSOR_INTERVAL: u64 = 60 * 60 * 24;
 // sensor must announce a version within the range. Its lower bound follows the crate's minor
 // release, because what sensors send has changed since 0.43: packets and the FTP, NFS, DCE/RPC,
 // LDAP, MQTT and HTTP records have new fields, and FTP records have more since 0.44. Records are
-// stored and forwarded as received.
+// stored and forwarded as received. SMB and DCE/RPC have new fields in the next minor release.
 // The upper bound is derived too, so a release pull request needs no hand edit.
 pub(crate) const INGEST_VERSION_REQ: &str = version_req!();
 /// The answer to a sensor that announces which sensors store its packets.

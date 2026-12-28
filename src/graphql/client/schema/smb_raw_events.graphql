@@ -65,6 +65,12 @@ query SmbRawEvents(
         continued
         previousSessionId
         serverGuid
+        minWriteOffset
+        setFileSize
+        renameReplaces
+        createOptions
+        fileAttributes
+        serverFlags
         inputPort
         channelVlan
         vlan
