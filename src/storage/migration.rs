@@ -141,6 +141,24 @@ mod tests {
                 .map(|entry| entry.unwrap().file_name())
                 .collect();
             assert_eq!(entries, ["VERSION"], "{marker}: nothing else is created");
+
+            // A refused directory may already contain a database and operator files.
+            let db_dir = version_dir.path().join("db");
+            fs::create_dir(&db_dir).unwrap();
+            let manifest_path = db_dir.join("MANIFEST-000001");
+            let manifest = b"existing database manifest\0\xff";
+            fs::write(&manifest_path, manifest).unwrap();
+            let note_path = version_dir.path().join("operator-note");
+            fs::write(&note_path, b"keep this file").unwrap();
+
+            migrate_data_dir(version_dir.path(), &db_options)
+                .expect_err("a populated earlier data directory must be refused");
+
+            assert_eq!(fs::read_to_string(&version_path).unwrap(), marker);
+            assert_eq!(fs::read(&manifest_path).unwrap(), manifest);
+            assert_eq!(fs::read(&note_path).unwrap(), b"keep this file");
+            assert_eq!(fs::read_dir(&db_dir).unwrap().count(), 1);
+            assert_eq!(fs::read_dir(version_dir.path()).unwrap().count(), 3);
         }
     }
 

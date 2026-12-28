@@ -36,10 +36,11 @@ values unchanged.
 
 A row of a CSV export and of a response to a publish range read has exactly the
 columns that giganto-client 0.44.0 writes for the record, after the storage time
-and the sensor. The values above are therefore columns there, directly before
-the last three. In releases 0.42 to 0.44 the rows did not have them. For FTP,
-`logins` and `omitted_logins` come between the number of the record and the last
-three columns.
+and the sensor. The values above precede the last three origin columns; for
+DCE/RPC, the four pipe fields come between the omission counts and the origin.
+In releases 0.42 to 0.44 the rows did not have these counts or part numbers.
+For FTP, `logins` and `omitted_logins` come between the number of the record and
+the last three columns.
 
 ### Capture origin
 
