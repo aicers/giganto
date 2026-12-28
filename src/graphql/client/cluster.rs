@@ -1011,6 +1011,8 @@ macro_rules! impl_from_giganto_network_filter_for_graphql_client {
                         resp_addr: filter.resp_addr.map(Into::into),
                         orig_port: filter.orig_port.map(Into::into),
                         resp_port: filter.resp_port.map(Into::into),
+                        hosts: filter.hosts.map(|ranges| ranges.into_iter().map(Into::into).collect()),
+                        ports: filter.ports.map(|ranges| ranges.into_iter().map(Into::into).collect()),
                         protos: filter
                             .protos
                             .map(|protos| protos.into_iter().map(Into::into).collect()),

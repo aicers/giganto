@@ -98,7 +98,7 @@ fn arguments(forward: bool, size: usize, cursor: Option<&str>) -> String {
 
 /// Follows the cursors of a query with a limit to the end and returns the
 /// cursors of all pages, in scan order.
-async fn follow(
+pub(super) async fn follow(
     schema: &TestSchema,
     root: &str,
     filter: &str,
@@ -139,11 +139,12 @@ enum Stored {
 use Stored::{Match, Miss, Undecodable};
 
 /// The matching records meet each of these alone.
-const FILTERS: [&str; 2] = [
+const FILTERS: [&str; 3] = [
     "vlans: [10]",
     // Without a condition on the record itself, an unlimited query counts any
     // record as a further page. One with a limit does not.
     r#"origAddr: { start: "10.0.0.1", end: "10.0.0.2" }"#,
+    r#"hosts: [{ start: "10.0.0.1", end: "10.0.0.2" }]"#,
 ];
 
 /// Returns the Community IDs of the records of `store_records` that have the
