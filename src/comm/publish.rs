@@ -74,7 +74,8 @@ use crate::server::{
     Certs, config_client, config_server, connected_client_display_from_cert,
     extract_cert_from_conn, service_fqdn_from_cert,
 };
-use crate::storage::{Database, Direction, KeyValue, RawEventStore, StorageKey, decode_record};
+use crate::storage::read::{LOOKUP_KEYS, range_part, read_step};
+use crate::storage::{Database, RawEventStore, StorageKey, StoreSnapshot, decode_record};
 use crate::tls_reload::{self, TlsWatch};
 use crate::version_req::version_req;
 
@@ -531,6 +532,7 @@ async fn handle_connection(
                 let tls_watch = tls_watch.clone();
                 let request_tracker = tracker.clone();
                 let queues = Arc::clone(&queues);
+                let request_conn = connection.clone();
                 let spawned = tracker.spawn(task_name.clone(), move |token| async move {
                     // Cancelled by drop, at the task level. Everything a
                     // request handler holds is a QUIC stream and a store
@@ -545,6 +547,7 @@ async fn handle_connection(
                     select! {
                         biased;
                         () = token.cancelled() => {}
+                        _ = request_conn.closed() => {}
                         result = handle_request(
                             stream,
                             db,
@@ -1350,15 +1353,8 @@ where
     let channel_keys = msg.channel_keys(sensor.as_deref(), record_type)?;
 
     let (send, mut recv) = queues.channel(subscription.clone(), msg.is_semi_supervised());
-    let iter = snapshot_and_register(
-        &store,
-        &msg,
-        kind,
-        &stream_direct_channels,
-        &channel_keys,
-        &send,
-    )
-    .await?;
+    let snapshot =
+        snapshot_and_register(&store, &msg, &stream_direct_channels, &channel_keys, &send).await?;
 
     // The entries just registered belong to this task from here on, so every
     // exit path below has to run through `remove_owned_channel_keys`. The
@@ -1379,7 +1375,7 @@ where
             biased;
             () = token.cancelled() => return Ok(()),
             () = queues.slow_closed() => return Ok(()),
-            result = start_stream(&mut sender, iter, &msg, record_type) => result?,
+            result = start_stream(&mut sender, snapshot, kind, &msg, record_type) => result?,
         };
         forward_realtime_records(&mut sender, &mut recv, &conn, &token, &subscription).await;
         Ok(())
@@ -1394,45 +1390,29 @@ where
 async fn snapshot_and_register<'db, T, N>(
     store: &RawEventStore<'db, T>,
     msg: &N,
-    kind: Option<String>,
     stream_direct_channels: &StreamDirectChannels,
     channel_keys: &[StreamChannelKey],
     send: &StreamSender,
-) -> Result<Option<Box<dyn Iterator<Item = Result<KeyValue<T>>> + Send + 'db>>>
+) -> Result<Option<StoreSnapshot<'db, T>>>
 where
     T: DeserializeOwned + Send + 'db,
     N: RequestStreamMessage,
 {
     let mut channels = stream_direct_channels.write().await;
-    // Ingest holds a read guard from storage through notification. Creating
-    // the iterator here makes every stored record belong to exactly one path.
-    let iter = if msg.is_time_series_generator() {
-        let prefix = StorageKey::builder()
-            .start_key(&msg.sensor()?)
-            .mid_key(kind.map(|s| s.as_bytes().to_vec()))
-            .build()
-            .key();
-        let iter = store.timestamp_range_iter(
-            &prefix,
-            Some(DateTime::from_timestamp_nanos(msg.start_time())),
-            None,
-            None,
-            Direction::Forward,
-        );
-        Some(Box::new(iter) as Box<dyn Iterator<Item = Result<KeyValue<T>>> + Send>)
-    } else {
-        None
-    };
+    // Ingest holds a read guard from storage through notification. Only the
+    // snapshot boundary belongs under this guard; seeking may wait on disk.
+    let snapshot = msg.is_time_series_generator().then(|| store.snapshot());
     for c_key in channel_keys {
         channels.insert(c_key.clone(), send.clone());
     }
-    Ok(iter)
+    Ok(snapshot)
 }
 
 /// Writes the start message and replays the snapshot after releasing the write guard.
 async fn start_stream<T, N>(
     sender: &mut SendStream,
-    iter: Option<Box<dyn Iterator<Item = Result<KeyValue<T>>> + Send + '_>>,
+    snapshot: Option<StoreSnapshot<'_, T>>,
+    kind: Option<String>,
     msg: &N,
     record_type: RequestStreamRecord,
 ) -> Result<()>
@@ -1461,14 +1441,43 @@ where
             record_type
         );
 
-        for item in iter.into_iter().flatten() {
-            let (key, val) = item.context("Failed to read database")?;
-            let (Some(orig_addr), Some(resp_addr)) = (val.orig_addr(), val.resp_addr()) else {
-                bail!("Failed to deserialize database data");
-            };
-            if msg.filter_ip(orig_addr, resp_addr) {
-                let timestamp = i64::from_be_bytes(key[(key.len() - TIMESTAMP_SIZE)..].try_into()?);
-                send_time_series_generator_data(sender, timestamp, val).await?;
+        if let Some(snapshot) = snapshot {
+            let prefix = StorageKey::builder()
+                .start_key(&msg.sensor()?)
+                .mid_key(kind.map(String::into_bytes))
+                .build()
+                .key();
+            let mut iter = read_for_stream(sender, || {
+                snapshot
+                    .timestamp_range_scan(
+                        &prefix,
+                        Some(DateTime::from_timestamp_nanos(msg.start_time())),
+                        None,
+                    )
+                    .peekable()
+            })
+            .await?;
+            loop {
+                let part = read_for_stream(sender, || range_part(&mut iter, usize::MAX)).await?;
+                if part.is_empty() {
+                    break;
+                }
+                for item in part {
+                    let (key, val) = item.context("Failed to read database")?;
+                    if key.len() < prefix.len() + TIMESTAMP_SIZE {
+                        continue;
+                    }
+                    let val = decode_record::<T>(&val)?;
+                    let (Some(orig_addr), Some(resp_addr)) = (val.orig_addr(), val.resp_addr())
+                    else {
+                        bail!("Failed to deserialize database data");
+                    };
+                    if msg.filter_ip(orig_addr, resp_addr) {
+                        let timestamp =
+                            i64::from_be_bytes(key[(key.len() - TIMESTAMP_SIZE)..].try_into()?);
+                        send_time_series_generator_data(sender, timestamp, val).await?;
+                    }
+                }
             }
         }
 
@@ -3162,18 +3171,32 @@ where
     };
 
     let prefix = key_builder.build().key();
-    let iter = store.timestamp_range_iter(
-        &prefix,
-        Some(DateTime::from_timestamp_nanos(request_range.start)),
-        Some(DateTime::from_timestamp_nanos(request_range.end)),
-        None,
-        Direction::Forward,
-    );
-
-    for item in iter.take(request_range.count) {
-        let (key, val) = item.context("Failed to read Database")?;
-        let timestamp = i64::from_be_bytes(key[(key.len() - TIMESTAMP_SIZE)..].try_into()?);
-        send_range_data(send, Some((val, timestamp, &request_range.sensor))).await?;
+    let mut iter = read_for_stream(send, || {
+        store
+            .timestamp_range_scan(
+                &prefix,
+                Some(DateTime::from_timestamp_nanos(request_range.start)),
+                Some(DateTime::from_timestamp_nanos(request_range.end)),
+            )
+            .peekable()
+    })
+    .await?;
+    let mut remaining = request_range.count;
+    while remaining > 0 {
+        let part = read_for_stream(send, || range_part(&mut iter, remaining)).await?;
+        if part.is_empty() {
+            break;
+        }
+        for item in part {
+            let (key, val) = item.context("Failed to read Database")?;
+            if key.len() < prefix.len() + TIMESTAMP_SIZE {
+                continue;
+            }
+            remaining -= 1;
+            let timestamp = i64::from_be_bytes(key[(key.len() - TIMESTAMP_SIZE)..].try_into()?);
+            let val = decode_record::<T>(&val)?;
+            send_range_data(send, Some((val, timestamp, &request_range.sensor))).await?;
+        }
     }
 
     Ok(())
@@ -3354,6 +3377,15 @@ async fn req_inputs_by_gigantos_in_charge(
     (handle_by_current_giganto, handle_by_peer_gigantos)
 }
 
+/// Waits for a read place without retaining one after the receiver stops.
+async fn read_for_stream<T>(send: &SendStream, read: impl FnOnce() -> T) -> Result<T> {
+    select! {
+        biased;
+        _ = send.stopped() => bail!("publish response stream stopped"),
+        part = read_step(read) => Ok(part),
+    }
+}
+
 async fn process_raw_event_in_current_giganto<T>(
     send: &mut SendStream,
     store: RawEventStore<'_, T>,
@@ -3362,14 +3394,17 @@ async fn process_raw_event_in_current_giganto<T>(
 where
     T: DeserializeOwned + ResponseRangeData,
 {
-    let mut output: Vec<(i64, String, Vec<u8>)> = Vec::new();
-    for (sensor, timestamps) in handle_by_current_giganto {
-        output.extend_from_slice(&store.batched_multi_get_with_sensor(&sensor, &timestamps));
-    }
-
-    for (timestamp, sensor, value) in output {
-        let val = decode_record::<T>(&value)?;
-        send_range_data(send, Some((val, timestamp, &sensor))).await?;
+    for (sensor, mut timestamps) in handle_by_current_giganto {
+        timestamps.sort_unstable();
+        for group in timestamps.chunks(LOOKUP_KEYS) {
+            let part =
+                read_for_stream(send, || store.batched_multi_get_with_sensor(&sensor, group))
+                    .await?;
+            for (timestamp, sensor, value) in part {
+                let val = decode_record::<T>(&value)?;
+                send_range_data(send, Some((val, timestamp, &sensor))).await?;
+            }
+        }
     }
 
     Ok(())

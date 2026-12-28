@@ -55,7 +55,7 @@ use tracing::warn;
 
 use super::{
     close_peer_connection, connect, is_current_giganto_in_charge, peer_in_charge_publish_addr,
-    peer_name,
+    peer_name, read_for_stream,
 };
 use crate::comm::{
     IngestSensors,
@@ -63,9 +63,8 @@ use crate::comm::{
 };
 use crate::datetime::DateTime;
 use crate::graphql::TIMESTAMP_SIZE;
-use crate::storage::{
-    Database, Direction, RawEventStore, StorageKey, StoreSnapshot, decode_record,
-};
+use crate::storage::read::{LOOKUP_KEYS, read_step};
+use crate::storage::{Database, RawEventStore, StorageKey, StoreSnapshot, decode_record};
 use crate::tls_reload::TlsWatch;
 
 /// How long a multi-source read or a re-read with status waits on a peer at
@@ -104,16 +103,18 @@ type FrameResult = Result<(i64, Vec<u8>), String>;
 
 /// One kind's store, with the type its values decode to erased, producing the
 /// frames a client receives.
-trait EventStore<'db>: Send {
+trait EventStore<'db>: Send + Sync {
     /// Returns the events of `source` from `start` (inclusive) to `end`
     /// (exclusive), in time order, as `(timestamp, frame)` pairs.
+    /// A malformed key yields `None`, keeping skipped rows visible to the
+    /// blocking-step budget without emitting a frame or failing the source.
     fn range_frames(
         &self,
         source: &str,
         mid_key: Option<&[u8]>,
         start: i64,
         end: i64,
-    ) -> Box<dyn Iterator<Item = FrameResult> + Send + 'db>;
+    ) -> Box<dyn Iterator<Item = Option<FrameResult>> + Send + 'db>;
 
     /// Looks up the events of `source` at `timestamps`, returning a frame for
     /// each stored event and an error for each one that could not be read or
@@ -128,7 +129,7 @@ trait EventStore<'db>: Send {
 
 impl<'db, T> EventStore<'db> for RawEventStore<'db, T>
 where
-    T: DeserializeOwned + ResponseRangeData + Send + 'db,
+    T: DeserializeOwned + ResponseRangeData + Send + Sync + 'db,
 {
     fn range_frames(
         &self,
@@ -136,25 +137,29 @@ where
         mid_key: Option<&[u8]>,
         start: i64,
         end: i64,
-    ) -> Box<dyn Iterator<Item = FrameResult> + Send + 'db> {
+    ) -> Box<dyn Iterator<Item = Option<FrameResult>> + Send + 'db> {
         let prefix = StorageKey::builder()
             .start_key(source)
             .mid_key(mid_key.map(<[u8]>::to_vec))
             .build()
             .key();
         let source = source.to_owned();
-        let iter = self.timestamp_range_iter(
+        let prefix_len = prefix.len();
+        let iter = self.snapshot().timestamp_range_scan(
             &prefix,
             Some(DateTime::from_timestamp_nanos(start)),
             Some(DateTime::from_timestamp_nanos(end)),
-            None,
-            Direction::Forward,
         );
-        Box::new(iter.map(move |item| {
-            let (key, value) = item.map_err(|e| format!("reading the store failed: {e:#}"))?;
-            let timestamp = key_timestamp(&key)
-                .ok_or_else(|| "the store holds a key without a timestamp".to_string())?;
-            encode_frame(&value, timestamp, &source)
+        Box::new(iter.map(move |item| match item {
+            Ok((key, _)) if key.len() < prefix_len + TIMESTAMP_SIZE => None,
+            item => Some((|| {
+                let (key, value) = item.map_err(|e| format!("reading the store failed: {e:#}"))?;
+                let value = decode_record::<T>(&value)
+                    .map_err(|e| format!("reading the store failed: {e:#}"))?;
+                let timestamp = key_timestamp(&key)
+                    .ok_or_else(|| "the store holds a key without a timestamp".to_string())?;
+                encode_frame(&value, timestamp, &source)
+            })()),
         }))
     }
 
@@ -222,7 +227,7 @@ fn open_kind_store<'db>(db: &'db Database, kind: &str) -> Result<KindStore<'db>,
         layout: KindLayout,
     ) -> Result<KindStore<'db>, String>
     where
-        T: DeserializeOwned + ResponseRangeData + Send + 'db,
+        T: DeserializeOwned + ResponseRangeData + Send + Sync + 'db,
     {
         store
             .map(|store| KindStore {
@@ -341,11 +346,26 @@ pub(super) type MergeInput<'a> =
 
 /// Where the merged events of a multi-source read go.
 pub(super) trait EventSink {
+    /// Waits until the consumer stops, including while a read waits for capacity.
+    fn stopped(&self) -> impl Future<Output = ()> + Send {
+        std::future::pending()
+    }
+    /// Reports a closed consumer before the next store step, even without output.
+    fn is_closed(&self) -> bool {
+        false
+    }
     /// Writes one event.
     fn emit(&mut self, event: SourceEvent) -> impl Future<Output = Result<()>> + Send;
 }
 
 impl EventSink for SendStream {
+    async fn stopped(&self) {
+        let _ = SendStream::stopped(self).await;
+    }
+    fn is_closed(&self) -> bool {
+        use futures_util::FutureExt;
+        self.stopped().now_or_never().is_some()
+    }
     async fn emit(&mut self, event: SourceEvent) -> Result<()> {
         send_raw(self, &event.frame).await?;
         Ok(())
@@ -409,7 +429,10 @@ where
     let mut failures: Vec<Option<String>> = vec![None; inputs.len()];
     let mut heads = Vec::with_capacity(inputs.len());
     for (input, failure) in inputs.iter_mut().zip(failures.iter_mut()) {
-        heads.push(next_head(input, failure).await);
+        if sink.is_closed() {
+            anyhow::bail!("publish response stream stopped");
+        }
+        heads.push(next_head(input, failure, sink).await?);
     }
     if stops(&failures) {
         return Ok(failures);
@@ -435,7 +458,10 @@ where
             sent += 1;
             last = Some(order);
         }
-        *head = next_head(input, failure).await;
+        if sink.is_closed() {
+            anyhow::bail!("publish response stream stopped");
+        }
+        *head = next_head(input, failure, sink).await?;
         if on_break == OnBreak::Stop && failure.is_some() {
             break;
         }
@@ -443,17 +469,35 @@ where
     Ok(failures)
 }
 
-async fn next_head<S>(input: &mut S, failure: &mut Option<String>) -> Option<SourceEvent>
+async fn next_head<S, K>(
+    input: &mut S,
+    failure: &mut Option<String>,
+    sink: &K,
+) -> Result<Option<SourceEvent>>
 where
     S: Stream<Item = Result<SourceEvent, String>> + Unpin,
+    K: EventSink,
 {
-    match input.next().await {
+    let event = tokio::select! {
+        biased;
+        () = sink.stopped() => anyhow::bail!("publish response stream stopped"),
+        event = input.next() => event,
+    };
+    Ok(match event {
         Some(Ok(event)) => Some(event),
         Some(Err(reason)) => {
             *failure = Some(reason);
             None
         }
         None => None,
+    })
+}
+
+async fn sink_step<K: EventSink, T>(sink: &K, read: impl FnOnce() -> T) -> Result<T> {
+    tokio::select! {
+        biased;
+        () = sink.stopped() => anyhow::bail!("publish response stream stopped"),
+        part = read_step(read) => Ok(part),
     }
 }
 
@@ -551,17 +595,26 @@ async fn serve_multi_source_range(
     let mut inputs: Vec<MergeInput<'_>> = Vec::with_capacity(local.len() + peer_reads.len());
     let mut local_owners = Vec::with_capacity(local.len());
     for (position, source, start) in local {
-        let events = kind_store
-            .store
-            .range_frames(source, mid_key, start, request.end)
-            .map(move |event| {
-                event.map(|(timestamp, frame)| SourceEvent {
-                    timestamp,
-                    source: position,
-                    frame,
-                })
-            });
-        inputs.push(Box::pin(stream::iter(events)));
+        let rows = read_for_stream(send, || {
+            kind_store
+                .store
+                .range_frames(source, mid_key, start, request.end)
+        })
+        .await?;
+        // One head per input, with no per-input part queued behind it. This
+        // keeps the merge's memory bound shared across all local sources.
+        let events = stream::unfold(rows, |mut rows| async move {
+            read_step(|| rows.next()).await.map(|row| (row, rows))
+        })
+        .filter_map(std::future::ready)
+        .map(move |event| {
+            event.map(|(timestamp, frame)| SourceEvent {
+                timestamp,
+                source: position,
+                frame,
+            })
+        });
+        inputs.push(Box::pin(events));
         local_owners.push(position);
     }
     for peer in &mut peer_reads {
@@ -669,19 +722,42 @@ pub(super) async fn read_time_series<K: EventSink>(
     for (position, ((policy_id, start), failure)) in
         sources.iter().zip(failures.iter_mut()).enumerate()
     {
-        match snapshot.series_ids(policy_id) {
-            Ok(series_ids) => {
-                for series_id in series_ids {
-                    inputs.push(series_input(snapshot, series_id, position, *start, end));
-                    owners.push(position);
-                }
+        let input_start = inputs.len();
+        let mut cursor = None;
+        loop {
+            if sink.is_closed() {
+                anyhow::bail!("publish response stream stopped");
             }
-            Err(e) => {
-                *failure = Some(format!(
-                    "finding the series of policy {policy_id} failed: {e:#}"
-                ));
-                if on_break == OnBreak::Stop {
-                    return Ok(failures);
+            match sink_step(sink, || snapshot.series_ids_part(policy_id, &mut cursor)).await? {
+                Ok((series_ids, done)) => {
+                    for series_id in series_ids {
+                        if sink.is_closed() {
+                            anyhow::bail!("publish response stream stopped");
+                        }
+                        let input = tokio::select! {
+                            biased;
+                            () = sink.stopped() => anyhow::bail!("publish response stream stopped"),
+                            input = series_input(snapshot, series_id, position, *start, end) => input,
+                        };
+                        inputs.push(input);
+                        owners.push(position);
+                    }
+                    if done {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    // A failed discovery contributes no series, as when the
+                    // complete index was read in one call.
+                    inputs.truncate(input_start);
+                    owners.truncate(input_start);
+                    *failure = Some(format!(
+                        "finding the series of policy {policy_id} failed: {e:#}"
+                    ));
+                    if on_break == OnBreak::Stop {
+                        return Ok(failures);
+                    }
+                    break;
                 }
             }
         }
@@ -701,47 +777,65 @@ pub(super) async fn read_time_series<K: EventSink>(
 /// Returns the merge input that reads the series `series_id` from `snapshot`,
 /// from `start` (inclusive) to `end` (exclusive), as frames of the source at
 /// `position` that name `series_id`.
-fn series_input<'db>(
+async fn series_input<'db>(
     snapshot: &StoreSnapshot<'db, PeriodicTimeSeries>,
     series_id: String,
     position: usize,
     start: i64,
     end: i64,
 ) -> MergeInput<'db> {
-    let key_builder = StorageKey::builder().start_key(&series_id);
-    let mut ranges = Vec::new();
-    if start < end {
-        if start < 0 {
-            let from = key_builder.clone().end_key(start).build().key();
-            let to = if end < 0 {
-                key_builder.clone().end_key(end).build().key()
-            } else {
-                let mut prefix_end = key_builder.clone().build().key();
-                // The series prefix ends in 0, so incrementing it excludes
-                // all keys for this series while retaining negative timestamps.
-                *prefix_end.last_mut().expect("series prefix is nonempty") += 1;
-                prefix_end
-            };
-            ranges.push(snapshot.boundary_iter(&from, &to));
+    // Boundary iteration preserves failures for malformed keys in a series;
+    // timestamp iterators skip keys that cannot hold a complete timestamp.
+    let rows = read_step(|| {
+        let key_builder = StorageKey::builder().start_key(&series_id);
+        let mut ranges = Vec::new();
+        if start < end {
+            if start < 0 {
+                let from = key_builder.clone().end_key(start).build().key();
+                let to = if end < 0 {
+                    key_builder.clone().end_key(end).build().key()
+                } else {
+                    let mut prefix_end = key_builder.clone().build().key();
+                    // The series prefix ends in 0, so incrementing it excludes
+                    // all keys for this series while retaining negative timestamps.
+                    *prefix_end.last_mut().expect("series prefix is nonempty") += 1;
+                    prefix_end
+                };
+                ranges.push(snapshot.boundary_iter(&from, &to));
+            }
+            if end > 0 {
+                let from = key_builder.clone().end_key(start.max(0)).build().key();
+                let to = key_builder.end_key(end).build().key();
+                ranges.push(snapshot.boundary_iter(&from, &to));
+            }
         }
-        if end > 0 {
-            let from = key_builder.clone().end_key(start.max(0)).build().key();
-            let to = key_builder.end_key(end).build().key();
-            ranges.push(snapshot.boundary_iter(&from, &to));
-        }
-    }
-    let rows = ranges.into_iter().flatten();
-    Box::pin(stream::iter(rows.map(move |row| {
-        let (key, value) = row.map_err(|e| format!("reading series {series_id} failed: {e:#}"))?;
-        let timestamp = key_timestamp(&key)
-            .ok_or_else(|| format!("series {series_id} has a key without a timestamp"))?;
-        let (timestamp, frame) = encode_frame(&value, timestamp, &series_id)?;
-        Ok(SourceEvent {
-            timestamp,
-            source: position,
-            frame,
-        })
-    })))
+        ranges.into_iter().flatten()
+    })
+    .await;
+    // Reading exactly one row per step lets every merge input retain only
+    // its head, including for undecodable rows and oversized records.
+    Box::pin(stream::unfold(
+        (rows, series_id),
+        move |(mut rows, series_id)| async move {
+            read_step(|| {
+                rows.next().map(|row| {
+                    let (key, value) =
+                        row.map_err(|e| format!("reading series {series_id} failed: {e:#}"))?;
+                    let timestamp = key_timestamp(&key).ok_or_else(|| {
+                        format!("series {series_id} has a key without a timestamp")
+                    })?;
+                    let (timestamp, frame) = encode_frame(&value, timestamp, &series_id)?;
+                    Ok(SourceEvent {
+                        timestamp,
+                        source: position,
+                        frame,
+                    })
+                })
+            })
+            .await
+            .map(|row| (row, (rows, series_id)))
+        },
+    ))
 }
 
 async fn serve_raw_data_with_status(
@@ -776,17 +870,27 @@ async fn serve_raw_data_with_status(
         }
     }
 
+    for (_, timestamps) in &mut inputs {
+        timestamps.sort_unstable();
+        timestamps.dedup();
+    }
     let mut statuses: Vec<Option<SourceStatus>> = vec![None; inputs.len()];
     let mut peer_reads: Vec<PeerRead> = Vec::new();
     for (position, (source, timestamps)) in inputs.iter().enumerate() {
         match route_source(source, layout, routing).await {
             Route::Local => {
                 let mut failure = None;
-                for event in kind_store.store.lookup_frames(source, mid_key, timestamps) {
-                    match event {
-                        Ok((_, frame)) => send_raw(send, &frame).await?,
-                        Err(reason) => {
-                            failure.get_or_insert(reason);
+                for group in timestamps.chunks(LOOKUP_KEYS) {
+                    let part = read_for_stream(send, || {
+                        kind_store.store.lookup_frames(source, mid_key, group)
+                    })
+                    .await?;
+                    for event in part {
+                        match event {
+                            Ok((_, frame)) => send_raw(send, &frame).await?,
+                            Err(reason) => {
+                                failure.get_or_insert(reason);
+                            }
                         }
                     }
                 }
