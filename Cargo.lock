@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "giganto"
-version = "0.45.1"
+version = "0.46.0"
 dependencies = [
  "anyhow",
  "async-graphql",

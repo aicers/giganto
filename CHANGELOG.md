@@ -4,6 +4,24 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.46.0](https://github.com/aicers/giganto/compare/0.45.1...0.46.0) - 2026-12-29
+
+### Added
+
+- [**breaking**] request packets from every announced storing sensor ([#2221](https://github.com/aicers/giganto/pull/2221))
+- [**breaking**] separate packets by requested sensor and add counts and local reads ([#2214](https://github.com/aicers/giganto/pull/2214))
+- filter network records by either endpoint's address or port ([#2218](https://github.com/aicers/giganto/pull/2218))
+- [**breaking**] return SMB file and DCE/RPC pipe fields and refuse older data directories ([#2213](https://github.com/aicers/giganto/pull/2213))
+
+### Fixed
+
+- keep the server responsive during large publish reads ([#2217](https://github.com/aicers/giganto/pull/2217))
+
+### Other
+
+- tolerate transient port contention and cover combined network filters ([#2222](https://github.com/aicers/giganto/pull/2222))
+- share WAL syncs across endpoint batches ([#2212](https://github.com/aicers/giganto/pull/2212))
+
 ## [0.45.1](https://github.com/aicers/giganto/compare/0.45.0...0.45.1) - 2026-12-28
 
 ### Added
