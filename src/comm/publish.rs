@@ -1,5 +1,6 @@
 pub mod implement;
 mod multi_source;
+mod pcap;
 #[cfg(test)]
 mod tests;
 
@@ -25,15 +26,13 @@ use giganto_client::ingest::sysmon::{
     ProcessTerminated, RegistryKeyValueRename, RegistryValueSet,
 };
 use giganto_client::ingest::timeseries::PeriodicTimeSeries;
-use giganto_client::publish::{
-    PublishError, receive_range_data, recv_ack_response, send_range_data_request,
-};
+use giganto_client::publish::{PublishError, receive_range_data, send_range_data_request};
 use giganto_client::{
     RawEventKind,
     connection::server_handshake,
     frame::{self, send_raw},
     publish::{
-        PcapFilter, SensorPcapRequest, pcap_extract_request,
+        PcapFilter,
         range::{MessageCode, RequestRange, RequestRawData, ResponseRangeData},
         receive_range_data_request, receive_stream_request, send_err, send_ok, send_range_data,
         send_semi_supervised_stream_start_message, send_time_series_generator_replay_end,
@@ -91,19 +90,11 @@ pub(crate) const PUBLISH_VERSION_REQ: &str = version_req!();
 /// Names the publish subsystem tracker in the drain progress log.
 const PUBLISH_DRAIN_LABEL: &str = "publish";
 
-/// The body of a `MessageCode::Pcap` request, both as this node reads it and
-/// as it relays it to a peer.
+/// The engine's batch of filters in a `MessageCode::Pcap` request.
 type PcapRequest = Vec<PcapFilter>;
 
-/// What the log says of a sensor that a peer requested packets from and that is
-/// not connected to this node.
-const PEER_REQUEST_NOT_RELAYED: &str =
-    "is not connected to this node, and the request came from a peer, so it is not relayed";
-
-/// The answer to a request that asks this node, on behalf of another one, for
-/// packets that a sensor may have stored for the sensor that recorded them.
-const NODE_PCAP_REQUEST_REFUSED: &str =
-    "PCAP requests to the node of a recording or storing sensor are not supported";
+/// The answer to a node request from a client that is not a peer.
+const NODE_PCAP_REQUEST_REFUSED: &str = "node PCAP requests require a peer certificate";
 
 /// The error code that resets the stream of a refused subscription.
 const STREAM_REFUSED: VarInt = VarInt::from_u32(1);
@@ -643,6 +634,7 @@ async fn request_stream(
                 match stream_payload {
                     StreamRequestPayload::PcapExtraction { filter } => {
                         process_pcap_extract_filters(
+                            db,
                             filter,
                             pcap_sensors.clone(),
                             peers.clone(),
@@ -783,11 +775,10 @@ fn stream_task_name<T: RequestStreamMessage>(
 /// stays tracked, observes cancellation, and reports what it could not deliver
 /// through the log rather than gaining a durable-retry guarantee.
 ///
-/// A request that came from a peer (`from_peer`) is served only from this
-/// node's own sensors. While a sensor moves, two nodes can each hold the other
-/// to be in charge, and relaying again would pass the request back and forth.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+/// Requests from peers never fan out to another recording node.
+#[allow(clippy::too_many_arguments)]
 async fn process_pcap_extract_filters(
+    db: Database,
     filters: Vec<PcapFilter>,
     pcap_sensors: PcapSensors,
     peers: Peers,
@@ -799,138 +790,65 @@ async fn process_pcap_extract_filters(
     tracker: &TaskTracker,
     token: &CancellationToken,
 ) -> Result<()> {
-    let mut buf = Vec::new();
-    // Cancellation branch. The acknowledgement is abandoned unwritten, so the
-    // request is never accepted and no relay is started for it; the client
-    // sees no ack and can retry against the next generation.
-    let acked = select! {
-        biased;
-        () = token.cancelled() => return Ok(()),
-        acked = send_ok(resp_send, &mut buf, ()) => acked,
+    let routing = pcap::Routing {
+        db,
+        sensors: pcap_sensors,
+        peers,
+        idents: peer_idents,
+        tls: tls_watch,
     };
-    acked.context("Failed to send ok")?;
-
-    let task_name = format!("publish-pcap-relay-{owner}");
-    let error_label = task_name.clone();
-    let spawned = tracker.spawn(task_name.clone(), move |token| async move {
-        // Cancelled by explicit branches. The relay owns outbound peer
-        // connections, so a branch that fires with one up closes it rather
-        // than letting it die by drop.
-        for filter in filters {
-            if token.is_cancelled() {
-                // The filters left unrelayed are reported rather than
-                // retried: the ack promised acceptance, not delivery.
-                warn!("{error_label} gave up a pcap filter on shutdown");
-                break;
-            }
-            if let Some(sensor_conn) =
-                get_pcap_conn_if_current_giganto_in_charge(pcap_sensors.clone(), &filter.sensor)
-                    .await
-            {
-                // Only the sensor that recorded the session is asked, so the
-                // request is never on behalf of another one.
-                let request = SensorPcapRequest {
-                    filter,
-                    on_behalf: false,
-                    compare_vlans: false,
-                };
-                // send/receive extract request from the Sensor.
-                //
-                // Cancellation branch. The exchange with the sensor is
-                // dropped; the sensor owns that connection, so there is
-                // nothing here to close.
-                let Some(relayed) = token
-                    .run_until_cancelled(pcap_extract_request(&sensor_conn, &request))
-                    .await
-                else {
-                    warn!("{error_label} gave up relaying a pcap request to a sensor");
-                    break;
-                };
-                if let Err(e) = relayed {
-                    debug!("{error_label}: Failed to relay pcap request: {e}");
-                }
-            } else if from_peer {
-                let sensor = &filter.sensor;
-                error!("{error_label}: Requested pcap sensor {sensor} {PEER_REQUEST_NOT_RELAYED}");
-            } else if let Some(peer_addr) =
-                peer_in_charge_publish_addr(peers.clone(), &filter.sensor).await
-            {
-                let peer_name = match peer_name(peer_idents.clone(), &peer_addr).await {
-                    Ok(name) => name,
-                    Err(e) => {
-                        error!(
-                            "{error_label}: {e}. addr: {peer_addr}, sensor: {}",
-                            filter.sensor
-                        );
-                        continue;
-                    }
-                };
-                let request: PcapRequest = vec![filter];
-                match request_range_data_to_peer(
-                    peer_addr,
-                    peer_name.as_str(),
-                    &tls_watch,
-                    MessageCode::Pcap,
-                    request,
-                    &token,
-                )
-                .await
-                {
-                    // Cancelled while dialing, handshaking, or writing the
-                    // request. Whatever was up has already been closed by
-                    // `request_range_data_to_peer`.
-                    Ok(None) => {
-                        warn!(
-                            "{error_label} gave up relaying a pcap request to peer {peer_addr}"
-                        );
-                        break;
-                    }
-                    Ok(Some((endpoint, connection, mut peer_send, mut peer_recv))) => {
-                        // Cancellation branch. The peer has the request and
-                        // may still act on it; only our wait for its
-                        // acknowledgement is abandoned. The connection is
-                        // closed below either way, so the peer is told.
-                        match token
-                            .run_until_cancelled(recv_ack_response(&mut peer_recv))
-                            .await
-                        {
-                            Some(Ok(())) => {}
-                            Some(Err(e)) => error!(
-                                "{error_label}: Failed to receive ack response from peer. addr: {peer_addr} name: {peer_name} {e}"
-                            ),
-                            None => warn!(
-                                "{error_label} gave up waiting for peer {peer_addr} to acknowledge a pcap request"
-                            ),
-                        }
-                        peer_send.finish().ok();
-                        drop(peer_recv);
-                        close_peer_connection(&endpoint, &connection).await;
-                        if token.is_cancelled() {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        error!(
-                            "{error_label}: Failed to connect to peer's publish module. addr: {peer_addr} name: {peer_name}: {e}"
-                        );
-                    }
-                }
-            } else {
-                error!(
-                    "{error_label}: Neither this node nor peers are in charge of requested pcap sensor {}",
-                    filter.sensor
-                );
+    let requested = !filters.is_empty();
+    let mut accepted = Vec::new();
+    for filter in filters {
+        if !from_peer {
+            accepted.push(filter);
+            continue;
+        }
+        match routing.handles(&filter.sensor).await {
+            Ok(true) => accepted.push(filter),
+            Ok(false) => {}
+            Err(error) => {
+                error!("PCAP recording sensor {}: {error:#}", filter.sensor);
             }
         }
-    });
-    // The handle is dropped: the relay reports every filter it could not
-    // deliver under the name above, and the drain waits for it. A rejection
-    // means admission has already closed, so the relay stays unrun — the
-    // acknowledgement already written promised acceptance, not delivery.
-    if let Err(e) = spawned {
-        warn!("Rejected {task_name}: {e}");
     }
-
+    let mut buf = Vec::new();
+    if from_peer && requested && accepted.is_empty() {
+        send_err(
+            resp_send,
+            &mut buf,
+            "recording sensor is not connected and has no stored announcement",
+        )
+        .await?;
+        return Ok(());
+    }
+    let Some(acked) = token
+        .run_until_cancelled(send_ok(resp_send, &mut buf, ()))
+        .await
+    else {
+        return Ok(());
+    };
+    acked.context("acknowledging PCAP extraction")?;
+    let task_name = format!("publish-pcap-relay-{owner}");
+    // The tracker supervises this task. All exchanges are child futures of it,
+    // so cancellation drops the open requests without leaving detached work.
+    let relay_name = task_name.clone();
+    let spawned = tracker.spawn(task_name.clone(), move |token| async move {
+        pcap::for_each_filter(accepted, |filter| {
+            let routing = &routing;
+            let token = &token;
+            let task_name = &relay_name;
+            async move {
+                let sensor = filter.sensor.clone();
+                if token.run_until_cancelled(routing.recording(filter, from_peer)).await.is_none() {
+                    warn!("{task_name}: PCAP recording sensor {sensor}: gave up PCAP request on shutdown");
+                }
+            }
+        }).await;
+    });
+    if let Err(error) = spawned {
+        warn!("Rejected {task_name}: {error}");
+    }
     Ok(())
 }
 
@@ -1633,10 +1551,9 @@ where
 /// The caller runs this as one branch of a `select!` against the task's token,
 /// so cancellation drops it wherever it happens to be awaiting; see the
 /// comment at that spawn site for why cancel-by-drop is safe here. `token` is
-/// still threaded through the peer relay paths below, because the awaits those
-/// reach — a dial against an unreachable peer, its retry sleep, an outbound
-/// handshake, and a peer that has gone quiet — are shared with the PCAP relay
-/// task, which is not cancelled by drop.
+/// still threaded through the range and raw-data peer relay paths below so
+/// their outbound connections are closed on cancellation. PCAP relays use
+/// separate, tracked tasks with bounded exchanges in [`pcap`].
 ///
 /// `tracker` is the publish subsystem tracker, needed because a PCAP
 /// extraction request arriving on this stream starts a background relay task
@@ -2363,6 +2280,7 @@ async fn handle_request(
             };
 
             process_pcap_extract_filters(
+                db,
                 filters,
                 pcap_sensors.clone(),
                 peers,
@@ -2997,10 +2915,72 @@ async fn handle_request(
         }
         code @ (MessageCode::PcapToRecordingNode | MessageCode::PcapToStoringNode) => {
             let mut buf = Vec::new();
-            send_err(&mut send, &mut buf, NODE_PCAP_REQUEST_REFUSED)
-                .await
-                .context("Failed to send err")?;
-            bail!("Refused a {code:?} request: {NODE_PCAP_REQUEST_REFUSED}");
+            if !from_peer {
+                send_err(&mut send, &mut buf, NODE_PCAP_REQUEST_REFUSED).await?;
+                return Ok(());
+            }
+            if code == MessageCode::PcapToRecordingNode {
+                let filter = match pcap::decode::<PcapFilter>(&msg_buf) {
+                    Ok(filter) => filter,
+                    Err(error) => {
+                        send_err(&mut send, &mut buf, error.to_string()).await?;
+                        return Ok(());
+                    }
+                };
+                process_pcap_extract_filters(
+                    db,
+                    vec![filter],
+                    pcap_sensors,
+                    peers,
+                    peer_idents,
+                    tls_watch,
+                    &mut send,
+                    &label,
+                    true,
+                    &tracker,
+                    &token,
+                )
+                .await?;
+            } else {
+                let body = match pcap::decode::<
+                    giganto_client::publish::range::StoringNodePcapRequest,
+                >(&msg_buf)
+                {
+                    Ok(body) => body,
+                    Err(error) => {
+                        send_err(&mut send, &mut buf, error.to_string()).await?;
+                        return Ok(());
+                    }
+                };
+                let Some(conn) =
+                    get_pcap_conn_if_current_giganto_in_charge(pcap_sensors, &body.storing_sensor)
+                        .await
+                else {
+                    send_err(
+                        &mut send,
+                        &mut buf,
+                        "storing sensor is not connected to this node",
+                    )
+                    .await?;
+                    return Ok(());
+                };
+                send_ok(&mut send, &mut buf, ()).await?;
+                let spawned = tracker.spawn(
+                    format!("publish-pcap-storing-{label}"),
+                    move |token| async move {
+                        token
+                            .run_until_cancelled(pcap::sensor_request(
+                                &conn,
+                                &body.storing_sensor,
+                                &body.request,
+                            ))
+                            .await;
+                    },
+                );
+                if let Err(error) = spawned {
+                    warn!("Rejected PCAP storing request: {error}");
+                }
+            }
         }
         MessageCode::MultiSourceRange => {
             process_multi_source_range(

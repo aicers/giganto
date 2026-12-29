@@ -1616,7 +1616,8 @@ fn delete_sensor_periods_from_db(
 ///
 /// A sensor's `sensors` row, through which retention finds its records, and
 /// its place in `ingest_sensors` go only if no record of it is left and, when
-/// its last period has an end, it is not connected. Both the check and the
+/// its last period has an end, it is not connected. Its announcement goes
+/// with the row, or when the last period has no end. Both the check and the
 /// deletion happen under the `runtime_ingest_sensors` lock, under which a
 /// connecting sensor writes them, so a sensor that connects meanwhile keeps
 /// both.
@@ -1644,9 +1645,12 @@ fn settle_period_sensors(
         let goes_on = target.goes_on();
         {
             let mut runtime = runtime_ingest_sensors.blocking_write();
-            if (goes_on || !runtime.contains_key(sensor))
-                && !db.holds_sensor_records(sensor, &column_families)?
-            {
+            let remove_sensor = (goes_on || !runtime.contains_key(sensor))
+                && !db.holds_sensor_records(sensor, &column_families)?;
+            if goes_on || remove_sensor {
+                db.delete_packet_sources(sensor)?;
+            }
+            if remove_sensor {
                 db.sensors_store()?
                     .delete(sensor)
                     .with_context(|| format!("cannot delete exact sensors key for {sensor}"))?;
@@ -1701,7 +1705,10 @@ fn delete_customer_data_from_db(
             db.delete_endpoint_history(endpoint_ids)
         },
         |endpoint_ids| endpoint_flows.lock().delete_endpoint_streams(endpoint_ids),
-        |sensor| db.sensors_store()?.delete(sensor),
+        |sensor| {
+            db.delete_packet_sources(sensor)?;
+            db.sensors_store()?.delete(sensor)
+        },
     )
 }
 
@@ -3712,6 +3719,8 @@ mod tests {
         );
     }
 
+    // Keep all runtime and persistent state assertions in one deletion scenario.
+    #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn multiple_runtime_targets_are_cleaned_without_affecting_other_state() {
         let piglet = "piglet.node1.example.test";
@@ -3719,6 +3728,19 @@ mod tests {
         let similar = "piglet.node1.example.test2";
         let unrelated = "piglet.other.example.test";
         let schema = TestSchema::new_with_ingest_sensors(&[piglet, reproduce, similar, unrelated]);
+
+        let announcement = giganto_client::ingest::packet_source::PacketSourceAnnouncement {
+            sources: giganto_client::ingest::packet_source::PacketSources::Groups(vec![vec![
+                piglet.into(),
+            ]]),
+            vlan_split_ports: vec!["port".into()],
+        };
+        for sensor in [piglet, reproduce, similar, unrelated] {
+            schema
+                .db
+                .store_packet_sources(sensor, &announcement)
+                .unwrap();
+        }
 
         schema.runtime_ingest_sensors.write().await.extend([
             (piglet.to_string(), DateTime::now()),
@@ -3788,6 +3810,16 @@ mod tests {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let completed = wait_for_terminal_job(&schema.db, 101).await;
         assert_eq!(completed.status, CustomerDataDeletionStatus::Succeeded);
+
+        for sensor in [piglet, reproduce] {
+            assert_eq!(schema.db.packet_sources(sensor).unwrap(), None);
+        }
+        for sensor in [similar, unrelated] {
+            assert_eq!(
+                schema.db.packet_sources(sensor).unwrap(),
+                Some(announcement.clone())
+            );
+        }
 
         let ingest_sensors = schema.ingest_sensors.read().await;
         assert!(!ingest_sensors.contains(piglet));
@@ -6025,6 +6057,8 @@ mod tests {
     /// when the last period has no end.
     #[tokio::test]
     async fn a_sensor_is_kept_while_it_has_records_or_is_connected() {
+        use giganto_client::ingest::packet_source::{PacketSourceAnnouncement, PacketSources};
+
         let left = "piglet.left.example.test";
         let statistics_left = "piglet.statistics.example.test";
         let gone = "piglet.gone.example.test";
@@ -6034,7 +6068,12 @@ mod tests {
         let all = [left, statistics_left, gone, connected, ended, ended_left];
         let schema = TestSchema::new_with_ingest_sensors(&all);
         let db = &schema.db;
+        let announcement = PacketSourceAnnouncement {
+            sources: PacketSources::Itself,
+            vlan_split_ports: vec!["port".into()],
+        };
         for sensor in all {
+            db.store_packet_sources(sensor, &announcement).unwrap();
             db.sensors_store()
                 .unwrap()
                 .insert(sensor, DateTime::now())
@@ -6082,6 +6121,12 @@ mod tests {
         let kept = HashSet::from([left, statistics_left, connected, ended_left].map(String::from));
         assert_eq!(db.sensors_store().unwrap().sensor_list(), kept);
         assert_eq!(*schema.ingest_sensors.read().await, kept);
+        for sensor in all {
+            let expected = [left, statistics_left, connected]
+                .contains(&sensor)
+                .then(|| announcement.clone());
+            assert_eq!(db.packet_sources(sensor).unwrap(), expected, "{sensor}");
+        }
         assert_runtime_target_present(&runtime, connected, &connected_channel).await;
         for (sensor, channel) in [ended, ended_left].iter().zip(&ended_channels) {
             assert!(!runtime.1.read().await.contains_key(*sensor));
@@ -6101,6 +6146,72 @@ mod tests {
         for cf in piglet_column_families_and_statistics() {
             assert_eq!(db.entries_for_test(cf).unwrap(), [], "{cf}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_connecting_sensors_announcement_survives_period_settlement() {
+        use giganto_client::ingest::packet_source::{PacketSourceAnnouncement, PacketSources};
+
+        let sensor = "piglet.connecting.example.test";
+        let schema = TestSchema::new_with_ingest_sensors(&[sensor]);
+        let original = PacketSourceAnnouncement {
+            sources: PacketSources::Itself,
+            vlan_split_ports: vec![],
+        };
+        schema.db.store_packet_sources(sensor, &original).unwrap();
+        schema
+            .db
+            .sensors_store()
+            .unwrap()
+            .insert(sensor, DateTime::now())
+            .unwrap();
+        put_sensor_records(&schema.db, sensor, &[10]);
+        let periods = sensor_periods(&[(sensor, &[(None, Some(20))])]);
+        super::delete_sensor_periods_from_db(&schema.db, &periods).unwrap();
+
+        // The connection update holds this lock while registering the sensor.
+        // Settlement must see that update before deciding to remove its row.
+        let mut runtime = schema.runtime_ingest_sensors.write().await;
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let worker = tokio::task::spawn_blocking({
+            let db = schema.db.clone();
+            let ingest = schema.ingest_sensors.clone();
+            let runtime = schema.runtime_ingest_sensors.clone();
+            let pcap = schema.pcap_sensors.clone();
+            let channels = schema.stream_direct_channels.clone();
+            move || {
+                started.send(()).unwrap();
+                super::settle_period_sensors(&db, &periods, &ingest, &runtime, &pcap, &channels)
+            }
+        });
+        waiting.await.unwrap();
+        runtime.insert(sensor.into(), DateTime::now());
+        schema
+            .db
+            .sensors_store()
+            .unwrap()
+            .insert(sensor, DateTime::now())
+            .unwrap();
+        let replacement = PacketSourceAnnouncement {
+            sources: PacketSources::Groups(vec![vec!["storing".into()]]),
+            vlan_split_ports: vec!["new port".into()],
+        };
+        schema
+            .db
+            .store_packet_sources(sensor, &replacement)
+            .unwrap();
+        drop(runtime);
+        worker.await.unwrap().unwrap();
+        assert_eq!(schema.db.packet_sources(sensor).unwrap(), Some(replacement));
+        assert!(
+            schema
+                .db
+                .sensors_store()
+                .unwrap()
+                .sensor_list()
+                .contains(sensor)
+        );
+        assert!(schema.ingest_sensors.read().await.contains(sensor));
     }
 
     /// A sensor counts as a target if the node knows its name, and only the

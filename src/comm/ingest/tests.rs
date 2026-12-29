@@ -3342,7 +3342,7 @@ async fn invalid_record_header() {
     let (mut send, mut recv) = harness.open_bi().await;
 
     // Send an unknown RawEventKind value as the header.
-    let invalid_header = u32::MAX.to_le_bytes();
+    let invalid_header = (u32::MAX - 1).to_le_bytes();
     send_bytes(&mut send, &invalid_header)
         .await
         .expect("failed to send data");
@@ -3514,7 +3514,7 @@ async fn check_sensors_conn_updates_runtime_state() {
     tx.send((
         sensor_name.clone(),
         now,
-        ConnState::Connected,
+        ConnState::Connected(oneshot::channel().0),
         false,
         harness.client.conn.clone(),
     ))
@@ -3609,7 +3609,7 @@ async fn notify_sensor_on_connect_updates_state_and_db() {
     tx.send((
         sensor_name,
         now,
-        ConnState::Connected,
+        ConnState::Connected(oneshot::channel().0),
         false,
         harness.client.conn.clone(),
     ))
@@ -3654,7 +3654,7 @@ async fn notify_sensor_on_connect_updates_state_and_db() {
     tx.send((
         "notify_sensor".to_string(),
         now,
-        ConnState::Connected,
+        ConnState::Connected(oneshot::channel().0),
         false,
         harness.client.conn.clone(),
     ))
@@ -3691,7 +3691,7 @@ async fn notify_sensor_on_connect_updates_state_and_db() {
     tx.send((
         "notify_sensor".to_string(),
         now,
-        ConnState::Connected,
+        ConnState::Connected(oneshot::channel().0),
         false,
         harness.client.conn.clone(),
     ))
@@ -3875,7 +3875,7 @@ async fn check_sensors_conn_pcap_removes_runtime_on_disconnect() {
     tx.send((
         sensor_name.clone(),
         now,
-        ConnState::Connected,
+        ConnState::Connected(oneshot::channel().0),
         true,
         harness.client.conn.clone(),
     ))
@@ -3960,7 +3960,7 @@ async fn assert_overlapping_pcap_disconnects(b_first: bool) {
             (
                 sensor.to_string(),
                 DateTime::now(),
-                super::ConnState::Connected,
+                super::ConnState::Connected(oneshot::channel().0),
                 true,
                 conn.clone(),
             ),
@@ -4048,7 +4048,7 @@ async fn stale_disconnect_after_customer_cleanup_does_not_recreate_sensor() {
         (
             sensor.to_string(),
             DateTime::now(),
-            super::ConnState::Connected,
+            super::ConnState::Connected(oneshot::channel().0),
             true,
             conn.clone(),
         ),
@@ -4106,7 +4106,7 @@ async fn a_connecting_sensor_writes_its_row_under_the_runtime_lock() {
         (
             sensor.to_string(),
             DateTime::now(),
-            super::ConnState::Connected,
+            super::ConnState::Connected(oneshot::channel().0),
             true,
             harness.client.conn.clone(),
         ),
@@ -4814,7 +4814,7 @@ async fn cancellation_releases_a_handler_blocked_writing_an_ack() {
 /// release the handler.
 struct DirectRequestHandler {
     _server_endpoint: Endpoint,
-    _server_conn: Connection,
+    server_conn: Connection,
     _client_endpoint: Endpoint,
     client_conn: Connection,
     send: quinn::SendStream,
@@ -4885,7 +4885,7 @@ async fn spawn_direct_request_handler(
 
     DirectRequestHandler {
         _server_endpoint: server_endpoint,
-        _server_conn: server_conn,
+        server_conn,
         _client_endpoint: client_endpoint,
         client_conn,
         send,
@@ -5674,40 +5674,51 @@ async fn sensor_ingest_does_not_accept_new_endpoint_kinds() {
     harness.shutdown(b"done").await;
 }
 
-/// A sensor that announces its packet sources is told that Giganto refuses the
-/// announcement, and can go on sending records on the same connection.
+/// Announcements replace the whole row before acknowledgement; records on
+/// another stream of the connection keep working.
 #[tokio::test]
-async fn packet_source_announcements_are_refused_with_an_error() {
+async fn packet_source_announcements_are_stored_before_acknowledgement() {
     use giganto_client::ingest::packet_source::{
-        AnnouncementError, PacketSourceAnnouncement, PacketSources, send_packet_source_announcement,
+        PacketSourceAnnouncement, PacketSources, send_packet_source_announcement,
     };
 
-    let harness = TestHarness::new().await;
+    let harness = TestHarness::with_ack_transmission(1).await;
+    let (mut send, mut recv) = harness.open_bi().await;
+    send_record_header(&mut send, RawEventKind::Log)
+        .await
+        .unwrap();
     for sources in [
         PacketSources::Itself,
+        PacketSources::Groups(vec![]),
         PacketSources::Groups(vec![vec!["other".to_string(); 1_000]; 100]),
     ] {
         let announcement = PacketSourceAnnouncement {
             sources,
             vlan_split_ports: vec!["0000:3b:00.0".to_string()],
         };
-        let error = with_timeout(
+        with_timeout(
             "packet source announcement",
             SHUTDOWN_TIMEOUT,
             send_packet_source_announcement(&harness.client.conn, &announcement),
         )
         .await
-        .expect_err("the announcement must be refused");
-        assert!(
-            matches!(
-                &error,
-                AnnouncementError::Refused(reason)
-                    if reason == super::PACKET_SOURCE_ANNOUNCEMENT_REFUSED
-            ),
-            "{error:?}"
+        .expect("announcement must be stored");
+        assert_eq!(
+            harness.db.packet_sources(&test_sensor_name()).unwrap(),
+            Some(announcement)
+        );
+        let timestamp = next_timestamp();
+        let event = bincode::serialize(&Log {
+            kind: "beside announcement".into(),
+            log: vec![1],
+        })
+        .unwrap();
+        assert_eq!(
+            send_batch_and_receive_ack(&mut send, &mut recv, &[(timestamp, event)]).await,
+            timestamp
         );
     }
-    harness.open_bi().await;
+    send.finish().unwrap();
     harness.shutdown(b"done").await;
 }
 
@@ -6372,5 +6383,304 @@ async fn closed_subscribers_before_a_reader_do_not_interrupt_storage_or_acknowle
     let stored = stored_timestamps_and_values(&harness.db.http_store().unwrap());
     assert_eq!(stored, records);
     send.finish().unwrap();
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn announcements_wait_for_connection_registration_during_deletion() {
+    use giganto_client::{
+        ingest::packet_source::{
+            PACKET_SOURCE_ANNOUNCEMENT_CODE, PacketSourceAnnouncement, PacketSources,
+        },
+        publish::recv_ack_response,
+    };
+
+    init_crypto();
+    for cancel in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+        let sensor = test_sensor_name();
+        let original = PacketSourceAnnouncement {
+            sources: PacketSources::Itself,
+            vlan_split_ports: vec![],
+        };
+        db.store_packet_sources(&sensor, &original).unwrap();
+        let bound = server(SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 0))
+            .bind()
+            .unwrap();
+        let addr = bound.local_addr();
+        let endpoint = bound.endpoint;
+        let (sender, mut updates) = mpsc::channel(1);
+        let tracker = TaskTracker::new();
+        let token = tracker.root_token().clone();
+        let connection = tokio::spawn({
+            let endpoint = endpoint.clone();
+            let db = db.clone();
+            let tracker = tracker.clone();
+            let token = token.clone();
+            async move {
+                let incoming = endpoint.accept().await.unwrap();
+                super::handle_connection(
+                    incoming,
+                    db,
+                    new_pcap_sensors(),
+                    sender,
+                    new_stream_direct_channels(),
+                    tracker,
+                    token,
+                    1,
+                )
+                .await
+            }
+        });
+        let client = TestClient::new(addr).await;
+        let update = updates.recv().await.unwrap();
+        assert!(matches!(update.2, super::ConnState::Connected(_)));
+        let replacement = PacketSourceAnnouncement {
+            sources: PacketSources::Groups(vec![vec!["storing".into()]]),
+            vlan_split_ports: vec!["new port".into()],
+        };
+        let (mut send, mut recv) = client.conn.open_bi().await.unwrap();
+        send_bytes(&mut send, &PACKET_SOURCE_ANNOUNCEMENT_CODE.to_le_bytes())
+            .await
+            .unwrap();
+        send_raw(&mut send, &bincode::serialize(&replacement).unwrap())
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        assert_eq!(tracker.pending_count(), 0, "streams wait for registration");
+        // Settlement still sees an unconnected sensor at this point. Once
+        // registration finishes, its new announcement must survive cleanup.
+        db.delete_packet_sources(&sensor).unwrap();
+        if cancel {
+            token.cancel();
+        } else {
+            super::apply_sensor_update(
+                update,
+                &mut std::collections::HashMap::new(),
+                &db.sensors_store().unwrap(),
+                &new_pcap_sensors(),
+                &new_ingest_sensors(&db),
+                &new_runtime_ingest_sensors(),
+                None,
+            )
+            .await;
+            with_timeout(
+                "announcement after registration",
+                SHUTDOWN_TIMEOUT,
+                recv_ack_response(&mut recv),
+            )
+            .await
+            .unwrap();
+            assert_eq!(db.packet_sources(&sensor).unwrap(), Some(replacement));
+        }
+        client.conn.close(0_u32.into(), b"done");
+        with_timeout(
+            "connection registration cleanup",
+            SHUTDOWN_TIMEOUT,
+            connection,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tracker.cancel_and_drain(SHUTDOWN_TIMEOUT).await.unwrap();
+        endpoint.close(0_u32.into(), b"done");
+        endpoint.wait_idle().await;
+        if cancel {
+            assert_eq!(db.packet_sources(&sensor).unwrap(), None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_undecodable_packet_source_announcement_is_refused_without_replacing_the_row() {
+    use giganto_client::ingest::packet_source::{
+        PACKET_SOURCE_ANNOUNCEMENT_CODE, PacketSourceAnnouncement, PacketSources,
+        send_packet_source_announcement,
+    };
+    let harness = TestHarness::new().await;
+    let announcement = PacketSourceAnnouncement {
+        sources: PacketSources::Itself,
+        vlan_split_ports: vec!["port".into()],
+    };
+    send_packet_source_announcement(&harness.client.conn, &announcement)
+        .await
+        .unwrap();
+    let (mut send, mut recv) = harness.open_bi().await;
+    send.write_all(&PACKET_SOURCE_ANNOUNCEMENT_CODE.to_le_bytes())
+        .await
+        .unwrap();
+    send_raw(&mut send, &[255; 4]).await.unwrap();
+    send.finish().unwrap();
+    assert!(
+        giganto_client::publish::recv_ack_response(&mut recv)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        harness.db.packet_sources(&test_sensor_name()).unwrap(),
+        Some(announcement)
+    );
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn a_stopped_announcement_response_reports_the_sensor_after_storing() {
+    use giganto_client::ingest::packet_source::{PacketSourceAnnouncement, PacketSources};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+    let handler = spawn_direct_request_handler(db.clone(), 1024).await;
+    let (mut send, mut recv) = handler.client_conn.open_bi().await.unwrap();
+    let announcement = PacketSourceAnnouncement {
+        sources: PacketSources::Itself,
+        vlan_split_ports: vec![],
+    };
+    send_raw(&mut send, &bincode::serialize(&announcement).unwrap())
+        .await
+        .unwrap();
+    let (server_send, server_recv) = handler.server_conn.accept_bi().await.unwrap();
+    recv.stop(0_u32.into()).unwrap();
+    assert_eq!(server_send.stopped().await.unwrap(), Some(0_u32.into()));
+    let sensor = test_sensor_name();
+    let error = super::store_packet_source_announcement(
+        server_send,
+        server_recv,
+        &db,
+        &sensor,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("answering packet source announcement of {sensor}"))
+    );
+    assert_eq!(db.packet_sources(&sensor).unwrap(), Some(announcement));
+    handler.token.cancel();
+    with_timeout("direct handler shutdown", SHUTDOWN_TIMEOUT, handler.handle)
+        .await
+        .unwrap()
+        .unwrap();
+    handler.client_conn.close(0_u32.into(), b"done");
+}
+
+#[tokio::test]
+async fn a_packet_source_worker_panic_is_reported_without_replacing_the_announcement() {
+    use giganto_client::ingest::packet_source::{
+        AnnouncementError, PacketSourceAnnouncement, PacketSources, send_packet_source_announcement,
+    };
+
+    let harness = TestHarness::new().await;
+    let previous = PacketSourceAnnouncement {
+        sources: PacketSources::Itself,
+        vlan_split_ports: vec!["port".into()],
+    };
+    send_packet_source_announcement(&harness.client.conn, &previous)
+        .await
+        .unwrap();
+    harness.db.panic_packet_source_writes(true);
+    let replacement = PacketSourceAnnouncement {
+        sources: PacketSources::Groups(vec![]),
+        vlan_split_ports: vec![],
+    };
+    let error = send_packet_source_announcement(&harness.client.conn, &replacement)
+        .await
+        .unwrap_err();
+    let AnnouncementError::Refused(message) = error else {
+        panic!("worker panic must be returned as a refusal: {error}");
+    };
+    assert!(message.contains(&format!(
+        "joining packet source write for {}",
+        test_sensor_name()
+    )));
+    assert_eq!(
+        harness.db.packet_sources(&test_sensor_name()).unwrap(),
+        Some(previous)
+    );
+    harness.db.panic_packet_source_writes(false);
+    send_packet_source_announcement(&harness.client.conn, &replacement)
+        .await
+        .unwrap();
+    assert_eq!(
+        harness.db.packet_sources(&test_sensor_name()).unwrap(),
+        Some(replacement)
+    );
+    harness.shutdown(b"done").await;
+}
+
+#[tokio::test]
+async fn cancelling_an_incomplete_packet_source_announcement_does_not_acknowledge_or_store_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+    let handler = spawn_direct_request_handler(db.clone(), 1024).await;
+    let (mut send, mut recv) = handler.client_conn.open_bi().await.unwrap();
+    // Announce a body without supplying it, so reading the announcement is pending.
+    send.write_all(&100_u32.to_le_bytes()).await.unwrap();
+    let (server_send, server_recv) = handler.server_conn.accept_bi().await.unwrap();
+    let token = CancellationToken::new();
+    token.cancel();
+    super::store_packet_source_announcement(
+        server_send,
+        server_recv,
+        &db,
+        &test_sensor_name(),
+        &token,
+    )
+    .await
+    .unwrap();
+    assert!(
+        with_timeout(
+            "cancelled announcement response",
+            SHUTDOWN_TIMEOUT,
+            giganto_client::publish::recv_ack_response(&mut recv),
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(db.packet_sources(&test_sensor_name()).unwrap(), None);
+    handler.token.cancel();
+    with_timeout("direct handler shutdown", SHUTDOWN_TIMEOUT, handler.handle)
+        .await
+        .unwrap()
+        .unwrap();
+    handler.client_conn.close(0_u32.into(), b"done");
+}
+
+#[tokio::test]
+async fn a_packet_source_store_failure_is_an_error_and_keeps_the_previous_announcement() {
+    use giganto_client::ingest::packet_source::{
+        AnnouncementError, PacketSourceAnnouncement, PacketSources, send_packet_source_announcement,
+    };
+    let harness = TestHarness::new().await;
+    let previous = PacketSourceAnnouncement {
+        sources: PacketSources::Itself,
+        vlan_split_ports: vec!["port".into()],
+    };
+    send_packet_source_announcement(&harness.client.conn, &previous)
+        .await
+        .unwrap();
+    harness.db.fail_packet_source_writes(true);
+    let replacement = PacketSourceAnnouncement {
+        sources: PacketSources::Groups(vec![]),
+        vlan_split_ports: vec![],
+    };
+    let error = send_packet_source_announcement(&harness.client.conn, &replacement)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AnnouncementError::Refused(_)));
+    assert_eq!(
+        harness.db.packet_sources(&test_sensor_name()).unwrap(),
+        Some(previous)
+    );
+    harness.db.fail_packet_source_writes(false);
+    send_packet_source_announcement(&harness.client.conn, &replacement)
+        .await
+        .unwrap();
+    assert_eq!(
+        harness.db.packet_sources(&test_sensor_name()).unwrap(),
+        Some(replacement)
+    );
     harness.shutdown(b"done").await;
 }

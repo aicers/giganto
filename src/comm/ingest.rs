@@ -89,8 +89,6 @@ const SENSOR_INTERVAL: u64 = 60 * 60 * 24;
 // DCE/RPC records have more since 0.46. Records are stored and forwarded as received.
 // The upper bound is derived too, so a release pull request needs no hand edit.
 pub(crate) const INGEST_VERSION_REQ: &str = version_req!();
-/// The answer to a sensor that announces which sensors store its packets.
-const PACKET_SOURCE_ANNOUNCEMENT_REFUSED: &str = "packet source announcements are not supported";
 /// Names the ingest subsystem tracker in the drain progress log.
 const INGEST_DRAIN_LABEL: &str = "ingest";
 
@@ -102,7 +100,7 @@ type SensorInfo = (String, DateTime, ConnState, bool, quinn::Connection);
 static GENERATOR: OnceLock<Arc<SequenceGenerator>> = OnceLock::new();
 
 enum ConnState {
-    Connected,
+    Connected(tokio::sync::oneshot::Sender<()>),
     Disconnected,
 }
 
@@ -492,17 +490,22 @@ async fn handle_connection(
             .push(connection.clone());
     }
 
-    if let Err(error) = sender
+    let (registered, registration) = tokio::sync::oneshot::channel();
+    sender
         .send((
             sensor.clone(),
             DateTime::now(),
-            ConnState::Connected,
+            ConnState::Connected(registered),
             is_pcap_sensor,
             connection.clone(),
         ))
         .await
-    {
-        error!("Failed to send channel data : {error}");
+        .with_context(|| format!("sending connection state of ingest sensor {sensor}"))?;
+    // Period deletion uses the runtime lock to protect a sensor connecting
+    // for its next customer. Do not let its announcement outrun registration
+    // and get removed while deletion still sees an unconnected sensor.
+    if let Some(result) = token.run_until_cancelled(registration).await {
+        result.with_context(|| format!("registering ingest sensor {sensor}"))?;
     }
 
     loop {
@@ -614,7 +617,7 @@ async fn handle_request(
     }
     let code = u32::from_le_bytes(buf);
     if code == PACKET_SOURCE_ANNOUNCEMENT_CODE {
-        return refuse_packet_source_announcement(send, recv, &sensor, &token).await;
+        return store_packet_source_announcement(send, recv, &db, &sensor, &token).await;
     }
     match RawEventKind::try_from(code).context("unknown raw event kind")? {
         RawEventKind::Conn => {
@@ -1326,37 +1329,53 @@ async fn handle_request(
     Ok(())
 }
 
-/// Answers a packet source announcement with an error, storing nothing.
-///
-/// The announcement is read first: a sensor whose stream is stopped while it
-/// still writes sees a failed write instead of the refusal.
-///
-/// # Errors
-///
-/// Returns an error if the announcement cannot be read or the answer cannot be
-/// sent.
-async fn refuse_packet_source_announcement(
+/// Stores the complete announcement before acknowledging it to the sensor.
+async fn store_packet_source_announcement(
     mut send: SendStream,
     mut recv: RecvStream,
+    db: &Database,
     sensor: &str,
     token: &CancellationToken,
 ) -> Result<()> {
-    let refusal = async {
-        let received = receive_packet_source_announcement(&mut recv).await;
-        send_err(
-            &mut send,
-            &mut Vec::new(),
-            PACKET_SOURCE_ANNOUNCEMENT_REFUSED,
-        )
+    let Some(received) = token
+        .run_until_cancelled(receive_packet_source_announcement(&mut recv))
         .await
-        .context("failed to refuse a packet source announcement")?;
-        received.context("failed to read a packet source announcement")?;
-        warn!("Refused a packet source announcement of {sensor}");
+    else {
+        return Ok(());
+    };
+    let result = match received {
+        Ok(announcement) => {
+            let db = db.clone();
+            let target = sensor.to_owned();
+            // The synchronous write protects an acknowledged announcement from
+            // crashes. Await the worker even on cancellation so shutdown cannot
+            // close the database while it is still writing.
+            match tokio::task::spawn_blocking(move || {
+                db.store_packet_sources(&target, &announcement)
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    Err(anyhow!(error).context(format!("joining packet source write for {sensor}")))
+                }
+            }
+        }
+        Err(error) => Err(anyhow!(error).context(format!("reading packet sources of {sensor}"))),
+    };
+    let answer = async {
+        let mut buf = Vec::new();
+        match result {
+            Ok(()) => giganto_client::publish::send_ok(&mut send, &mut buf, ()).await,
+            Err(error) => send_err(&mut send, &mut buf, format!("{error:#}")).await,
+        }
+        .with_context(|| format!("answering packet source announcement of {sensor}"))?;
+        send.finish()
+            .with_context(|| format!("finishing packet source answer to {sensor}"))?;
         Ok(())
     };
-    // Cancellation branch. The sensor sees the stream end without an answer,
-    // which it does not take for an accepted announcement.
-    token.run_until_cancelled(refusal).await.unwrap_or(Ok(()))
+    // Dropping an incomplete exchange leaves the sensor without an acknowledgement.
+    token.run_until_cancelled(answer).await.unwrap_or(Ok(()))
 }
 
 /// Receives one raw frame, handing `recv` and `buf` back to the caller.
@@ -1815,7 +1834,7 @@ async fn apply_sensor_update(
 ) {
     let connection_id = connection.stable_id();
     match conn_state {
-        ConnState::Connected => {
+        ConnState::Connected(registered) => {
             live_connections
                 .entry(sensor_key.clone())
                 .or_default()
@@ -1835,6 +1854,7 @@ async fn apply_sensor_update(
             if let Some(notify) = notify_sensor {
                 notify.notify_one();
             }
+            let _ = registered.send(());
         }
         ConnState::Disconnected => {
             // Always clean up the connection set, even if the sensor was deleted.

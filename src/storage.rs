@@ -4,6 +4,7 @@ mod decode;
 pub mod deletion_coordination;
 pub(crate) mod endpoint;
 mod migration;
+mod packet_sources;
 pub(crate) mod read;
 #[cfg(test)]
 mod read_gate;
@@ -144,7 +145,7 @@ pub(crate) const RAW_DATA_COLUMN_FAMILY_NAMES: [&str; 70] = [
 /// The column family naming every sensor whose events are stored, with the
 /// time it was last active; retention walks these names.
 pub(crate) const SENSORS_CF: &str = "sensors";
-const META_DATA_COLUMN_FAMILY_NAMES: [&str; 1] = [SENSORS_CF];
+const META_DATA_COLUMN_FAMILY_NAMES: [&str; 2] = [SENSORS_CF, packet_sources::PACKET_SOURCES_CF];
 const CUSTOMER_DELETION_JOBS_CF: &str = "customer deletion jobs";
 /// The column family holding periodic time series, keyed by series ID and
 /// window start rather than by sensor.
@@ -318,6 +319,10 @@ pub struct Database {
     #[cfg(test)]
     entry_id_write_fault: Arc<AtomicBool>,
     #[cfg(test)]
+    packet_sources_write_fault: Arc<AtomicBool>,
+    #[cfg(test)]
+    packet_sources_write_panic: Arc<AtomicBool>,
+    #[cfg(test)]
     read_gates: Arc<read_gate::ReadGates>,
 }
 
@@ -355,6 +360,10 @@ impl Database {
             append_unique_max_probes: APPEND_UNIQUE_MAX_PROBES,
             #[cfg(test)]
             entry_id_write_fault: Arc::default(),
+            #[cfg(test)]
+            packet_sources_write_fault: Arc::default(),
+            #[cfg(test)]
+            packet_sources_write_panic: Arc::default(),
             #[cfg(test)]
             read_gates: Arc::default(),
         })
