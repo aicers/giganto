@@ -487,6 +487,11 @@ async fn lookup_sends_first_part_before_reading_last_and_stops_after_disconnect(
     assert_eq!(gate.calls(), 2);
     harness.publish.conn.close(0_u32.into(), b"done");
     harness.publish.conn.closed().await;
+    within(
+        "server observing the response stop",
+        gate.response_stopped(),
+    )
+    .await;
     gate.open();
     harness.server_handle.shutdown().await;
     assert_eq!(gate.calls(), 2, "the last group must never be read");
@@ -523,8 +528,6 @@ async fn empty_lookup_stops_after_disconnect_or_shutdown_and_drain_releases_data
             assert!((&mut harness.server_handle.handle).now_or_never().is_none());
         } else if end == "stop" {
             recv.stop(0_u32.into()).unwrap();
-            // A subsequent acknowledged stream exchange observes the stop
-            // before the blocked store call is released.
             within(
                 "small request after stopping the empty response",
                 harness
@@ -544,6 +547,15 @@ async fn empty_lookup_stops_after_disconnect_or_shutdown_and_drain_releases_data
         } else {
             harness.publish.conn.close(0_u32.into(), b"done");
             harness.publish.conn.closed().await;
+        }
+        if end != "shutdown" {
+            // Local close completion and activity on another stream do not
+            // establish that the server received the close or STOP_SENDING.
+            within(
+                "server observing the response stop",
+                gate.response_stopped(),
+            )
+            .await;
         }
         gate.open();
         harness.server_handle.shutdown().await;

@@ -2,6 +2,8 @@
 
 use std::{
     collections::HashMap,
+    future::Future,
+    pin::Pin,
     sync::{Arc, Condvar, Mutex},
 };
 
@@ -17,6 +19,7 @@ struct Progress {
     blocked: usize,
     open: bool,
     failed_lookup: Option<(i64, rocksdb::Error)>,
+    response_stopped: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
 }
 
 #[derive(Default)]
@@ -29,6 +32,20 @@ struct State {
 
 /// A read gate that releases blocked store calls even when a test unwinds.
 pub(crate) struct ReadGate(Arc<State>);
+
+impl super::Database {
+    /// Registers the server's response-stop observer for a gated sensor.
+    pub(crate) fn observe_response_stop(
+        &self,
+        sensor: &str,
+        stopped: impl Future<Output = ()> + Send + 'static,
+    ) {
+        if let Some(state) = self.read_gates.0.lock().unwrap().get(sensor.as_bytes()) {
+            state.progress.lock().unwrap().response_stopped = Some(Box::pin(stopped));
+            state.changed.notify_waiters();
+        }
+    }
+}
 
 impl ReadGates {
     /// Closes reads of `sensor` after `after` store calls.
@@ -78,6 +95,21 @@ impl ReadGates {
 }
 
 impl ReadGate {
+    /// Waits until the server observes the client stopping the response.
+    pub(crate) async fn response_stopped(&self) {
+        let stopped = loop {
+            let changed = self.0.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let stopped = self.0.progress.lock().unwrap().response_stopped.take();
+            if let Some(stopped) = stopped {
+                break stopped;
+            }
+            changed.await;
+        };
+        stopped.await;
+    }
+
     /// Waits until at least one store call is blocked.
     pub(crate) async fn blocked(&self) {
         self.wait_blocked(1).await;
