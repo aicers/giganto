@@ -11,8 +11,9 @@ use tokio::runtime::Builder;
 
 use super::*;
 
-// A blocked store stays gated until explicitly released, even on slow runners.
-const DEADLINE: StdDuration = StdDuration::from_secs(10);
+const RESPONSE_DEADLINE: StdDuration = StdDuration::from_secs(1);
+// Gate coordination and cleanup may take longer than the measured responses.
+const COORDINATION_DEADLINE: StdDuration = StdDuration::from_secs(10);
 const BLOCKED_SENSOR: &str = "src1";
 const BLOCKED_SERIES: &str = "src1/10.0.0.1";
 const OTHER_SENSOR: &str = "src 1";
@@ -33,10 +34,22 @@ enum ReadKind {
 }
 
 async fn within<T>(label: &str, work: impl Future<Output = T>) -> T {
+    within_deadline(label, COORDINATION_DEADLINE, work).await
+}
+
+async fn within_response<T>(label: &str, work: impl Future<Output = T>) -> T {
+    within_deadline(label, RESPONSE_DEADLINE, work).await
+}
+
+async fn within_deadline<T>(
+    label: &str,
+    deadline: StdDuration,
+    work: impl Future<Output = T>,
+) -> T {
     let start = Instant::now();
-    tokio::time::timeout(DEADLINE, work)
+    tokio::time::timeout(deadline, work)
         .await
-        .unwrap_or_else(|_| panic!("{label} took {:?}, exceeding {DEADLINE:?}", start.elapsed()))
+        .unwrap_or_else(|_| panic!("{label} took {:?}, exceeding {deadline:?}", start.elapsed()))
 }
 
 async fn start_read(client: &mut TestClient, kind: ReadKind) -> Option<RecvStream> {
@@ -121,7 +134,7 @@ async fn check_connections(
     label: &str,
     read_publish: bool,
 ) {
-    within(&format!("ingest during {label}"), async {
+    within_response(&format!("ingest during {label}"), async {
         let client = TestClient::new(ingest_addr, NODE1.server_name()).await;
         let (mut send, mut recv) = client.conn.open_bi().await.unwrap();
         send_record_header(&mut send, RawEventKind::Conn)
@@ -149,7 +162,7 @@ async fn check_connections(
         client.conn.close(0_u32.into(), b"done");
     })
     .await;
-    within(&format!("new publish during {label}"), async {
+    within_response(&format!("new publish during {label}"), async {
         let client = TestClient::new(harness.server_addr, NODE1.server_name()).await;
         if read_publish {
             let result = client
@@ -170,7 +183,7 @@ async fn check_connections(
         client.conn.close(0_u32.into(), b"done");
     })
     .await;
-    within(&format!("GraphQL during {label}"), async {
+    within_response(&format!("GraphQL during {label}"), async {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let certs = build_test_certs();
         let config = crate::server::tls_client_config(&certs).unwrap();
