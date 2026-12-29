@@ -97,7 +97,7 @@ impl TimeSeriesQuery {
             first,
             last,
             |after, before, first, last| async move {
-                load_connection(&store, &filter, after, before, first, last)
+                load_connection(&store, &filter, after, before, first, last).await
             },
         )
         .await

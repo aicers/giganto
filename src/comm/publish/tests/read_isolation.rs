@@ -11,7 +11,9 @@ use tokio::runtime::Builder;
 
 use super::*;
 
-const DEADLINE: StdDuration = StdDuration::from_secs(1);
+const RESPONSE_DEADLINE: StdDuration = StdDuration::from_secs(1);
+// Gate coordination and cleanup may take longer than the measured responses.
+const COORDINATION_DEADLINE: StdDuration = StdDuration::from_secs(10);
 const BLOCKED_SENSOR: &str = "src1";
 const BLOCKED_SERIES: &str = "src1/10.0.0.1";
 const OTHER_SENSOR: &str = "src 1";
@@ -23,13 +25,31 @@ enum ReadKind {
     MultiSource,
     Series,
     Replay,
+    Paged,
+    Search,
+    Union,
+    Statistics,
+    PacketCounts,
+    Export,
 }
 
 async fn within<T>(label: &str, work: impl Future<Output = T>) -> T {
+    within_deadline(label, COORDINATION_DEADLINE, work).await
+}
+
+async fn within_response<T>(label: &str, work: impl Future<Output = T>) -> T {
+    within_deadline(label, RESPONSE_DEADLINE, work).await
+}
+
+async fn within_deadline<T>(
+    label: &str,
+    deadline: StdDuration,
+    work: impl Future<Output = T>,
+) -> T {
     let start = Instant::now();
-    tokio::time::timeout(DEADLINE, work)
+    tokio::time::timeout(deadline, work)
         .await
-        .unwrap_or_else(|_| panic!("{label} took {:?}, exceeding {DEADLINE:?}", start.elapsed()))
+        .unwrap_or_else(|_| panic!("{label} took {:?}, exceeding {deadline:?}", start.elapsed()))
 }
 
 async fn start_read(client: &mut TestClient, kind: ReadKind) -> Option<RecvStream> {
@@ -101,7 +121,7 @@ async fn start_read(client: &mut TestClient, kind: ReadKind) -> Option<RecvStrea
         )
         .await
         .unwrap(),
-        ReadKind::Replay => unreachable!(),
+        _ => unreachable!("GraphQL reads use HTTPS"),
     }
     send.finish().unwrap();
     Some(recv)
@@ -114,7 +134,7 @@ async fn check_connections(
     label: &str,
     read_publish: bool,
 ) {
-    within(&format!("ingest during {label}"), async {
+    within_response(&format!("ingest during {label}"), async {
         let client = TestClient::new(ingest_addr, NODE1.server_name()).await;
         let (mut send, mut recv) = client.conn.open_bi().await.unwrap();
         send_record_header(&mut send, RawEventKind::Conn)
@@ -142,7 +162,7 @@ async fn check_connections(
         client.conn.close(0_u32.into(), b"done");
     })
     .await;
-    within(&format!("new publish during {label}"), async {
+    within_response(&format!("new publish during {label}"), async {
         let client = TestClient::new(harness.server_addr, NODE1.server_name()).await;
         if read_publish {
             let result = client
@@ -163,7 +183,7 @@ async fn check_connections(
         client.conn.close(0_u32.into(), b"done");
     })
     .await;
-    within(&format!("GraphQL during {label}"), async {
+    within_response(&format!("GraphQL during {label}"), async {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let certs = build_test_certs();
         let config = crate::server::tls_client_config(&certs).unwrap();
@@ -171,15 +191,19 @@ async fn check_connections(
         let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(
             rustls::pki_types::ServerName::try_from(NODE1.server_name()).unwrap(), tcp,
         ).await.unwrap();
-        let body = r#"{"query":"{ ping }"}"#;
+        let body = if read_publish {
+            r#"{"query":"{ connRawEvents(filter: {sensor: \"src 1\"}, first: 1) { edges { node { time } } } }"}"#
+        } else { r#"{"query":"{ ping }"}"# };
         let request = format!("POST /graphql HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", NODE1.server_name(), body.len());
         tls.write_all(request.as_bytes()).await.unwrap();
         let mut response = Vec::new();
-        while !String::from_utf8_lossy(&response).contains(r#"{"data":{"ping":true}}"#) {
+        while !String::from_utf8_lossy(&response).contains(if read_publish { "connRawEvents" } else { r#"{"data":{"ping":true}}"# }) {
             assert!(tls.read_buf(&mut response).await.unwrap() > 0, "GraphQL closed before answering ping");
         }
         let response = String::from_utf8(response).unwrap();
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(!response.contains("errors"), "{response}");
+        if read_publish { assert!(response.contains("1970-01-01"), "{response}"); }
     })
     .await;
 }
@@ -188,6 +212,11 @@ async fn check_connections(
 // the server's only worker is blocked, so a timeout there could never fire.
 #[allow(clippy::too_many_lines)]
 fn exercise(workers: usize, repeats: usize, lookup_only: bool) {
+    exercise_reads(workers, repeats, lookup_only, None);
+}
+
+#[allow(clippy::too_many_lines)]
+fn exercise_reads(workers: usize, repeats: usize, lookup_only: bool, graphql: Option<&[ReadKind]>) {
     let server = Builder::new_multi_thread()
         .worker_threads(workers)
         .enable_all()
@@ -195,7 +224,7 @@ fn exercise(workers: usize, repeats: usize, lookup_only: bool) {
         .unwrap();
     let clients = Builder::new_current_thread().enable_all().build().unwrap();
     clients.block_on(async {
-        let (harness, ingest_addr, ingest_token, ingest_task, graphql_addr, web) = server
+        let (harness, ingest_addr, ingest_token, ingest_task, graphql_addr, web, export_dir, exports) = server
             .spawn(async {
                 let harness = setup_test_harness().await;
                 insert_conn_raw_event(&harness.db.conn_store().unwrap(), BLOCKED_SENSOR, 10);
@@ -209,6 +238,12 @@ fn exercise(workers: usize, repeats: usize, lookup_only: bool) {
                         &gen_periodic_time_series_raw_event(),
                     )
                     .unwrap();
+                let statistics = giganto_client::ingest::statistics::Statistics {
+                    core: 0, period: 1, stats: Vec::new(), channels: Vec::new(),
+                };
+                let key = StorageKey::builder().start_key(BLOCKED_SENSOR)
+                    .mid_key(Some(0_u32.to_be_bytes().to_vec())).end_key(10).build().key();
+                harness.db.statistics_store().unwrap().append(&key, &bincode::serialize(&statistics).unwrap()).unwrap();
                 let certs = build_test_certs();
                 let bound = crate::comm::ingest::Server::new("[::1]:0".parse().unwrap(), &certs)
                     .bind()
@@ -227,17 +262,25 @@ fn exercise(workers: usize, repeats: usize, lookup_only: bool) {
                     ingest_token.clone(),
                     TEST_DRAIN_REPORT_INTERVAL,
                 ));
+                let export_dir = tempfile::tempdir().unwrap();
+                let exports = TaskTracker::new();
                 let schema = Schema::build(
                     crate::graphql::Query::default(),
                     EmptyMutation,
                     EmptySubscription,
                 )
+                .data(harness.db.clone())
+                .data(harness.ingest_sensors.clone())
+                .data(crate::comm::new_peers_data(None).0)
+                .data(export_dir.path().to_path_buf())
+                .data(crate::graphql::NodeName("test".to_owned()))
+                .data(exports.clone())
                 .finish();
                 let (graphql_addr, web) = loop {
                     let listener = std::net::TcpListener::bind("[::1]:0").unwrap();
                     let addr = listener.local_addr().unwrap();
                     drop(listener);
-                    match crate::web::serve(schema.clone(), addr, Arc::clone(&certs), DEADLINE)
+                    match crate::web::serve(schema.clone(), addr, Arc::clone(&certs), StdDuration::from_secs(1))
                         .await
                     {
                         Ok(web) => break (addr, web),
@@ -255,6 +298,8 @@ fn exercise(workers: usize, repeats: usize, lookup_only: bool) {
                     ingest_task,
                     graphql_addr,
                     web,
+                    export_dir,
+                    exports,
                 )
             })
             .await
@@ -265,6 +310,16 @@ fn exercise(workers: usize, repeats: usize, lookup_only: bool) {
         if repeats == 0 {
             use crate::storage::read::READ_PLACES;
             let gate = harness.db.gate_reads(BLOCKED_SENSOR, 0);
+            let mut graphql_replies = Vec::new();
+            if graphql.is_some() {
+                for query in [
+                    r#"{connRawEvents(filter:{sensor:"src1"},first:1){edges{cursor}}}"#,
+                    r#"{export(exportType:"json",filter:{protocol:"conn",sensorId:"src1"})}"#,
+                ] {
+                    graphql_replies.push(tokio::spawn(graphql_request(graphql_addr, query)));
+                }
+                within("query and export occupying shared places", gate.wait_blocked(2)).await;
+            }
             let mut replies = Vec::new();
             for _ in 0..READ_PLACES + 4 {
                 replies.push(start_read(&mut slow, ReadKind::Lookup).await.unwrap());
@@ -292,9 +347,15 @@ fn exercise(workers: usize, repeats: usize, lookup_only: bool) {
                     .is_some()
                 );
             }
+            for reply in graphql_replies {
+                let response = within("GraphQL completing after capacity returns", reply).await.unwrap();
+                assert!(response.get("errors").is_none(), "{response}");
+            }
         }
         for _ in 0..repeats {
-            let kinds: &[ReadKind] = if lookup_only {
+            let kinds: &[ReadKind] = if let Some(kinds) = graphql {
+                kinds
+            } else if lookup_only {
                 &[ReadKind::Lookup]
             } else {
                 &[
@@ -312,8 +373,17 @@ fn exercise(workers: usize, repeats: usize, lookup_only: bool) {
                 } else {
                     BLOCKED_SENSOR
                 };
-                let gate = harness.db.gate_reads(gate_sensor, 0);
-                let response = start_read(&mut slow, kind).await;
+                let gate = harness.db.gate_reads(gate_sensor, if matches!(kind, ReadKind::Statistics) { 2 } else { 0 });
+                let query_task = graphql.is_some().then(|| tokio::spawn(graphql_request(graphql_addr, match kind {
+                    ReadKind::Paged => r#"{connRawEvents(filter:{sensor:"src1"},first:1){edges{node{time}}}}"#,
+                    ReadKind::Search => r#"{searchConnRawEvents(filter:{sensor:"src1",times:["1970-01-01T00:00:00.000000010Z"]})}"#,
+                    ReadKind::Union => r#"{networkRawEvents(filter:{sensor:"src1"},first:1){edges{cursor}}}"#,
+                    ReadKind::Statistics => r#"{statistics(sensors:["src1"]){sensor stats{timestamp}}}"#,
+                    ReadKind::PacketCounts => r#"{packetCounts(requestedSensor:"requested",requestTime:"1970-01-01T00:00:00Z",sensors:["src1"],localOnly:true){sensor count size}}"#,
+                    ReadKind::Export => r#"{export(exportType:"json",filter:{protocol:"conn",sensorId:"src1"})}"#,
+                    _ => unreachable!(),
+                })));
+                let response = if graphql.is_some() { None } else { start_read(&mut slow, kind).await };
                 within(&format!("{kind:?} reaching the store gate"), gate.blocked()).await;
 
                 check_connections(
@@ -326,7 +396,21 @@ fn exercise(workers: usize, repeats: usize, lookup_only: bool) {
                 .await;
                 gate.open();
                 within("unblocked response", async {
-                    if matches!(kind, ReadKind::Replay) {
+                    if let Some(query_task) = query_task {
+                        let response = query_task.await.unwrap();
+                        assert!(response.get("errors").is_none(), "{response}");
+                        if matches!(kind, ReadKind::Export) {
+                            let token = response["data"]["export"].as_str().unwrap();
+                            let path = token.rsplit_once('@').unwrap().0;
+                            loop {
+                                if let Ok(contents) = std::fs::read_to_string(path) {
+                                    assert_eq!(contents.lines().count(), 1);
+                                    break;
+                                }
+                                tokio::task::yield_now().await;
+                            }
+                        }
+                    } else if matches!(kind, ReadKind::Replay) {
                         let mut response = slow.conn.accept_uni().await.unwrap();
                         receive_time_series_generator_stream_start_message(&mut response)
                             .await
@@ -368,6 +452,8 @@ fn exercise(workers: usize, repeats: usize, lookup_only: bool) {
             .unwrap();
         within("ingest drain", ingest_task).await.unwrap().unwrap();
         web.shutdown().await.unwrap();
+        exports.cancel_and_drain(StdDuration::from_secs(1)).await.unwrap();
+        drop(export_dir);
     });
 }
 
@@ -414,6 +500,11 @@ async fn lookup_sends_first_part_before_reading_last_and_stops_after_disconnect(
     assert_eq!(gate.calls(), 2);
     harness.publish.conn.close(0_u32.into(), b"done");
     harness.publish.conn.closed().await;
+    within(
+        "server observing the response stop",
+        gate.response_stopped(),
+    )
+    .await;
     gate.open();
     harness.server_handle.shutdown().await;
     assert_eq!(gate.calls(), 2, "the last group must never be read");
@@ -450,8 +541,6 @@ async fn empty_lookup_stops_after_disconnect_or_shutdown_and_drain_releases_data
             assert!((&mut harness.server_handle.handle).now_or_never().is_none());
         } else if end == "stop" {
             recv.stop(0_u32.into()).unwrap();
-            // A subsequent acknowledged stream exchange observes the stop
-            // before the blocked store call is released.
             within(
                 "small request after stopping the empty response",
                 harness
@@ -471,6 +560,15 @@ async fn empty_lookup_stops_after_disconnect_or_shutdown_and_drain_releases_data
         } else {
             harness.publish.conn.close(0_u32.into(), b"done");
             harness.publish.conn.closed().await;
+        }
+        if end != "shutdown" {
+            // Local close completion and activity on another stream do not
+            // establish that the server received the close or STOP_SENDING.
+            within(
+                "server observing the response stop",
+                gate.response_stopped(),
+            )
+            .await;
         }
         gate.open();
         harness.server_handle.shutdown().await;
@@ -661,4 +759,205 @@ async fn malformed_range_keys_observe_disconnect_between_parts() {
             gate.calls() - 1
         );
     }
+}
+
+async fn graphql_request(address: SocketAddr, query: &'static str) -> serde_json::Value {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let config = crate::server::tls_client_config(&build_test_certs()).unwrap();
+    let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(
+            rustls::pki_types::ServerName::try_from(NODE1.server_name()).unwrap(),
+            tcp,
+        )
+        .await
+        .unwrap();
+    let body = serde_json::json!({"query": query}).to_string();
+    let request = format!(
+        "POST /graphql HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        NODE1.server_name(),
+        body.len()
+    );
+    tls.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    loop {
+        assert!(
+            tls.read_buf(&mut response).await.unwrap() > 0,
+            "GraphQL closed: {}",
+            String::from_utf8_lossy(&response)
+        );
+        if let Some(offset) = response.windows(4).position(|bytes| bytes == b"\r\n\r\n")
+            && let Ok(body) = serde_json::from_slice(&response[offset + 4..])
+        {
+            return body;
+        }
+    }
+}
+
+#[test]
+fn blocked_graphql_and_export_keep_one_worker_responsive() {
+    isolated_graphql_read(
+        "comm::publish::tests::read_isolation::blocked_graphql_and_export_keep_one_worker_responsive",
+        1,
+        &[
+            ReadKind::Paged,
+            ReadKind::Search,
+            ReadKind::Union,
+            ReadKind::Statistics,
+            ReadKind::PacketCounts,
+        ],
+    );
+}
+
+#[test]
+fn blocked_graphql_and_export_keep_four_workers_responsive() {
+    isolated_graphql_read(
+        "comm::publish::tests::read_isolation::blocked_graphql_and_export_keep_four_workers_responsive",
+        4,
+        &[
+            ReadKind::Paged,
+            ReadKind::Search,
+            ReadKind::Union,
+            ReadKind::Statistics,
+            ReadKind::PacketCounts,
+        ],
+    );
+}
+
+#[test]
+fn blocked_export_keeps_one_worker_responsive() {
+    isolated_graphql_read(
+        "comm::publish::tests::read_isolation::blocked_export_keeps_one_worker_responsive",
+        1,
+        &[ReadKind::Export],
+    );
+}
+
+#[test]
+fn blocked_export_keeps_four_workers_responsive() {
+    isolated_graphql_read(
+        "comm::publish::tests::read_isolation::blocked_export_keeps_four_workers_responsive",
+        4,
+        &[ReadKind::Export],
+    );
+}
+
+// Deliberately gated reads in parallel tests must not consume this test's
+// shared places. An exact invocation already runs alone; the full suite uses
+// a child with just this test, without changing any process-wide settings.
+fn isolated_graphql_read(name: &str, workers: usize, kinds: &[ReadKind]) {
+    if std::env::args().any(|argument| argument == name) {
+        exercise_reads(workers, usize::from(!kinds.is_empty()), false, Some(kinds));
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "test child {pid}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+#[test]
+fn read_limit_is_shared_by_queries_exports_and_publish() {
+    isolated_graphql_read(
+        "comm::publish::tests::read_isolation::read_limit_is_shared_by_queries_exports_and_publish",
+        1,
+        &[],
+    );
+}
+
+#[test]
+fn graphql_shutdown_stops_after_the_running_part() {
+    use crate::{graphql::tests::TestSchema, storage::read::RANGE_RECORDS};
+
+    let server = Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let clients = Builder::new_current_thread().enable_all().build().unwrap();
+    clients.block_on(async {
+        for accept in ["application/json", "multipart/mixed; boundary=graphql; subscriptionSpec=1.0"] {
+        let fixture = TestSchema::new();
+        {
+            let store = fixture.db.conn_store().unwrap();
+            for time in 0..i64::try_from(RANGE_RECORDS * 3).unwrap() {
+                let key = StorageKey::builder()
+                    .start_key(BLOCKED_SENSOR)
+                    .end_key(time)
+                    .build()
+                    .key();
+                store.append(&key, b"invalid").unwrap();
+            }
+        }
+        let schema = fixture.schema.clone();
+        let (address, web) = server
+            .spawn(async move {
+                loop {
+                    let address = crate::test_ports::free_addr();
+                    match crate::web::serve(
+                        schema.clone(),
+                        address,
+                        build_test_certs(),
+                        StdDuration::from_secs(30),
+                    )
+                    .await
+                    {
+                        Ok(web) => break (address, web),
+                        Err(error)
+                            if error
+                                .downcast_ref::<io::Error>()
+                                .is_some_and(|error| error.kind() == io::ErrorKind::AddrInUse) => {}
+                        Err(error) => panic!("start GraphQL listener: {error:#}"),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        let gate = fixture.db.gate_reads(BLOCKED_SENSOR, 1);
+        let query = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let config = crate::server::tls_client_config(&build_test_certs()).unwrap();
+            let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+            let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+                .connect(
+                    rustls::pki_types::ServerName::try_from(NODE1.server_name()).unwrap(),
+                    tcp,
+                )
+                .await
+                .unwrap();
+            let body = serde_json::json!({"query": r#"{connRawEvents(filter:{sensor:"src1"},first:1){edges{cursor}}}"#}).to_string();
+            let request = format!("POST /graphql HTTP/1.1\r\nHost: {}\r\nAccept: {accept}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", NODE1.server_name(), body.len());
+            tls.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            // Shutdown may end a multipart response without a closing TLS frame.
+            let _result = tls.read_to_end(&mut response).await;
+        });
+        within("query entering its first part", gate.blocked()).await;
+        let read_shutdown = web.read_shutdown_started();
+        let shutdown = server.spawn(web.shutdown());
+        // Observe the server processing shutdown before releasing the store.
+        // TCP probes can race listener closure and wait for a retransmission.
+        within("GraphQL read shutdown starting", read_shutdown.cancelled()).await;
+        gate.open();
+        within("GraphQL shutdown", shutdown).await.unwrap().unwrap();
+        // A server that cancels the request may close without a GraphQL body.
+        within("GraphQL request ending", query).await.unwrap();
+        assert_eq!(
+            gate.calls(),
+            RANGE_RECORDS + 1,
+            "shutdown must stop after iterator creation and the running part"
+        );
+        }
+    });
 }

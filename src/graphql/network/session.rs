@@ -99,7 +99,7 @@ pub(super) async fn handle_network_session(
     if !is_current_giganto_in_charge(ctx, &arguments.sensor).await {
         return request_network_session(ctx, arguments).await;
     }
-    search.run(ctx.data::<Database>()?)
+    search.run(ctx.data::<Database>()?).await
 }
 
 /// A direction of the search from the time of the record.
@@ -332,21 +332,21 @@ impl<'a> Search<'a> {
     ///
     /// The forward side goes first, because the piece it finds decides how the
     /// backward one goes on.
-    fn run(&self, db: &Database) -> Result<NetworkSession> {
-        let forward = self
-            .forward
-            .map(|progress| self.scan(db, Side::Forward, progress))
-            .transpose()?;
+    async fn run(&self, db: &Database) -> Result<NetworkSession> {
+        let forward = if let Some(progress) = self.forward {
+            Some(self.scan(db, Side::Forward, progress).await?)
+        } else {
+            None
+        };
         let covering = forward.as_ref().and_then(|found| found.covering);
-        let back = self
-            .back
-            .map(|mut progress| {
-                if let Some(piece) = covering {
-                    progress.outermost = Some(Outermost::new(piece, Side::Back));
-                }
-                self.scan(db, Side::Back, progress)
-            })
-            .transpose()?;
+        let back = if let Some(mut progress) = self.back {
+            if let Some(piece) = covering {
+                progress.outermost = Some(Outermost::new(piece, Side::Back));
+            }
+            Some(self.scan(db, Side::Back, progress).await?)
+        } else {
+            None
+        };
 
         let mut session = NetworkSession::default();
         if let Some(found) = back {
@@ -368,7 +368,7 @@ impl<'a> Search<'a> {
     }
 
     /// Scans one side from where `progress` stopped.
-    fn scan(&self, db: &Database, side: Side, mut progress: Progress) -> Result<Found> {
+    async fn scan(&self, db: &Database, side: Side, mut progress: Progress) -> Result<Found> {
         // Both ends of the range are in it, and the records at the time itself
         // are those of the forward side.
         let (start, end, edge) = match side {
@@ -389,23 +389,26 @@ impl<'a> Search<'a> {
             .position
             .map(|(time, kind)| self.cursor(time, kind))
             .transpose()?;
-        let mut scan = NetworkScanSources {
-            filter: &filter,
-            after: cursor.as_deref().filter(|_| side == Side::Forward),
-            before: cursor.as_deref().filter(|_| side == Side::Back),
-            first: None,
-            // Asking for the last records makes the scan go backward. How many
-            // does not matter, as no page is made of them.
-            last: (side == Side::Back).then_some(1),
-        }
-        .merged(db)?;
+        let mut scan = crate::storage::read::read_step(|| {
+            NetworkScanSources {
+                filter: &filter,
+                after: cursor.as_deref().filter(|_| side == Side::Forward),
+                before: cursor.as_deref().filter(|_| side == Side::Back),
+                first: None,
+                // Asking for the last records makes the scan go backward. How many
+                // does not matter, as no page is made of them.
+                last: (side == Side::Back).then_some(1),
+            }
+            .merged(db)
+        })
+        .await?;
 
         let mut conns = Vec::new();
         let mut records = Vec::new();
         let mut covering = None;
         let mut scanned = 0;
         let stop = loop {
-            let mut source = scan.next_source()?;
+            let mut source = scan.next_source().await?;
             let next = match &mut source {
                 Some(source) => source.peek()?.map(|next| nanos(next.time)).transpose()?,
                 None => None,
@@ -694,8 +697,8 @@ mod tests {
 
     /// A token made by someone who computes the checksum is refused when its
     /// position is impossible, and is searched on without a panic otherwise.
-    #[test]
-    fn forged_tokens_cause_no_panic() {
+    #[tokio::test]
+    async fn forged_tokens_cause_no_panic() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(dir.path(), &crate::storage::DbOptions::default()).unwrap();
         let mut arguments = arguments();
@@ -742,7 +745,7 @@ mod tests {
                     };
                     arguments.resume_back = token(Side::Back, i64::MIN);
                     arguments.resume_forward = token(Side::Forward, i64::MAX);
-                    let session = Search::new(&arguments).unwrap().run(&db).unwrap();
+                    let session = Search::new(&arguments).unwrap().run(&db).await.unwrap();
                     assert!(session.conn_found && session.conns.is_empty());
                 }
             }
@@ -751,15 +754,15 @@ mod tests {
 
     /// A time at either end of what a storage key can hold is searched, and one
     /// outside is refused.
-    #[test]
-    fn extreme_times_cause_no_panic() {
+    #[tokio::test]
+    async fn extreme_times_cause_no_panic() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(dir.path(), &crate::storage::DbOptions::default()).unwrap();
         for time in [DateTime::min_utc(), DateTime::max_utc()] {
             let mut arguments = arguments();
             arguments.time = time;
             arguments.range = MAX_RANGE;
-            let session = Search::new(&arguments).unwrap().run(&db).unwrap();
+            let session = Search::new(&arguments).unwrap().run(&db).await.unwrap();
             assert!(session.resume_back.is_some() && session.resume_forward.is_some());
         }
         let mut arguments = arguments();

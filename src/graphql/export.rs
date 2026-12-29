@@ -6,7 +6,6 @@ use std::{
     fmt::Display,
     fs::{self, File, OpenOptions},
     io::Write,
-    iter::Peekable,
     net::IpAddr,
     path::{Path, PathBuf},
 };
@@ -3684,7 +3683,11 @@ impl Drop for ExportClaim {
     }
 }
 
-fn handle_export(ctx: &Context<'_>, filter: &ExportFilter, export_type: String) -> Result<String> {
+async fn handle_export(
+    ctx: &Context<'_>,
+    filter: &ExportFilter,
+    export_type: String,
+) -> Result<String> {
     let now = jiff::ZonedDateTime::now();
     start_export(
         ctx.data::<Database>()?,
@@ -3695,9 +3698,10 @@ fn handle_export(ctx: &Context<'_>, filter: &ExportFilter, export_type: String) 
         export_type,
         &now,
     )
+    .await
 }
 
-fn start_export(
+async fn start_export(
     db: &Database,
     path: &Path,
     node_name: &NodeName,
@@ -3720,7 +3724,8 @@ fn start_export(
         now.strftime("%Y%m%d_%H%M%S")
     )
     .replace(' ', "");
-    let done_path = export_by_protocol(tracker, db.clone(), filter, export_type, path, &base)?;
+    let done_path =
+        export_by_protocol(tracker, db.clone(), filter, export_type, path, &base).await?;
     Ok(format!("{}@{}", done_path.display(), node_name.0))
 }
 
@@ -3781,6 +3786,7 @@ impl ExportQuery {
         let handler = handle_export;
 
         events_in_cluster!(
+            async_handler
             ctx,
             filter,
             filter.sensor_id,
@@ -3816,7 +3822,7 @@ impl ExportQuery {
 /// it is reported through the same logging path as an export failure.
 // Keep all protocol dispatches together so their stores and export formats are visible.
 #[allow(clippy::too_many_lines)]
-fn export_by_protocol(
+async fn export_by_protocol(
     tracker: &TaskTracker,
     db: Database,
     filter: &ExportFilter,
@@ -3829,41 +3835,45 @@ fn export_by_protocol(
 
     macro_rules! spawn_export {
         ($store_method:ident, $process_fn:ident) => {{
-            let claim = ExportClaim::claim(path, base, &export_type)?;
-            let done_path = claim.done_path.clone();
-            // The token is ignored: an accepted export is waited on by the
-            // drain, never cancelled, so it runs to completion.
-            let spawn_result = tracker.spawn("export", move |_cancel| async move {
-                #[cfg(test)]
-                let _finished_guard = {
-                    let control = claim.done_path.parent().and_then(|destination| {
-                        export_test_controls()
-                            .lock()
-                            .expect("lock")
-                            .get(destination)
-                            .cloned()
-                    });
-                    if let Some(control) = control {
-                        let guard = ExportTestFinishedGuard(Arc::clone(&control.finished));
-                        control.started.notify_one();
-                        control.release.notified().await;
-                        Some(guard)
-                    } else {
-                        None
-                    }
-                };
+            crate::storage::read::read_step(|| {
+                let claim = ExportClaim::claim(path, base, &export_type)?;
+                let done_path = claim.done_path.clone();
+                // The token is ignored: an accepted export is waited on by the
+                // drain, never cancelled, so it runs to completion.
+                let spawn_result = tracker.spawn("export", move |_cancel| async move {
+                    #[cfg(test)]
+                    let _finished_guard = {
+                        let control = claim.done_path.parent().and_then(|destination| {
+                            export_test_controls()
+                                .lock()
+                                .expect("lock")
+                                .get(destination)
+                                .cloned()
+                        });
+                        if let Some(control) = control {
+                            let guard = ExportTestFinishedGuard(Arc::clone(&control.finished));
+                            control.started.notify_one();
+                            control.release.notified().await;
+                            Some(guard)
+                        } else {
+                            None
+                        }
+                    };
 
-                let owned_claim = claim;
-                if let Ok(store) = db.$store_method() {
-                    match $process_fn(&store, &filter, &export_type, owned_claim) {
-                        Ok(result) => info!("{}", result),
-                        Err(e) => error!("Failed to export file: {:?}", e),
+                    let owned_claim = claim;
+                    if let Ok(store) = db.$store_method() {
+                        match $process_fn(&store, &filter, &export_type, owned_claim).await {
+                            Ok(result) => info!("{}", result),
+                            Err(e) => error!("Failed to export file: {:?}", e),
+                        }
+                    } else {
+                        crate::storage::read::read_step(|| drop(owned_claim)).await;
+                        error!("Failed to open db store");
                     }
-                } else {
-                    error!("Failed to open db store");
-                }
-            });
-            (spawn_result, done_path)
+                });
+                Ok::<_, async_graphql::Error>((spawn_result, done_path))
+            })
+            .await?
         }};
     }
 
@@ -3958,7 +3968,7 @@ fn export_by_protocol(
     Ok(done_path)
 }
 
-fn process_export<T, N>(
+async fn process_export<T, N>(
     store: &RawEventStore<'_, T>,
     filter: &(impl RawEventFilter + KeyExtractor),
     export_type: &str,
@@ -3974,31 +3984,54 @@ where
         .build()
         .key();
     let (start, end) = filter.get_range_end_key();
-    let iter = store.timestamp_range_iter(&prefix, start, end, None, Direction::Forward);
-    export_file(iter, filter, export_type, claim)
+    let iter = crate::storage::read::read_step(|| {
+        store.timestamp_range_read_iter(&prefix, start, end, None, Direction::Forward, false)
+    })
+    .await;
+    export_file::<_, T, N>(
+        iter,
+        filter,
+        export_type,
+        claim,
+        prefix.len() + TIMESTAMP_SIZE,
+    )
+    .await
 }
 
-fn process_oplog_export(
+async fn process_oplog_export(
     store: &RawEventStore<'_, OpLog>,
     filter: &(impl RawEventFilter + TimestampKeyExtractor),
     export_type: &str,
     claim: ExportClaim,
 ) -> Result<String> {
     let (start, end) = filter.get_range_start_key();
-    let iter = store.timestamp_range_iter(&[], start, end, None, Direction::Forward);
-    export_oplog_file(iter, filter, export_type, claim)
+    let iter = crate::storage::read::read_step(|| {
+        store.timestamp_range_read_iter(&[], start, end, None, Direction::Forward, false)
+    })
+    .await;
+    export_oplog_file(iter, filter, export_type, claim).await
 }
 
-fn process_statistics_export(
-    store: &RawEventStore<Statistics>,
+async fn process_statistics_export(
+    store: &RawEventStore<'_, Statistics>,
     filter: &(impl RawEventFilter + KeyExtractor),
     export_type: &str,
     claim: ExportClaim,
 ) -> Result<String> {
     let sensor = filter.get_start_key();
-    let cores = store
-        .statistics_cores(sensor)
-        .map_err(|e| anyhow!("failed to look up the statistics cores of sensor {sensor}: {e}"))?;
+    let cores = match store.statistics_cores_bounded(sensor).await {
+        Ok(cores) => cores,
+        Err(error) => {
+            return crate::storage::read::read_step(move || {
+                drop(claim);
+                Err(
+                    anyhow!("failed to look up the statistics cores of sensor {sensor}: {error}")
+                        .into(),
+                )
+            })
+            .await;
+        }
+    };
     let mut iter_vec = Vec::new();
     for core in cores {
         let prefix = StorageKey::builder()
@@ -4007,154 +4040,231 @@ fn process_statistics_export(
             .build()
             .key();
         let (start, end) = filter.get_range_end_key();
-        let mut iter = store
-            .timestamp_range_iter(&prefix, start, end, None, Direction::Forward)
-            .peekable();
-        if iter.peek().is_some() {
-            iter_vec.push(iter);
-        }
+        let iter = crate::storage::read::read_step(|| {
+            store.timestamp_range_read_iter(&prefix, start, end, None, Direction::Forward, false)
+        })
+        .await;
+        iter_vec.push(super::read::DecodedRows::new(
+            iter,
+            prefix.len() + TIMESTAMP_SIZE,
+        ));
     }
-    export_statistic_file(iter_vec, filter, export_type, claim)
+    export_statistic_file(iter_vec, filter, export_type, claim).await
 }
 
-fn export_file<I, T, N>(
+async fn export_file<I, T, N>(
     iter: I,
     filter: &(impl RawEventFilter + KeyExtractor),
     export_type: &str,
     mut claim: ExportClaim,
+    minimum_key_len: usize,
 ) -> Result<String>
 where
-    I: Iterator<Item = anyhow::Result<(Box<[u8]>, T)>> + Send,
-    T: Display + EventFilter + JsonOutput<N> + Serialize,
+    I: Iterator<Item = std::result::Result<crate::storage::RawValue, rocksdb::Error>>,
+    T: DeserializeOwned + Display + EventFilter + JsonOutput<N> + Serialize,
     N: Serialize,
 {
-    let mut invalid_data_cnt: u32 = 0;
-
-    // check filter condition & write file
-    for item in iter {
-        if item.is_err() {
-            invalid_data_cnt += 1;
-            continue;
+    use crate::storage::read::{range_part, read_step};
+    let result = async {
+        let mut iter = iter.peekable();
+        let mut invalid_data_cnt: u32 = 0;
+        loop {
+            let done = read_step(|| {
+                let part = range_part(&mut iter, usize::MAX);
+                let done = part.is_empty();
+                for item in part {
+                    if item
+                        .as_ref()
+                        .is_ok_and(|(key, _)| key.len() < minimum_key_len)
+                    {
+                        continue;
+                    }
+                    let item = item.map_err(anyhow::Error::from).and_then(|(key, value)| {
+                        Ok((key, crate::storage::decode_record::<T>(&value)?))
+                    });
+                    let Ok((key, value)) = item else {
+                        invalid_data_cnt += 1;
+                        continue;
+                    };
+                    write_filtered_data_to_file(
+                        filter,
+                        export_type,
+                        &key,
+                        &value,
+                        &mut claim.file,
+                    )?;
+                }
+                Ok::<_, async_graphql::Error>(done)
+            })
+            .await?;
+            if done {
+                break;
+            }
         }
-        let (key, value) = item.expect("not error value");
-        write_filtered_data_to_file(filter, export_type, &key, &value, &mut claim.file)?;
+        if invalid_data_cnt > 1 {
+            warn!("Failed to read database or invalid data #{invalid_data_cnt}");
+        }
+        Ok::<_, async_graphql::Error>(())
     }
-    if invalid_data_cnt > 1 {
-        warn!("Failed to read database or invalid data #{invalid_data_cnt}");
-    }
-    claim.rename()
+    .await;
+    crate::storage::read::read_step(move || {
+        result?;
+        claim.rename()
+    })
+    .await
 }
 
-fn export_oplog_file<I>(
+async fn export_oplog_file<I>(
     iter: I,
     filter: &impl RawEventFilter,
     export_type: &str,
     mut claim: ExportClaim,
 ) -> Result<String>
 where
-    I: Iterator<Item = anyhow::Result<(Box<[u8]>, OpLog)>> + Send,
+    I: Iterator<Item = std::result::Result<crate::storage::RawValue, rocksdb::Error>>,
 {
-    let mut invalid_data_cnt: u32 = 0;
-
-    for item in iter {
-        if item.is_err() {
-            invalid_data_cnt += 1;
-            continue;
+    use crate::storage::read::{range_part, read_step};
+    let result = async {
+        let mut iter = iter.peekable();
+        let mut invalid_data_cnt: u32 = 0;
+        loop {
+            let done = read_step(|| {
+                let part = range_part(&mut iter, usize::MAX);
+                let done = part.is_empty();
+                for item in part {
+                    if item
+                        .as_ref()
+                        .is_ok_and(|(key, _)| key.len() < TIMESTAMP_SIZE)
+                    {
+                        continue;
+                    }
+                    let item = item.map_err(anyhow::Error::from).and_then(|(key, value)| {
+                        Ok((key, crate::storage::decode_record::<OpLog>(&value)?))
+                    });
+                    let Ok((key, value)) = item else {
+                        invalid_data_cnt += 1;
+                        continue;
+                    };
+                    write_oplog_data_to_file(filter, export_type, &key, &value, &mut claim.file)?;
+                }
+                Ok::<_, async_graphql::Error>(done)
+            })
+            .await?;
+            if done {
+                break;
+            }
         }
-        let (key, value) = item.expect("not error value");
-        write_oplog_data_to_file(filter, export_type, &key, &value, &mut claim.file)?;
+        if invalid_data_cnt > 1 {
+            warn!("Failed to read database or invalid data #{invalid_data_cnt}");
+        }
+        Ok::<_, async_graphql::Error>(())
     }
-    if invalid_data_cnt > 1 {
-        warn!("Failed to read database or invalid data #{invalid_data_cnt}");
-    }
-    claim.rename()
+    .await;
+    crate::storage::read::read_step(move || {
+        result?;
+        claim.rename()
+    })
+    .await
 }
 
-fn export_statistic_file<I>(
-    mut statistics_vec: Vec<Peekable<I>>,
+async fn export_statistic_file<I>(
+    mut statistics_vec: Vec<I>,
     filter: &(impl RawEventFilter + KeyExtractor),
     export_type: &str,
     mut claim: ExportClaim,
 ) -> Result<String>
 where
-    I: Iterator<Item = anyhow::Result<(Box<[u8]>, Statistics)>>,
+    I: super::read::EventRows<Statistics>,
 {
-    // store the first value of all iters in a comparison vector.
-    let mut iter_next_values = Vec::with_capacity(statistics_vec.len());
-    let mut invalid_data_cnt: u32 = 0;
-    statistics_vec.retain_mut(|iter| {
-        loop {
-            match iter.next() {
-                Some(Ok(item)) => {
-                    iter_next_values.push(item);
-                    break true;
-                }
-                Some(Err(_)) => {
-                    // deserialize fail
-                    invalid_data_cnt += 1;
-                }
-                None => {
-                    // No value to call with the iterator.
-                    break false;
-                }
-            }
-        }
-    });
-
-    while !iter_next_values.is_empty() {
-        // select the value and index with the smallest timestamp.
-        let (min_index, (key, value)) = iter_next_values.iter().enumerate().fold(
-            (0, (&iter_next_values[0].0, &iter_next_values[0].1)),
-            |(min_index, (min_key, min_value)), (index, (key, value))| {
-                let timestamp = i64::from_be_bytes(
-                    key[(key.len() - TIMESTAMP_SIZE)..]
-                        .try_into()
-                        .expect("an eight-byte slice converts to [u8; 8]"),
-                );
-                let min_timestamp = i64::from_be_bytes(
-                    min_key[(min_key.len() - TIMESTAMP_SIZE)..]
-                        .try_into()
-                        .expect("an eight-byte slice converts to [u8; 8]"),
-                );
-                if timestamp < min_timestamp {
-                    (index, (key, value))
-                } else {
-                    (min_index, (min_key, min_value))
-                }
-            },
-        );
-
-        write_filtered_data_to_file(filter, export_type, key, value, &mut claim.file)?;
-
-        // change the value of the selected iter to the following value.
-        if let Some(iter) = statistics_vec.get_mut(min_index) {
+    let result = async {
+        // store the first value of all iters in a comparison vector.
+        let mut iter_next_values = Vec::with_capacity(statistics_vec.len());
+        let mut invalid_data_cnt: u32 = 0;
+        let mut index = 0;
+        while index < statistics_vec.len() {
+            let iter = statistics_vec
+                .get_mut(index)
+                .expect("index is below the iterator count");
             loop {
-                match iter.next() {
+                match iter.read_next().await {
                     Some(Ok(item)) => {
-                        *iter_next_values
-                            .get_mut(min_index)
-                            .expect("The index is one of the actual elements in the vector, so it is always valid.") = item;
+                        iter_next_values.push(item);
+                        index += 1;
                         break;
                     }
-                    Some(Err(_)) => {
-                        // deserialize fail
-                        invalid_data_cnt += 1;
-                    }
+                    Some(Err(_)) => invalid_data_cnt += 1,
                     None => {
-                        // No value to call with the iterator.
-                        let _ = statistics_vec.remove(min_index);
-                        let _ = iter_next_values.remove(min_index);
+                        statistics_vec.remove(index);
                         break;
                     }
                 }
             }
         }
-    }
 
-    if invalid_data_cnt > 1 {
-        warn!("Failed to read database or invalid data #{invalid_data_cnt}");
+        while !iter_next_values.is_empty() {
+            // select the value and index with the smallest timestamp.
+            let (min_index, (key, value)) = iter_next_values.iter().enumerate().fold(
+                (0, (&iter_next_values[0].0, &iter_next_values[0].1)),
+                |(min_index, (min_key, min_value)), (index, (key, value))| {
+                    let timestamp = i64::from_be_bytes(
+                        key[(key.len() - TIMESTAMP_SIZE)..]
+                            .try_into()
+                            .expect("an eight-byte slice converts to [u8; 8]"),
+                    );
+                    let min_timestamp = i64::from_be_bytes(
+                        min_key[(min_key.len() - TIMESTAMP_SIZE)..]
+                            .try_into()
+                            .expect("an eight-byte slice converts to [u8; 8]"),
+                    );
+                    if timestamp < min_timestamp {
+                        (index, (key, value))
+                    } else {
+                        (min_index, (min_key, min_value))
+                    }
+                },
+            );
+
+            crate::storage::read::read_step(|| {
+                write_filtered_data_to_file(filter, export_type, key, value, &mut claim.file)
+            })
+            .await?;
+
+            // change the value of the selected iter to the following value.
+            if let Some(iter) = statistics_vec.get_mut(min_index) {
+                loop {
+                    match iter.read_next().await {
+                        Some(Ok(item)) => {
+                            *iter_next_values
+                                .get_mut(min_index)
+                                .expect("The index is one of the actual elements in the vector, so it is always valid.") = item;
+                            break;
+                        }
+                        Some(Err(_)) => {
+                            // deserialize fail
+                            invalid_data_cnt += 1;
+                        }
+                        None => {
+                            // No value to call with the iterator.
+                            let _ = statistics_vec.remove(min_index);
+                            let _ = iter_next_values.remove(min_index);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if invalid_data_cnt > 1 {
+            warn!("Failed to read database or invalid data #{invalid_data_cnt}");
+        }
+        Ok::<_, async_graphql::Error>(())
     }
-    claim.rename()
+    .await;
+    crate::storage::read::read_step(move || {
+        result?;
+        claim.rename()
+    })
+    .await
 }
 
 fn write_filtered_data_to_file<T, N>(

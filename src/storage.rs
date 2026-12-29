@@ -459,23 +459,37 @@ impl Database {
             .with_context(|| format!("cannot access {cf_name} column family"))
     }
 
-    /// Creates a snapshot-based iterator for counting entries in a column family.
-    /// This is intended for precise counting operations that require consistency.
+    /// Counts entries in a column family from one consistent snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the column family cannot be opened or read, or the
+    /// number of entries exceeds `u64::MAX`.
     #[cfg(feature = "storage_diagnostics")]
-    pub fn count_cf_entries(&self, cf_name: &str) -> Result<u64> {
+    pub async fn count_cf_entries(&self, cf_name: &str) -> Result<u64> {
         let cf = self.get_cf_handle(cf_name)?;
-        let snap = self.db.snapshot();
+        let snap = read::read_step(|| self.db.snapshot()).await;
 
         let mut ro = rocksdb::ReadOptions::default();
         ro.set_total_order_seek(true);
-        let iter = snap.iterator_cf_opt(cf, ro, rocksdb::IteratorMode::Start);
+        let mut iter = read::read_step(|| {
+            snap.iterator_cf_opt(cf, ro, rocksdb::IteratorMode::Start)
+                .peekable()
+        })
+        .await;
 
         let mut count = 0u64;
-        for item in iter {
-            item.context("failed to read from database")?;
-            count = count
-                .checked_add(1)
-                .ok_or_else(|| anyhow!("count overflow"))?;
+        loop {
+            let part = read::read_step(|| read::range_part(&mut iter, usize::MAX)).await;
+            if part.is_empty() {
+                break;
+            }
+            for item in part {
+                item.context("failed to read from database")?;
+                count = count
+                    .checked_add(1)
+                    .ok_or_else(|| anyhow!("count overflow"))?;
+            }
         }
 
         Ok(count)
@@ -1281,6 +1295,8 @@ impl<'db, T> RawEventStore<'db, T> {
         sensor: &str,
         times: &[DateTime],
     ) -> Vec<(DateTime, Vec<u8>)> {
+        #[cfg(test)]
+        self.read_gates.enter(sensor.as_bytes());
         let mut times = times.to_vec();
         times.sort_unstable();
         let keys = times
@@ -1428,6 +1444,31 @@ impl<'db, T> RawEventStore<'db, T> {
             include_cursor,
             None,
             false,
+        )
+    }
+
+    /// Returns range rows before malformed keys are skipped, for bounded reads.
+    pub(crate) fn timestamp_range_read_iter(
+        &self,
+        prefix: &[u8],
+        start: Option<DateTime>,
+        end: Option<DateTime>,
+        cursor: Option<&[u8]>,
+        direction: Direction,
+        include_cursor: bool,
+    ) -> impl Iterator<Item = Result<RawValue, rocksdb::Error>> + 'db + use<'db, T>
+    where
+        T: 'db,
+    {
+        self.timestamp_range_raw_iter_with_snapshot(
+            prefix,
+            start,
+            end,
+            cursor,
+            direction,
+            include_cursor,
+            None,
+            true,
         )
     }
 
@@ -1667,6 +1708,56 @@ impl RawEventStore<'_, Statistics> {
             iter.seek(&next);
         }
         iter.status()?;
+        Ok(cores)
+    }
+
+    /// Lists stored statistics cores, yielding after each seek.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the statistics store cannot be read.
+    pub(crate) async fn statistics_cores_bounded(
+        &self,
+        sensor: &str,
+    ) -> Result<Vec<u32>, rocksdb::Error> {
+        let (from, to) = key_prefix_range(sensor);
+        let mut read_options = ReadOptions::default();
+        read_options.set_iterate_upper_bound(to);
+        let mut iter = read::read_step(|| self.db.raw_iterator_cf_opt(self.cf, read_options)).await;
+        let mut cores = Vec::new();
+        read::read_step(|| {
+            #[cfg(test)]
+            self.read_gates.enter(sensor.as_bytes());
+            iter.seek(&from);
+        })
+        .await;
+        while let Some(key) = read::read_step(|| iter.key().map(<[u8]>::to_vec)).await {
+            let core = key
+                .get(from.len()..)
+                .and_then(<[u8]>::first_chunk)
+                .map(|bytes| u32::from_be_bytes(*bytes));
+            let next = if let Some(core) = core {
+                cores.push(core);
+                let Some(next_core) = core.checked_add(1) else {
+                    break;
+                };
+                let mut next = from.clone();
+                next.extend_from_slice(&next_core.to_be_bytes());
+                next
+            } else {
+                // Too short to hold a core, which ingest never writes.
+                let mut next = key;
+                next.push(0x00);
+                next
+            };
+            read::read_step(|| {
+                #[cfg(test)]
+                self.read_gates.enter(sensor.as_bytes());
+                iter.seek(&next);
+            })
+            .await;
+        }
+        read::read_step(|| iter.status()).await?;
         Ok(cores)
     }
 }
@@ -2216,8 +2307,9 @@ pub(crate) fn inject_filtered_iter_error_for<T>(error: rocksdb::Error, after_rec
 }
 
 pub struct FilteredIter<'d, T, F: RawEventFilter = crate::graphql::NetworkFilter> {
-    inner: Box<dyn Iterator<Item = Result<RawValue, rocksdb::Error>> + 'd>,
+    inner: Box<dyn Iterator<Item = Result<RawValue, rocksdb::Error>> + Send + 'd>,
     filter: &'d F,
+    minimum_key_len: usize,
     /// The number of records skipped because they failed to deserialize,
     /// reported once when the iterator is dropped.
     skipped: usize,
@@ -2231,18 +2323,34 @@ pub struct FilteredIter<'d, T, F: RawEventFilter = crate::graphql::NetworkFilter
 
 impl<'d, T, F: RawEventFilter> FilteredIter<'d, T, F> {
     pub fn new(
-        inner: impl Iterator<Item = Result<RawValue, rocksdb::Error>> + 'd,
+        inner: impl Iterator<Item = Result<RawValue, rocksdb::Error>> + Send + 'd,
         filter: &'d F,
     ) -> Self {
         Self {
             inner: Box::new(inner),
             filter,
+            minimum_key_len: 0,
             skipped: 0,
             skipped_sensor: None,
             #[cfg(test)]
             returned_record: false,
             kind: PhantomData,
         }
+    }
+}
+
+impl<T, F: RawEventFilter> FilteredIter<'_, T, F> {
+    /// Sets the minimum key length checked after raw read budgeting.
+    #[must_use]
+    pub(crate) fn with_minimum_key_len(mut self, minimum_key_len: usize) -> Self {
+        self.minimum_key_len = minimum_key_len;
+        self
+    }
+
+    /// Returns whether the key has enough bytes to hold its timestamp.
+    #[must_use]
+    pub(crate) fn valid_key(&self, key: &[u8]) -> bool {
+        key.len() >= self.minimum_key_len
     }
 }
 
@@ -2287,6 +2395,9 @@ where
     /// Decodes a record that `read_next` returned, and returns it only if it
     /// can be decoded and matches the filter.
     pub(crate) fn check(&mut self, key: &[u8], value: &[u8]) -> Option<T> {
+        if !self.valid_key(key) {
+            return None;
+        }
         #[cfg(test)]
         CHECKED_RECORDS.set(CHECKED_RECORDS.get() + 1);
         let Ok(value) = decode_record::<T>(value) else {

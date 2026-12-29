@@ -15,8 +15,7 @@ use tracing::{info, warn};
 
 use super::{
     Direction, FromKeyValue, PcapReaperTracker, RawEventFilter, StringNumberU64, TIMESTAMP_SIZE,
-    TimeRange, collect_records, endpoint_status::read_off_runtime, handle_paged_events,
-    write_run_tcpdump,
+    TimeRange, collect_records, handle_paged_events, write_run_tcpdump,
 };
 use crate::datetime::DateTime;
 #[cfg(feature = "cluster")]
@@ -24,8 +23,8 @@ use crate::graphql::client::{
     cluster::impl_from_giganto_time_range_struct_for_graphql_client,
     derives::{Packets, Pcap as Pcaps, packets, pcap as pcaps},
 };
+use crate::storage::read::{range_part, read_step};
 use crate::{
-    cancellation::TaskTracker,
     graphql::{events_in_cluster, paged_events_in_cluster},
     storage::{Database, KeyExtractor, RawEventStore, StorageKey, decode_record},
 };
@@ -167,8 +166,12 @@ async fn handle_pcap(ctx: &Context<'_>, filter: &PacketFilter) -> Result<Pcap> {
         .build()
         .key();
     let (start, end) = filter.get_range_end_key();
-    let iter = store.timestamp_range_iter(&prefix, start, end, None, Direction::Forward);
-    let (records, _) = collect_records(iter, 10, filter);
+    let iter = crate::storage::read::read_step(|| {
+        store.timestamp_range_read_iter(&prefix, start, end, None, Direction::Forward, false)
+    })
+    .await;
+    let (records, _) = collect_records(iter, 10, filter, prefix.len() + TIMESTAMP_SIZE).await;
+
     let packet_vector: Vec<_> = records.into_iter().map(|(_, packet)| packet).collect();
 
     // The web-owned reaper tracker: if the web graceful-shutdown timeout drops
@@ -183,7 +186,7 @@ async fn handle_pcap(ctx: &Context<'_>, filter: &PacketFilter) -> Result<Pcap> {
     })
 }
 
-fn count_local(
+async fn count_local(
     store: &RawEventStore<'_, pk>,
     sensor: &str,
     requested_sensor: &str,
@@ -203,22 +206,40 @@ fn count_local(
     let mut count = 0_u64;
     let mut size = 0_u64;
     let mut undecodable = 0_u64;
-    for record in
-        store.timestamp_range_raw_iter(&prefix, None, None, None, Direction::Forward, false)
-    {
-        let (_, value) = record.with_context(|| {
-            format!("reading packet counts for storing sensor {sensor}, requested sensor {requested_sensor}, request time {request_time}")
-        })?;
-        let Ok(packet) = decode_record::<pk>(&value) else {
-            undecodable += 1;
-            continue;
-        };
-        count = count
-            .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("packet count overflow"))?;
-        size = size
-            .checked_add(u64::try_from(packet.packet.len())?)
-            .ok_or_else(|| anyhow::anyhow!("packet size overflow"))?;
+    let mut records = read_step(|| {
+        store
+            .timestamp_range_read_iter(&prefix, None, None, None, Direction::Forward, false)
+            .peekable()
+    })
+    .await;
+    loop {
+        let done = read_step(|| {
+            let part = range_part(&mut records, usize::MAX);
+            let done = part.is_empty();
+            for record in part {
+                let (key, value) = record.with_context(|| {
+                    format!("reading packet counts for storing sensor {sensor}, requested sensor {requested_sensor}, request time {request_time}")
+                })?;
+                if key.len() < prefix.len() + TIMESTAMP_SIZE {
+                    continue;
+                }
+                let Ok(packet) = decode_record::<pk>(&value) else {
+                    undecodable += 1;
+                    continue;
+                };
+                count = count
+                    .checked_add(1)
+                    .ok_or_else(|| anyhow::anyhow!("packet count overflow"))?;
+                size = size
+                    .checked_add(u64::try_from(packet.packet.len())?)
+                    .ok_or_else(|| anyhow::anyhow!("packet size overflow"))?;
+            }
+            Ok::<_, anyhow::Error>(done)
+        })
+        .await?;
+        if done {
+            break;
+        }
     }
     if undecodable > 0 {
         warn!(%sensor, %requested_sensor, %request_time, skipped = undecodable, "Failed to decode packets while counting");
@@ -318,20 +339,15 @@ impl PacketQuery {
             local_sensors.push(sensor.clone());
         }
         if !local_sensors.is_empty() {
-            let db = ctx.data::<Database>()?.clone();
-            let tracker = ctx.data::<TaskTracker>()?;
-            let requested_sensor = requested_sensor.clone();
-            let local_counts = read_off_runtime(tracker, "packet counts", move || {
-                let store = db
-                    .packet_store()
-                    .context("opening packet store for counts")?;
-                local_sensors
-                    .into_iter()
-                    .map(|sensor| count_local(&store, &sensor, &requested_sensor, request_time))
-                    .collect::<anyhow::Result<Vec<_>>>()
-            })
-            .await?;
-            for item in local_counts {
+            let db = ctx.data::<Database>()?;
+            let store = db
+                .packet_store()
+                .context("opening packet store for counts")
+                .map_err(|error| format!("{error:#}"))?;
+            for sensor in local_sensors {
+                let item = count_local(&store, &sensor, &requested_sensor, request_time)
+                    .await
+                    .map_err(|error| format!("{error:#}"))?;
                 counts.insert(item.sensor.clone(), item);
             }
         }
@@ -1306,6 +1322,93 @@ mod tests {
             "{response:?}"
         );
         assert_eq!(response.data, async_graphql::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn counts_cross_raw_part_boundaries() {
+        use crate::storage::read::RANGE_RECORDS;
+
+        for rows in [RANGE_RECORDS - 1, RANGE_RECORDS, RANGE_RECORDS + 1] {
+            let schema = TestSchema::new();
+            let store = schema.db.packet_store().unwrap();
+            let ts = PACKET_TS_2023_01_20_00_00_00;
+            for offset in 0..rows {
+                insert_packet(&store, "src 1", ts, ts + i64::try_from(offset).unwrap());
+            }
+            let filter = super::PacketFilter {
+                sensor: "src 1".to_owned(),
+                requested_sensor: "requested".to_owned(),
+                request_time: DateTime::from_timestamp_nanos(ts),
+                packet_time: None,
+            };
+            let key = crate::storage::StorageKey::builder()
+                .start_key("src 1")
+                .mid_key(super::KeyExtractor::get_mid_key(&filter))
+                .end_key(ts + i64::try_from(rows - 1).unwrap())
+                .build()
+                .key();
+            store.append(&key, b"invalid").unwrap();
+            let response = schema.execute(r#"{packetCounts(requestedSensor:"requested",requestTime:"2023-01-20T00:00:00Z",sensors:["src 1"],localOnly:true){count size}}"#).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(
+                response.data.into_json().unwrap()["packetCounts"],
+                serde_json::json!([{"count": (rows - 1).to_string(), "size": ((rows - 1) * 4).to_string()}]),
+                "{rows} raw records"
+            );
+        }
+    }
+
+    #[test]
+    fn cancelled_counts_stop_after_one_raw_part_and_release_the_database() {
+        use std::time::{Duration, Instant};
+
+        use crate::storage::{Database, DbOptions, StorageKey, read::RANGE_RECORDS};
+
+        let server = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let clients = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        clients.block_on(async {
+            for large in [false, true] {
+                let schema = TestSchema::new();
+                {
+                    let store = schema.db.packet_store().unwrap();
+                    let value = vec![b'x'; if large { 3 * 1024 * 1024 } else { 1 }];
+                    let rows = if large { 4 } else { RANGE_RECORDS * 3 };
+                    for time in 0..i64::try_from(rows).unwrap() {
+                        let key = StorageKey::builder()
+                            .start_key("src1")
+                            .mid_key(Some([0_i64.to_be_bytes().as_slice(), b"\0requested"].concat()))
+                            .end_key(time)
+                            .build()
+                            .key();
+                        store.append(&key, &value).unwrap();
+                    }
+                }
+                let gate = schema.db.gate_reads("src1", 1);
+                let query_schema = schema.schema.clone();
+                let request = server.spawn(async move {
+                    query_schema.execute(r#"{packetCounts(requestedSensor:"requested",requestTime:"1970-01-01T00:00:00Z",sensors:["src1"],localOnly:true){count size}}"#).await
+                });
+                let started = Instant::now();
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(1), gate.blocked()).await.is_ok(),
+                    "packet counts did not reach the gate after {:?}", started.elapsed()
+                );
+                request.abort();
+                gate.open();
+                assert!(request.await.unwrap_err().is_cancelled());
+                assert_eq!(gate.calls(), if large { 3 } else { RANGE_RECORDS + 1 });
+                drop(gate);
+                let directory = schema.into_data_directory();
+                assert!(Database::open(directory.path(), &DbOptions::default()).is_ok());
+            }
+        });
     }
 
     #[tokio::test]

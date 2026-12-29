@@ -15,9 +15,9 @@ use crate::{
     storage::RawEventStore,
 };
 
-#[test]
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
-fn legacy_keys_paginate_across_epoch_for_both_layouts() {
+async fn legacy_keys_paginate_across_epoch_for_both_layouts() {
     let schema = TestSchema::new();
     let logs = schema.db.log_store().unwrap();
     let oplogs = schema.db.op_log_store().unwrap();
@@ -56,6 +56,7 @@ fn legacy_keys_paginate_across_epoch_for_both_layouts() {
                 if reverse { None } else { Some(1) },
                 if reverse { Some(1) } else { None },
             )
+            .await
             .unwrap();
             let (op_page, _, _) = super::super::get_connection_by_prefix_timestamp_key(
                 &oplogs,
@@ -65,6 +66,7 @@ fn legacy_keys_paginate_across_epoch_for_both_layouts() {
                 if reverse { None } else { Some(1) },
                 if reverse { Some(1) } else { None },
             )
+            .await
             .unwrap();
             assert_eq!(logs_page.len(), 1);
             assert_eq!(op_page.len(), 1);
@@ -95,8 +97,8 @@ fn legacy_keys_paginate_across_epoch_for_both_layouts() {
 /// A cursor must name a key of the queried sensor and kind, and must not lie
 /// before `start` when paging forward or after `end` when paging backward;
 /// a negative cursor inside the range is accepted.
-#[test]
-fn cursor_checks_hold_across_the_epoch() {
+#[tokio::test]
+async fn cursor_checks_hold_across_the_epoch() {
     let schema = TestSchema::new();
     let logs = schema.db.log_store().unwrap();
     for timestamp in [-3, -1, 1] {
@@ -116,14 +118,15 @@ fn cursor_checks_hold_across_the_epoch() {
         base64_engine.encode(key)
     };
     let cursor = |sensor: &str, timestamp: i64| cursor_of(sensor, "kind1", timestamp);
-    let page = |after: Option<String>, before: Option<String>| {
+    let page = async |after: Option<String>, before: Option<String>| {
         let (first, last) = if before.is_some() {
             (None, Some(10))
         } else {
             (Some(10), None)
         };
-        super::super::get_connection(&logs, &filter, after, before, first, last).map(
-            |(records, _, _)| {
+        super::super::get_connection(&logs, &filter, after, before, first, last)
+            .await
+            .map(|(records, _, _)| {
                 records
                     .iter()
                     .map(|(key, _)| {
@@ -133,23 +136,24 @@ fn cursor_checks_hold_across_the_epoch() {
                             .unwrap()
                     })
                     .collect::<Vec<_>>()
-            },
-        )
+            })
     };
     let invalid = |result: async_graphql::Result<Vec<i64>>| {
         result.is_err_and(|error| error.message == "invalid cursor")
     };
-    assert!(invalid(page(Some(cursor("src1", -3)), None)));
-    assert!(invalid(page(None, Some(cursor("src1", 3)))));
-    assert!(invalid(page(Some(cursor("src2", -1)), None)));
-    assert!(invalid(page(Some(cursor_of("src1", "kind2", -1)), None)));
-    assert_eq!(page(Some(cursor("src1", -2)), None).unwrap(), [-1, 1]);
-    assert_eq!(page(None, Some(cursor("src1", 2))).unwrap(), [-1, 1]);
+    assert!(invalid(page(Some(cursor("src1", -3)), None).await));
+    assert!(invalid(page(None, Some(cursor("src1", 3))).await));
+    assert!(invalid(page(Some(cursor("src2", -1)), None).await));
+    assert!(invalid(
+        page(Some(cursor_of("src1", "kind2", -1)), None).await
+    ));
+    assert_eq!(page(Some(cursor("src1", -2)), None).await.unwrap(), [-1, 1]);
+    assert_eq!(page(None, Some(cursor("src1", 2))).await.unwrap(), [-1, 1]);
     assert_eq!(
-        page(None, Some(cursor("src1", -1))).unwrap(),
+        page(None, Some(cursor("src1", -1))).await.unwrap(),
         [] as [i64; 0]
     );
-    assert_eq!(page(Some(cursor("src1", -1)), None).unwrap(), [1]);
+    assert_eq!(page(Some(cursor("src1", -1)), None).await.unwrap(), [1]);
 }
 
 #[tokio::test]
@@ -224,6 +228,7 @@ async fn load_time_range() {
         None,
         Some(3),
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 2);
     assert_eq!(
@@ -251,6 +256,7 @@ async fn load_time_range() {
         None,
         Some(3),
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 3);
     assert_eq!(
@@ -282,6 +288,7 @@ async fn load_time_range() {
         None,
         Some(3),
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 3);
     assert_eq!(
@@ -313,6 +320,7 @@ async fn load_time_range() {
         Some(3),
         None,
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 2);
     assert_eq!(
@@ -340,6 +348,7 @@ async fn load_time_range() {
         Some(3),
         None,
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 3);
     assert_eq!(
@@ -371,6 +380,7 @@ async fn load_time_range() {
         Some(3),
         None,
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 2);
     assert_eq!(
@@ -398,6 +408,7 @@ async fn load_time_range() {
         None,
         Some(3),
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 2);
     assert_eq!(
@@ -425,6 +436,7 @@ async fn load_time_range() {
         None,
         Some(3),
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 2);
     assert_eq!(
@@ -452,6 +464,7 @@ async fn load_time_range() {
         None,
         Some(3),
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 3);
     assert_eq!(
@@ -483,6 +496,7 @@ async fn load_time_range() {
         Some(3),
         None,
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 2);
     assert_eq!(
@@ -510,6 +524,7 @@ async fn load_time_range() {
         None,
         None,
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 2);
     assert_eq!(
@@ -537,6 +552,7 @@ async fn load_time_range() {
         None,
         None,
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 2);
     assert_eq!(
@@ -564,6 +580,7 @@ async fn load_time_range() {
         None,
         None,
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 5);
     assert_eq!(
@@ -932,6 +949,7 @@ async fn load_oplog() {
         Some(5),
         None,
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 3);
     assert_eq!(connection.edges[0].node.level.as_str(), "Info");
@@ -974,6 +992,7 @@ async fn load_connection_by_prefix_timestamp_key() {
         Some(10),
         None,
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 3);
     assert_eq!(connection.edges[0].node.level.as_str(), "Info");
@@ -998,6 +1017,7 @@ async fn load_connection_by_prefix_timestamp_key() {
         Some(10),
         None,
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 1);
     assert_eq!(connection.edges[0].node.level.as_str(), "Info");
@@ -1022,6 +1042,7 @@ async fn load_connection_by_prefix_timestamp_key() {
         None,
         Some(10),
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 2);
     assert_eq!(connection.edges[0].node.level.as_str(), "Info");
@@ -1044,6 +1065,7 @@ async fn load_connection_by_prefix_timestamp_key() {
         None,
         Some(10),
     )
+    .await
     .unwrap();
     assert_eq!(connection.edges.len(), 2);
     assert_eq!(connection.edges[0].node.level.as_str(), "Info");

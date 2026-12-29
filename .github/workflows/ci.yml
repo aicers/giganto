@@ -244,6 +244,11 @@ jobs:
     # name their file and line.
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # The Ubuntu all-features runner lost communication while compiling the
+      # binary and test binaries concurrently on 2026-12-29, even without
+      # debug information. Bound peak compiler memory by serializing builds;
+      # libtest still runs tests in parallel.
+      CARGO_BUILD_JOBS: "1"
     steps:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

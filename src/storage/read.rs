@@ -1,8 +1,9 @@
 //! Bounded synchronous store work shared by request handlers.
 
-use std::iter::Peekable;
+use std::{future::Future, iter::Peekable};
 
 use tokio::{runtime::RuntimeFlavor, sync::Semaphore};
+use tokio_util::sync::CancellationToken;
 
 // Limit disk contention and replacement workers even when many clients read.
 pub(crate) const READ_PLACES: usize = 8;
@@ -15,18 +16,59 @@ pub(crate) const RANGE_BYTES: usize = 4 * 1024 * 1024;
 
 static PLACES: Semaphore = Semaphore::const_new(READ_PLACES);
 
+tokio::task_local! {
+    static READ_STARTED: CancellationToken;
+    static READ_SHUTDOWN: CancellationToken;
+}
+
+/// Cancels a web request on shutdown once it attempts shared store work.
+///
+/// Ordinary requests retain their graceful-shutdown window. The scope follows
+/// the request future, not spawned tasks: accepted exports continue under their
+/// tracker. Dropping the future waits for any borrowed blocking step to return.
+pub(crate) async fn cancel_reads_on_shutdown<T>(
+    shutdown: &CancellationToken,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let started = CancellationToken::new();
+    READ_SHUTDOWN
+        .scope(
+            shutdown.clone(),
+            READ_STARTED.scope(started.clone(), async {
+                tokio::select! {
+                    biased;
+                    () = async {
+                        started.cancelled().await;
+                        shutdown.cancelled().await;
+                    } => None,
+                    result = work => Some(result),
+                }
+            }),
+        )
+        .await
+}
+
 /// Runs one synchronous read step with a process-wide concurrency bound.
 ///
 /// Borrows the caller's store instead of detaching a database clone: even
 /// cancellation cannot leave a read behind when the generation drains.
 /// Current-thread runtimes (used by unit tests) cannot hand off their worker.
 pub(crate) async fn read_step<T>(read: impl FnOnce() -> T) -> T {
+    let _ = READ_STARTED.try_with(CancellationToken::cancel);
     // Even empty/filtered parts must let cancellation and stream stops run.
     tokio::task::yield_now().await;
     let _place = PLACES
         .acquire()
         .await
         .expect("the read semaphore is never closed");
+    // A batch may poll another ready field before returning to the outer
+    // cancellation select. Do not start that field's next part during shutdown.
+    if READ_SHUTDOWN
+        .try_with(CancellationToken::is_cancelled)
+        .unwrap_or(false)
+    {
+        std::future::pending::<()>().await;
+    }
     if tokio::runtime::Handle::current().runtime_flavor() == RuntimeFlavor::MultiThread {
         tokio::task::block_in_place(read)
     } else {
@@ -77,6 +119,46 @@ pub(crate) async fn all_places_available() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_preserves_ordinary_work_but_refuses_new_read_parts() {
+        let shutdown = CancellationToken::new();
+        shutdown.cancel();
+        assert_eq!(
+            cancel_reads_on_shutdown(&shutdown, async { 42 }).await,
+            Some(42)
+        );
+        let result = cancel_reads_on_shutdown(&shutdown, async {
+            read_step(|| panic!("shutdown must prevent starting the read")).await;
+        })
+        .await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn spawned_work_does_not_inherit_request_read_cancellation() {
+        let started = CancellationToken::new();
+        let result = READ_STARTED
+            .scope(started.clone(), async {
+                let child = tokio::spawn(async { read_step(|| 42).await });
+                child.await.unwrap()
+            })
+            .await;
+        assert_eq!(result, 42);
+        assert!(!started.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn shutdown_refuses_other_ready_fields_in_the_same_poll() {
+        let shutdown = CancellationToken::new();
+        let result = cancel_reads_on_shutdown(&shutdown, async {
+            tokio::join!(biased;
+                async { read_step(|| shutdown.cancel()).await },
+                async { read_step(|| panic!("another ready field must not read after shutdown")).await },
+            );
+        }).await;
+        assert!(result.is_none());
+    }
 
     #[test]
     fn parts_defer_records_that_exceed_the_remaining_byte_budget() {

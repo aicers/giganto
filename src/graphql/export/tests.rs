@@ -144,8 +144,8 @@ fn export_filter_time_range_keys() {
     assert_eq!(filter.get_range_start_key(), (Some(start), Some(end)));
 }
 
-#[test]
-fn export_file_succeeds_with_invalid_data() {
+#[tokio::test]
+async fn export_file_succeeds_with_invalid_data() {
     let dir = tempdir().unwrap();
     let progress_path = dir.path().join("progress.dump");
     let done_path = dir.path().join("done.csv");
@@ -153,8 +153,8 @@ fn export_file_succeeds_with_invalid_data() {
     let iter: Vec<anyhow::Result<(Box<[u8]>, Conn)>> =
         vec![Err(anyhow!("invalid1")), Err(anyhow!("invalid2"))];
 
-    let result = export_file(
-        iter.into_iter(),
+    let result = export_file::<_, Conn, super::ConnJsonOutput>(
+        raw_rows(iter.into_iter()),
         &filter,
         "csv",
         ExportClaim {
@@ -163,14 +163,16 @@ fn export_file_succeeds_with_invalid_data() {
             done_path: done_path.clone(),
             remove_on_drop: true,
         },
-    );
+        0,
+    )
+    .await;
 
     assert!(result.is_ok());
     assert!(done_path.exists());
 }
 
-#[test]
-fn export_oplog_file_succeeds_with_invalid_data() {
+#[tokio::test]
+async fn export_oplog_file_succeeds_with_invalid_data() {
     let dir = tempdir().unwrap();
     let progress_path = dir.path().join("progress.dump");
     let done_path = dir.path().join("done.csv");
@@ -179,7 +181,7 @@ fn export_oplog_file_succeeds_with_invalid_data() {
         vec![Err(anyhow!("invalid1")), Err(anyhow!("invalid2"))];
 
     let result = export_oplog_file(
-        iter.into_iter(),
+        raw_rows(iter.into_iter()),
         &filter,
         "csv",
         ExportClaim {
@@ -188,14 +190,15 @@ fn export_oplog_file_succeeds_with_invalid_data() {
             done_path: done_path.clone(),
             remove_on_drop: true,
         },
-    );
+    )
+    .await;
 
     assert!(result.is_ok());
     assert!(done_path.exists());
 }
 
-#[test]
-fn export_statistic_file_orders_multiple_iterators() {
+#[tokio::test]
+async fn export_statistic_file_orders_multiple_iterators() {
     let dir = tempdir().unwrap();
     let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
     let store = db.statistics_store().unwrap();
@@ -226,7 +229,8 @@ fn export_statistic_file_orders_multiple_iterators() {
             done_path: done_path.clone(),
             remove_on_drop: true,
         },
-    );
+    )
+    .await;
 
     assert!(result.is_ok());
     assert!(done_path.exists());
@@ -241,8 +245,8 @@ fn export_statistic_file_orders_multiple_iterators() {
     assert_eq!(extracted_times, expected);
 }
 
-#[test]
-fn statistics_export_skips_malformed_records_without_losing_readable_records() {
+#[tokio::test]
+async fn statistics_export_skips_malformed_records_without_losing_readable_records() {
     // Each tuple is (core, timestamp, readable). Values identify each record.
     let cases: &[&[(u32, i64, bool)]] = &[
         &[(0, 1, false), (1, 1, true), (1, 2, true)],
@@ -307,6 +311,7 @@ fn statistics_export_skips_malformed_records_without_losing_readable_records() {
                 remove_on_drop: true,
             },
         )
+        .await
         .unwrap();
         assert!(!progress_path.exists());
         let output = fs::read_to_string(done_path).unwrap();
@@ -329,8 +334,8 @@ fn statistics_export_skips_malformed_records_without_losing_readable_records() {
     }
 }
 
-#[test]
-fn statistics_export_contains_every_stored_core() {
+#[tokio::test]
+async fn statistics_export_contains_every_stored_core() {
     let dir = tempdir().unwrap();
     let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
     let store = db.statistics_store().unwrap();
@@ -353,7 +358,7 @@ fn statistics_export_contains_every_stored_core() {
         start: Some(DateTime::from_timestamp_nanos(1)),
         end: Some(DateTime::from_timestamp_nanos(3)),
     });
-    let export = |export_type: &str| {
+    let export = async |export_type: &str| {
         let progress_path = dir.path().join("progress.dump");
         let done_path = dir.path().join("done").with_extension(export_type);
         super::process_statistics_export(
@@ -367,6 +372,7 @@ fn statistics_export_contains_every_stored_core() {
                 remove_on_drop: true,
             },
         )
+        .await
         .unwrap();
         fs::read_to_string(done_path).unwrap()
     };
@@ -376,6 +382,7 @@ fn statistics_export_contains_every_stored_core() {
         .collect();
 
     let json: Vec<_> = export("json")
+        .await
         .lines()
         .map(|line| {
             let row: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -389,6 +396,7 @@ fn statistics_export_contains_every_stored_core() {
     assert_eq!(json, expected);
 
     let csv: Vec<_> = export("csv")
+        .await
         .lines()
         .map(|line| {
             let mut fields = line.split('\t');
@@ -408,7 +416,7 @@ async fn statistics_export_publishes_nothing_when_the_core_lookup_fails() {
     insert_statistics_raw_event(&store, 1, "src1", 0, 1, 100, 1000);
     schema.db.corrupt_cf_for_test("statistics").unwrap();
 
-    let done = download_file(&start_fixed(&schema, "statistics", "src1").unwrap());
+    let done = download_file(&start_fixed(&schema, "statistics", "src1").await.unwrap());
     let progress = done.with_extension("csv.dump");
     assert!(progress.exists());
     schema
@@ -494,7 +502,7 @@ async fn export_rejects_unknown_protocol_paths_before_claiming() {
         outside.path().join("x").display().to_string(),
         "../x".to_string(),
     ] {
-        let err = start_fixed(&schema, &protocol, "src1").unwrap_err();
+        let err = start_fixed(&schema, &protocol, "src1").await.unwrap_err();
         assert!(err.message.contains("Unknown protocol"), "{err:?}");
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
         assert_eq!(fs::read_dir(schema.export_dir.path()).unwrap().count(), 0);
@@ -515,7 +523,7 @@ async fn export_statistics_with_no_matching_records_publishes_empty_file() {
         1000,
     );
 
-    let done = download_file(&start_fixed(&schema, "statistics", "src1").unwrap());
+    let done = download_file(&start_fixed(&schema, "statistics", "src1").await.unwrap());
     wait_done(&done).await;
     assert_eq!(fs::read(&done).unwrap(), b"");
     assert!(!done.with_extension("csv.dump").exists());
@@ -533,7 +541,7 @@ async fn export_statistics_with_only_invalid_records_publishes_empty_file() {
         store.append(&key, b"invalid").unwrap();
     }
 
-    let done = download_file(&start_fixed(&schema, "statistics", "src1").unwrap());
+    let done = download_file(&start_fixed(&schema, "statistics", "src1").await.unwrap());
     wait_done(&done).await;
     assert_eq!(fs::read(&done).unwrap(), b"");
     assert!(!done.with_extension("csv.dump").exists());
@@ -1961,6 +1969,7 @@ async fn export_task_is_registered_and_drained() {
         export_dir.path(),
         "conn_export",
     )
+    .await
     .expect("export should be accepted while the tracker is open");
 
     let outcome = tracker
@@ -2015,6 +2024,7 @@ async fn export_after_tracker_closed_registers_nothing() {
         export_dir.path(),
         "conn_export",
     )
+    .await
     .expect("a closed tracker is reported, not surfaced as a request error");
 
     assert_eq!(tracker.pending_count(), 0);
@@ -2037,7 +2047,11 @@ fn fixed_export_time() -> jiff::ZonedDateTime {
     "2024-03-04T05:06:07+00:00[UTC]".parse().unwrap()
 }
 
-fn start_fixed(schema: &TestSchema, protocol: &str, sensor: &str) -> async_graphql::Result<String> {
+async fn start_fixed(
+    schema: &TestSchema,
+    protocol: &str,
+    sensor: &str,
+) -> async_graphql::Result<String> {
     let mut filter = export_filter_base(protocol);
     filter.sensor_id = sensor.to_string();
     if protocol == "op_log" {
@@ -2056,6 +2070,7 @@ fn start_fixed(schema: &TestSchema, protocol: &str, sensor: &str) -> async_graph
         "csv".into(),
         &fixed_export_time(),
     )
+    .await
 }
 
 fn download_file(download: &str) -> std::path::PathBuf {
@@ -2098,7 +2113,7 @@ async fn exports_claim_unique_paths_concurrently_and_sequentially() {
         let control = Arc::new(super::ExportTestControl::new());
         let registration =
             super::register_export_test_control(schema.export_dir.path(), Arc::clone(&control));
-        let a = download_file(&start_fixed(&schema, protocol, "sensor-a").unwrap());
+        let a = download_file(&start_fixed(&schema, protocol, "sensor-a").await.unwrap());
         tokio::time::timeout(
             std::time::Duration::from_secs(30),
             control.started.notified(),
@@ -2106,7 +2121,7 @@ async fn exports_claim_unique_paths_concurrently_and_sequentially() {
         .await
         .unwrap();
         drop(registration);
-        let b = download_file(&start_fixed(&schema, protocol, "sensor-b").unwrap());
+        let b = download_file(&start_fixed(&schema, protocol, "sensor-b").await.unwrap());
         assert!(b.ends_with(format!("{protocol}_20240304_050607_1.csv")));
         wait_done(&b).await;
         control.release.notify_one();
@@ -2126,7 +2141,7 @@ async fn exports_claim_unique_paths_concurrently_and_sequentially() {
         assert!(!String::from_utf8_lossy(&first).contains("sensor-b"));
         assert!(String::from_utf8_lossy(&second).contains("sensor-b"));
         assert!(!String::from_utf8_lossy(&second).contains("sensor-a"));
-        let c = download_file(&start_fixed(&schema, protocol, "sensor-b").unwrap());
+        let c = download_file(&start_fixed(&schema, protocol, "sensor-b").await.unwrap());
         wait_done(&c).await;
         assert_ne!(a, c);
         assert_eq!(fs::read(&a).unwrap(), first);
@@ -2146,7 +2161,7 @@ async fn export_claim_skips_existing_entries_and_exhaustion() {
             "progress" => fs::write(&progress, b"original").unwrap(),
             _ => symlink("missing", &base).unwrap(),
         }
-        let download = start_fixed(&schema, "conn", "src1").unwrap();
+        let download = start_fixed(&schema, "conn", "src1").await.unwrap();
         let result = download_file(&download);
         assert!(result.ends_with("conn_20240304_050607_1.csv"));
         wait_done(&result).await;
@@ -2180,7 +2195,7 @@ async fn export_claim_skips_existing_entries_and_exhaustion() {
         )
         .unwrap();
     }
-    assert!(start_fixed(&schema, "conn", "src1").is_err());
+    assert!(start_fixed(&schema, "conn", "src1").await.is_err());
     assert_eq!(
         fs::read_dir(schema.export_dir.path()).unwrap().count(),
         1000
@@ -2194,7 +2209,7 @@ async fn export_claim_skips_existing_entries_and_exhaustion() {
 async fn export_claim_cleanup_and_errors() {
     let schema = TestSchema::new();
     let expected = schema.export_dir.path().join("conn_20240304_050607.csv");
-    let token = start_fixed(&schema, "conn", "src1").unwrap();
+    let token = start_fixed(&schema, "conn", "src1").await.unwrap();
     assert_eq!(token, format!("{}@giganto1", expected.display()));
     wait_done(&expected).await;
     for poisoned in [false, true] {
@@ -2204,11 +2219,11 @@ async fn export_claim_cleanup_and_errors() {
         } else {
             schema.top_level_tracker.close().unwrap();
         }
-        assert!(start_fixed(&schema, "conn", "src1").is_ok());
+        assert!(start_fixed(&schema, "conn", "src1").await.is_ok());
         assert_eq!(fs::read_dir(schema.export_dir.path()).unwrap().count(), 0);
     }
     let schema = TestSchema::new();
-    assert!(start_fixed(&schema, "unknown", "src1").is_err());
+    assert!(start_fixed(&schema, "unknown", "src1").await.is_err());
     assert_eq!(fs::read_dir(schema.export_dir.path()).unwrap().count(), 0);
     let bad = schema.export_dir.path().join("file");
     fs::write(&bad, b"original").unwrap();
@@ -2221,6 +2236,7 @@ async fn export_claim_cleanup_and_errors() {
         "csv".into(),
         &fixed_export_time(),
     )
+    .await
     .unwrap_err();
     assert!(format!("{err:?}").contains(&bad.display().to_string()));
     assert_eq!(fs::read(&bad).unwrap(), b"original");
@@ -2232,7 +2248,7 @@ async fn export_rename_failure_removes_progress() {
     let control = Arc::new(super::ExportTestControl::new());
     let _registration =
         super::register_export_test_control(schema.export_dir.path(), Arc::clone(&control));
-    let done = download_file(&start_fixed(&schema, "conn", "src1").unwrap());
+    let done = download_file(&start_fixed(&schema, "conn", "src1").await.unwrap());
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
         control.started.notified(),
@@ -2252,8 +2268,8 @@ async fn export_rename_failure_removes_progress() {
     assert!(!done.with_extension("csv.dump").exists());
 }
 
-#[test]
-fn export_writer_failure_removes_progress() {
+#[tokio::test]
+async fn export_writer_failure_removes_progress() {
     let dir = tempdir().unwrap();
     let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
     let store = db.conn_store().unwrap();
@@ -2270,7 +2286,22 @@ fn export_writer_failure_removes_progress() {
         done_path: done_path.clone(),
         remove_on_drop: true,
     };
-    assert!(export_file(iter, &export_filter_base("conn"), "csv", claim).is_err());
+    assert!(
+        export_file::<_, Conn, super::ConnJsonOutput>(
+            iter.map(|row| row
+                .map(|(key, value)| (key, bincode::serialize(&value).unwrap().into_boxed_slice()))
+                .or_else(|_| Ok::<_, rocksdb::Error>((
+                    Box::from(&b"key"[..]),
+                    Box::from(&b"invalid"[..])
+                )))),
+            &export_filter_base("conn"),
+            "csv",
+            claim,
+            0
+        )
+        .await
+        .is_err()
+    );
     assert!(!progress_path.exists());
     assert!(!done_path.exists());
 }
@@ -3200,5 +3231,162 @@ async fn export_llmnr_exact_json_and_tsv_use_storage_times() {
         }
         expected.push('}');
         assert_eq!(lines[index], expected);
+    }
+}
+
+#[test]
+fn accepted_export_spanning_parts_finishes_before_database_reopens() {
+    use std::time::Duration;
+
+    use crate::storage::read::RANGE_RECORDS;
+    let server = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let clients = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    clients.block_on(async {
+        let schema = TestSchema::new();
+        let count = RANGE_RECORDS * 3 + 1;
+        {
+            let store = schema.db.conn_store().unwrap();
+            for time in 0..i64::try_from(count).unwrap() {
+                insert_conn_raw_event(&store, "src1", time, time);
+            }
+        }
+        let gate = schema.db.gate_reads("src1", RANGE_RECORDS + 1);
+        let db = schema.db.clone();
+        let tracker = schema.top_level_tracker.clone();
+        let destination = schema.export_dir.path().to_path_buf();
+        let token = server
+            .spawn(async move {
+                super::start_export(
+                    &db,
+                    &destination,
+                    &crate::graphql::NodeName("test".to_owned()),
+                    &tracker,
+                    &export_filter_base("conn"),
+                    "csv".to_owned(),
+                    &fixed_export_time(),
+                )
+                .await
+                .unwrap()
+            })
+            .await
+            .unwrap();
+        let done = download_file(&token);
+        tokio::time::timeout(Duration::from_secs(1), gate.blocked())
+            .await
+            .unwrap();
+        let progress = fs::read_to_string(done.with_extension("csv.dump")).unwrap();
+        assert_eq!(
+            progress.lines().count(),
+            RANGE_RECORDS,
+            "the first part must be written before reading the next"
+        );
+        schema.top_level_tracker.close().unwrap();
+        schema.top_level_tracker.cancel_children();
+        gate.open();
+        schema
+            .top_level_tracker
+            .drain(Duration::from_secs(30))
+            .await
+            .unwrap();
+        let contents = fs::read_to_string(&done).unwrap();
+        assert_eq!(contents.lines().count(), count);
+        for (time, line) in contents.lines().enumerate() {
+            let expected = DateTime::from_timestamp_nanos(i64::try_from(time).unwrap())
+                .format_unix_seconds_with_nanos();
+            assert_eq!(
+                line.split('\t').next(),
+                Some(expected.as_str()),
+                "line {time}"
+            );
+        }
+        drop(gate);
+        let directory = schema.into_data_directory();
+        assert!(Database::open(directory.path(), &DbOptions::default()).is_ok());
+    });
+}
+
+fn raw_rows<T: serde::Serialize>(
+    iter: impl Iterator<Item = anyhow::Result<crate::storage::KeyValue<T>>>,
+) -> impl Iterator<Item = Result<crate::storage::RawValue, rocksdb::Error>> {
+    iter.map(|row| {
+        Ok(match row {
+            Ok((key, value)) => (key, bincode::serialize(&value).unwrap().into_boxed_slice()),
+            Err(_) => (Box::from(&b"invalid-key"[..]), Box::from(&b"invalid"[..])),
+        })
+    })
+}
+
+#[tokio::test]
+async fn export_parts_match_one_record_at_a_time_below_at_and_above_the_bound() {
+    use crate::storage::read::RANGE_RECORDS;
+    let schema = TestSchema::new();
+    let store = schema.db.conn_store().unwrap();
+    for time in 0..i64::try_from(RANGE_RECORDS + 1).unwrap() {
+        insert_conn_raw_event(&store, "src1", time, time);
+    }
+    for time in [RANGE_RECORDS - 2, RANGE_RECORDS - 1] {
+        let key = crate::storage::StorageKey::builder()
+            .start_key("src1")
+            .end_key(i64::try_from(time).unwrap())
+            .build()
+            .key();
+        store.append(&key, b"invalid").unwrap();
+    }
+    for count in [RANGE_RECORDS - 1, RANGE_RECORDS, RANGE_RECORDS + 1] {
+        let mut filter = export_filter_base("conn");
+        let end = DateTime::from_timestamp_nanos(i64::try_from(count).unwrap());
+        filter.time = Some(TimeRange {
+            start: Some(DateTime::from_timestamp_nanos(0)),
+            end: Some(end),
+        });
+        for format in ["csv", "json"] {
+            let base = format!("part-{count}-{format}");
+            let claim = ExportClaim::claim(schema.export_dir.path(), &base, format).unwrap();
+            let done = claim.done_path.clone();
+            let expected_path = schema.export_dir.path().join(format!("{base}.expected"));
+            {
+                let mut expected = fs::File::create(&expected_path).unwrap();
+                // The previous export loop read and wrote one record at a time.
+                // Keep it as the reference for ordering and skipped decodes.
+                let prefix = crate::storage::StorageKey::builder()
+                    .start_key("src1")
+                    .build()
+                    .key();
+                for (key, value) in store
+                    .timestamp_range_iter(
+                        &prefix,
+                        Some(DateTime::from_timestamp_nanos(0)),
+                        Some(end),
+                        None,
+                        Direction::Forward,
+                    )
+                    .flatten()
+                {
+                    super::write_filtered_data_to_file(
+                        &filter,
+                        format,
+                        &key,
+                        &value,
+                        &mut expected,
+                    )
+                    .unwrap();
+                }
+            }
+            super::process_export(&store, &filter, format, claim)
+                .await
+                .unwrap();
+            assert_eq!(
+                fs::read(&done).unwrap(),
+                fs::read(&expected_path).unwrap(),
+                "{count} raw rows, {format}"
+            );
+        }
     }
 }

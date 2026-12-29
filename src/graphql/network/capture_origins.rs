@@ -58,36 +58,44 @@ pub(super) async fn handle_capture_origins(
     if !is_current_giganto_in_charge(ctx, &sensor).await {
         return request_capture_origins(ctx, sensor, time, scan_limit).await;
     }
-    scan_capture_origins(ctx.data::<Database>()?, &sensor, &time, limit)
+    scan_capture_origins(ctx.data::<Database>()?, &sensor, &time, limit).await
 }
 
 /// Scans the `Conn` records of `sensor` from the latest one backward.
-fn scan_capture_origins(
+async fn scan_capture_origins(
     db: &Database,
     sensor: &str,
     time: &TimeRange,
     scan_limit: NonZeroUsize,
 ) -> Result<CaptureOrigins> {
     let prefix = StorageKey::builder().start_key(sensor).build().key();
-    let records = db.conn_store()?.timestamp_range_raw_iter(
-        &prefix,
-        time.start,
-        time.end,
-        None,
-        Direction::Reverse,
-        false,
-    );
+    let mut records = crate::storage::read::read_step(|| {
+        Ok::<_, async_graphql::Error>(db.conn_store()?.timestamp_range_read_iter(
+            &prefix,
+            time.start,
+            time.end,
+            None,
+            Direction::Reverse,
+            false,
+        ))
+    })
+    .await?;
     let mut last_seen_by_origin = HashMap::new();
     let mut last_scanned = None;
     let mut scanned_to = None;
     let mut undecodable = 0_u32;
-    for (scanned, record) in records.enumerate() {
+    let mut scanned = 0;
+    while let Some(record) = crate::storage::read::read_step(|| records.next()).await {
         let (key, value) = record.map_err(|error| merged_read_error(&error))?;
+        if key.len() < prefix.len() + crate::graphql::TIMESTAMP_SIZE {
+            continue;
+        }
         if scanned == scan_limit.get() {
             // This record is not scanned; it only shows that one is left.
             scanned_to = last_scanned;
             break;
         }
+        scanned += 1;
         let time = get_time_from_key(&key)?;
         last_scanned = Some(time);
         let Ok(conn) = bincode::deserialize::<Conn>(&value) else {

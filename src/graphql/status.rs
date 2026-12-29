@@ -130,7 +130,7 @@ impl StatusQuery {
         let cfname = filter.record_type;
         let db = ctx.data::<Database>()?;
 
-        let props = db.properties_cf(&cfname)?;
+        let props = crate::storage::read::read_step(|| db.properties_cf(&cfname)).await?;
 
         crate::graphql::ready(Ok(Properties {
             estimate_live_data_size: props.estimate_live_data_size,

@@ -879,6 +879,13 @@ async fn serve_raw_data_with_status(
     for (position, (source, timestamps)) in inputs.iter().enumerate() {
         match route_source(source, layout, routing).await {
             Route::Local => {
+                #[cfg(test)]
+                {
+                    let stopped = send.stopped();
+                    db.observe_response_stop(source, async move {
+                        let _ = stopped.await;
+                    });
+                }
                 let mut failure = None;
                 for group in timestamps.chunks(LOOKUP_KEYS) {
                     let part = read_for_stream(send, || {
