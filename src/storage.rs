@@ -679,6 +679,7 @@ impl Database {
                 oplog: 0,
             },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
     }
 
@@ -2504,6 +2505,10 @@ struct RetentionCutoffs {
 
 /// Performs one iteration of synchronous RocksDB retention cleanup.
 ///
+/// Cancellation skips stores that have not begun and returns successfully.
+/// Grouped stores and periodic time series also stop between their groups
+/// or series, finishing the current store's flush and compaction first.
+///
 /// `warned_malformed_series` belongs to the pass, not the iteration: every
 /// iteration of one pass gets the same flag, so a periodic time series key
 /// without a policy ID, which survives every iteration, is warned about once
@@ -2512,7 +2517,11 @@ fn retain_cleanup_iteration(
     db: &Database,
     cutoffs: RetentionCutoffs,
     warned_malformed_series: &AtomicBool,
+    cancel: &CancellationToken,
 ) -> Result<()> {
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     let sensors = db.sensors_store()?.names();
     let all_store = db.retain_period_store()?;
 
@@ -2521,20 +2530,41 @@ fn retain_cleanup_iteration(
         prefix.push(0x00);
 
         for store in &all_store.standard_cfs {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
             retain_timestamp_ranges(store, &prefix, cutoffs.data)?;
+            #[cfg(test)]
+            retention_checkpoint(RetentionCheckpoint::Store);
         }
 
         for store in &all_store.non_standard_cfs {
-            retain_sensor_groups(store, &prefix, cutoffs.data)?;
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            retain_sensor_groups(store, &prefix, cutoffs.data, cancel)?;
+            #[cfg(test)]
+            retention_checkpoint(RetentionCheckpoint::Store);
         }
     }
 
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     retain_periodic_time_series(
         &all_store.periodic_time_series,
         cutoffs.data,
         warned_malformed_series,
+        cancel,
     )?;
+    #[cfg(test)]
+    retention_checkpoint(RetentionCheckpoint::Store);
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     retain_timestamp_ranges(&all_store.op_log_cf, &[], cutoffs.oplog)?;
+    #[cfg(test)]
+    retention_checkpoint(RetentionCheckpoint::Store);
 
     Ok(())
 }
@@ -2593,6 +2623,32 @@ fn timestamp_ranges(prefix: &[u8], start: i64, end: Option<i64>) -> Vec<(Vec<u8>
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RetentionCheckpoint {
+    RangeDeleted,
+    Store,
+    Group,
+    Series,
+}
+
+#[cfg(test)]
+type RetentionHook = Box<dyn FnMut(RetentionCheckpoint)>;
+
+#[cfg(test)]
+thread_local! {
+    static RETENTION_CHECKPOINT: std::cell::RefCell<Option<RetentionHook>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn retention_checkpoint(checkpoint: RetentionCheckpoint) {
+    RETENTION_CHECKPOINT.with_borrow_mut(|hook| {
+        if let Some(hook) = hook {
+            hook(checkpoint);
+        }
+    });
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RetentionDelete {
     Files,
     Keys,
@@ -2625,6 +2681,8 @@ fn retention_delete_keys<T>(store: &RawEventStore<'_, T>, from: &[u8], to: &[u8]
     #[cfg(test)]
     check_retention_delete_error(RetentionDelete::Keys)?;
     store.db.delete_range_cf(store.cf, from, to)?;
+    #[cfg(test)]
+    retention_checkpoint(RetentionCheckpoint::RangeDeleted);
     Ok(())
 }
 
@@ -2652,10 +2710,14 @@ fn retain_timestamp_ranges<T>(
 }
 
 /// Deletes expired records of every kind or core within one sensor's range.
+///
+/// Cancellation skips the remaining groups, then flushes and compacts the
+/// store before returning, just as a complete walk does.
 fn retain_sensor_groups(
     store: &RawEventStore<'_, ()>,
     sensor_prefix: &[u8],
     cutoff: i64,
+    cancel: &CancellationToken,
 ) -> Result<()> {
     let mut sensor_end = sensor_prefix.to_vec();
     *sensor_end
@@ -2665,6 +2727,9 @@ fn retain_sensor_groups(
     let mut iter = store.db.raw_iterator_cf(store.cf);
     iter.seek(sensor_prefix);
     while let Some(key) = iter.key().filter(|key| *key < sensor_end.as_slice()) {
+        if cancel.is_cancelled() {
+            break;
+        }
         let group = key
             .len()
             .checked_sub(TIMESTAMP_SIZE)
@@ -2690,6 +2755,8 @@ fn retain_sensor_groups(
             next
         };
         iter.seek(&next);
+        #[cfg(test)]
+        retention_checkpoint(RetentionCheckpoint::Group);
     }
     iter.status().with_context(|| {
         format!("failed to walk retention groups for sensor prefix {sensor_prefix:?}")
@@ -2716,14 +2783,20 @@ fn retain_sensor_groups(
 /// A key with no `0x00` byte carries no ID this walk can tell apart from its
 /// timestamp, so it is left alone and skipped. The first such key warns and
 /// sets `warned_malformed`; the rest of the pass stays quiet about them.
+/// Cancellation skips the remaining series, then finishes the store's flush
+/// and compaction.
 fn retain_periodic_time_series(
     store: &RawEventStore<'_, ()>,
     cutoff: i64,
     warned_malformed: &AtomicBool,
+    cancel: &CancellationToken,
 ) -> Result<()> {
     let mut iter = store.db.raw_iterator_cf(store.cf);
     iter.seek_to_first();
     while let Some(key) = iter.key() {
+        if cancel.is_cancelled() {
+            break;
+        }
         let id = key
             .iter()
             .position(|&b| b == 0x00)
@@ -2755,6 +2828,8 @@ fn retain_periodic_time_series(
             next
         };
         iter.seek(&next);
+        #[cfg(test)]
+        retention_checkpoint(RetentionCheckpoint::Series);
     }
     iter.status()
         .context("failed to walk the periodic time series column family")?;
@@ -2870,10 +2945,12 @@ fn relax_retention_timestamp(
 /// The pass never abandons an iteration it has already started: a blocking
 /// task holds a database handle, and returning while it still runs would let
 /// the lifecycle owner close the database underneath it. It stops between
-/// iterations instead, so the permitted loss is the cleanup that was not
-/// started yet. Nothing is lost by that: retention only deletes data that has
-/// aged out, and data that has aged out stays aged out, so the next pass —
-/// in this generation or the next — deletes exactly what this one skipped.
+/// iterations and, within an iteration, between stores, groups and series,
+/// finishing the current store's flush and compaction. The permitted loss is
+/// the cleanup that was not started yet. Nothing is lost by that: retention
+/// only deletes data that has aged out, and data that has aged out stays aged
+/// out, so the next pass — in this generation or the next — deletes exactly
+/// what this one skipped.
 ///
 /// # Errors
 ///
@@ -2962,11 +3039,12 @@ where
 /// # Cancellation
 ///
 /// Once cancellation begins no further pass is scheduled, and a pass that is
-/// under way stops between iterations. The cleanup that shutdown defers this
-/// way is not lost work: expired data stays expired, so the next pass deletes
-/// it. What this function will not do is return while an iteration is still
-/// running on the blocking pool, because the caller closes the database as
-/// soon as this returns.
+/// under way stops before the next store, group or periodic time series. A
+/// store already begun finishes its flush, deletion and compaction before
+/// stopping. The cleanup that shutdown defers this way is not lost work:
+/// expired data stays expired, so the next pass deletes it. This function
+/// never returns while an iteration is still running on the blocking pool,
+/// because the caller closes the database as soon as this returns.
 ///
 /// # Exclusion with customer data deletion
 ///
@@ -3069,15 +3147,17 @@ async fn retain_periodically_with_hook(
                 let db = db.clone();
                 let warned_malformed_series = Arc::clone(&warned_malformed_series);
                 let before_cleanup = Arc::clone(&before_cleanup);
+                let cancel = cancel.clone();
                 tokio::task::spawn_blocking(move || {
                     before_cleanup();
-                    retain_cleanup_iteration(&db, cutoffs, &warned_malformed_series)
+                    retain_cleanup_iteration(&db, cutoffs, &warned_malformed_series, &cancel)
                 })
             },
         )
         .await?;
 
         if outcome == PassOutcome::Cancelled {
+            info!("Retention cleanup stopped; the next pass will continue the cleanup.");
             return Ok(());
         }
         info!("Database cleanup completed.");
@@ -4869,6 +4949,358 @@ mod tests {
         );
     }
 
+    /// Installs a hook only on the thread performing this iteration, and
+    /// removes it even when a test assertion panics.
+    fn with_retention_hook<T>(
+        hook: impl FnMut(super::RetentionCheckpoint) + 'static,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        struct ResetHook;
+        impl Drop for ResetHook {
+            fn drop(&mut self) {
+                super::RETENTION_CHECKPOINT.with_borrow_mut(|hook| *hook = None);
+            }
+        }
+        super::RETENTION_CHECKPOINT.with_borrow_mut(|slot| {
+            assert!(slot.replace(Box::new(hook)).is_none());
+        });
+        let _reset = ResetHook;
+        run()
+    }
+
+    /// Cancellation in the blocking hook happens after the pass has claimed
+    /// the store but before it starts cleanup. It must return and release the
+    /// claim without touching even the first store.
+    #[tokio::test]
+    async fn retention_cancelled_before_cleanup_releases_the_claim() {
+        let (_dir, db) = setup_db();
+        register_sensor(&db, "s1");
+        let expired = conn_key("s1", 1);
+        db.put_cf_for_test("conn", &expired, b"old").unwrap();
+        let cancel = CancellationToken::new();
+        let coordination = idle_coordination();
+        let hook_ran = Arc::new(AtomicBool::new(false));
+        tokio::time::timeout(
+            STORAGE_TEST_TIMEOUT,
+            super::retain_periodically_with_hook(
+                std::time::Duration::from_secs(3600),
+                std::time::Duration::from_secs(2),
+                std::time::Duration::from_secs(2),
+                db.clone(),
+                cancel.clone(),
+                Arc::clone(&coordination),
+                {
+                    let coordination = Arc::clone(&coordination);
+                    let hook_ran = Arc::clone(&hook_ran);
+                    move || {
+                        assert!(coordination.begin_deletion(1).is_err());
+                        hook_ran.store(true, Ordering::SeqCst);
+                        cancel.cancel();
+                    }
+                },
+            ),
+        )
+        .await
+        .expect("cancelled cleanup must return")
+        .unwrap();
+        assert!(hook_ran.load(Ordering::SeqCst));
+        assert_retention_keys(&db, "conn", vec![expired]);
+        let _claim = coordination
+            .begin_deletion(1)
+            .expect("a stopped pass must release its retention claim");
+    }
+
+    /// Populates every retention store, with multiple sensors, groups and
+    /// series and timestamps on both sides of the cutoff (including signed
+    /// timestamps). The operation log deliberately has a different cutoff.
+    fn cancellation_retention_fixture(db: &Database) {
+        for sensor in ["s1", "s2", "s3"] {
+            register_sensor(db, sensor);
+            for cf in RAW_DATA_COLUMN_FAMILY_NAMES {
+                if [super::PERIODIC_TIME_SERIES_CF, "oplog"].contains(&cf) {
+                    continue;
+                }
+                for timestamp in [-1, 49, 50, 51] {
+                    if NON_STANDARD_CFS.contains(&cf) {
+                        for group in [b"a", b"b"] {
+                            db.put_cf_for_test(
+                                cf,
+                                &grouped_retention_key(sensor, group, timestamp),
+                                b"record",
+                            )
+                            .unwrap();
+                        }
+                    } else {
+                        let key = if cf == "packet" {
+                            packet_retention_key(sensor, timestamp, 1)
+                        } else {
+                            conn_key(sensor, timestamp)
+                        };
+                        db.put_cf_for_test(cf, &key, b"record").unwrap();
+                    }
+                }
+            }
+        }
+        for timestamp in [-1, 39, 40, 41] {
+            db.put_cf_for_test("oplog", &oplog_retention_key(timestamp, 1), b"record")
+                .unwrap();
+        }
+        for id in ["7", "8"] {
+            for timestamp in [-1, 49, 50, 51] {
+                db.put_cf_for_test(
+                    super::PERIODIC_TIME_SERIES_CF,
+                    &conn_key(id, timestamp),
+                    b"record",
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    /// A real blocking iteration stops at each kind of boundary. A restart
+    /// then finishes the deferred cleanup with the same result as a full pass.
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn retention_cancelled_at_boundaries_resumes_after_restart() {
+        use super::RetentionCheckpoint::{Group, Series, Store};
+
+        let sensor_stores = RAW_DATA_COLUMN_FAMILY_NAMES.len() - 2;
+        let standard_stores = sensor_stores - NON_STANDARD_CFS.len();
+        let (_full_dir, full_db) = setup_db();
+        cancellation_retention_fixture(&full_db);
+        run_retention(&full_db, 50, 40);
+        for (checkpoint, stop_after) in [
+            (Store, 1),
+            (Group, 1),
+            (Store, 3 * sensor_stores),
+            (Series, 1),
+            (Store, 3 * sensor_stores + 1),
+        ] {
+            let (dir, db) = setup_db();
+            cancellation_retention_fixture(&db);
+            let cancel = CancellationToken::new();
+            let touched = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let outcome = super::retain_cleanup_pass(
+                &cancel,
+                db.path(),
+                super::RetentionCutoffs {
+                    data: 50,
+                    oplog: 40,
+                },
+                100,
+                false,
+                |_| {
+                    let db = db.clone();
+                    let cancel = cancel.clone();
+                    let touched = Arc::clone(&touched);
+                    tokio::task::spawn_blocking(move || {
+                        let mut matching = 0;
+                        with_retention_hook(
+                            {
+                                let cancel = cancel.clone();
+                                move |step| {
+                                    touched.lock().unwrap().push(step);
+                                    if step == checkpoint {
+                                        matching += 1;
+                                        if matching == stop_after {
+                                            cancel.cancel();
+                                        }
+                                    }
+                                }
+                            },
+                            || {
+                                super::retain_cleanup_iteration(
+                                    &db,
+                                    super::RetentionCutoffs {
+                                        data: 50,
+                                        oplog: 40,
+                                    },
+                                    &AtomicBool::new(false),
+                                    &cancel,
+                                )
+                            },
+                        )
+                    })
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(outcome, super::PassOutcome::Cancelled);
+            let touched = touched.lock().unwrap();
+            let count = |step| touched.iter().filter(|&&seen| seen == step).count();
+            assert_eq!(count(checkpoint), stop_after);
+            let expected_stores = match checkpoint {
+                Group => standard_stores + 1,
+                Series => 3 * sensor_stores + 1,
+                Store => stop_after,
+                super::RetentionCheckpoint::RangeDeleted => {
+                    unreachable!("not a stop boundary here")
+                }
+            };
+            assert_eq!(count(Store), expected_stores, "no later store may begin");
+            if checkpoint == Group {
+                assert_eq!(
+                    touched.last(),
+                    Some(&Store),
+                    "the partial store must finish"
+                );
+            }
+            if checkpoint == Series {
+                assert_eq!(
+                    touched.last(),
+                    Some(&Store),
+                    "the partial series store must finish"
+                );
+            }
+            // Check the actual records as well as the completion hooks, so a
+            // store that silently skipped its deletion cannot satisfy the test.
+            for sensor in ["s1", "s2", "s3"] {
+                for cf in RAW_DATA_COLUMN_FAMILY_NAMES {
+                    if [super::PERIODIC_TIME_SERIES_CF, "oplog"].contains(&cf) {
+                        continue;
+                    }
+                    let groups: &[&[u8]] = if NON_STANDARD_CFS.contains(&cf) {
+                        &[b"a", b"b"]
+                    } else {
+                        &[b""]
+                    };
+                    for group in groups {
+                        let cleaned = match (checkpoint, stop_after) {
+                            (Store, 1) => sensor == "s1" && cf == "conn",
+                            (Group, _) => {
+                                sensor == "s1"
+                                    && (!NON_STANDARD_CFS.contains(&cf)
+                                        || (cf == "log" && *group == b"a"))
+                            }
+                            _ => true,
+                        };
+                        for timestamp in [-1, 49, 50, 51] {
+                            let key = if NON_STANDARD_CFS.contains(&cf) {
+                                grouped_retention_key(sensor, group, timestamp)
+                            } else if cf == "packet" {
+                                packet_retention_key(sensor, timestamp, 1)
+                            } else {
+                                conn_key(sensor, timestamp)
+                            };
+                            assert_eq!(
+                                db.get_cf_for_test(cf, &key).unwrap().is_none(),
+                                cleaned && timestamp < 50,
+                                "{checkpoint:?}/{stop_after}: {cf}, {sensor}, {group:?}, {timestamp}"
+                            );
+                        }
+                    }
+                }
+            }
+            for id in ["7", "8"] {
+                let cleaned = checkpoint == Series && id == "7"
+                    || checkpoint == Store && stop_after == 3 * sensor_stores + 1;
+                for timestamp in [-1, 49, 50, 51] {
+                    assert_eq!(
+                        db.get_cf_for_test(
+                            super::PERIODIC_TIME_SERIES_CF,
+                            &conn_key(id, timestamp)
+                        )
+                        .unwrap()
+                        .is_none(),
+                        cleaned && timestamp < 50
+                    );
+                }
+            }
+            assert_eq!(db.entries_for_test("oplog").unwrap().len(), 4);
+            drop(touched);
+            drop(db);
+            let db = Database::open(dir.path(), &DbOptions::default()).unwrap();
+            run_retention(&db, 50, 40);
+            for cf in RAW_DATA_COLUMN_FAMILY_NAMES {
+                assert_eq!(
+                    db.entries_for_test(cf).unwrap(),
+                    full_db.entries_for_test(cf).unwrap(),
+                    "{checkpoint:?}/{stop_after}: restart must finish {cf}"
+                );
+            }
+        }
+    }
+
+    /// Cancellation while the first signed range is being deleted must wait
+    /// for the rest of that store, including the other range and compaction.
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn retention_cancelled_inside_a_store_finishes_it_before_returning() {
+        let (_dir, db) = setup_db();
+        cancellation_retention_fixture(&db);
+        let cancel = CancellationToken::new();
+        let finished_stores = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let mut rendezvous = Some((entered_tx, release_rx));
+        let pass = super::retain_cleanup_pass(
+            &cancel,
+            db.path(),
+            super::RetentionCutoffs {
+                data: 50,
+                oplog: 40,
+            },
+            100,
+            false,
+            |_| {
+                let db = db.clone();
+                let cancel = cancel.clone();
+                let finished_stores = Arc::clone(&finished_stores);
+                let mut rendezvous = rendezvous.take();
+                tokio::task::spawn_blocking(move || {
+                    with_retention_hook(
+                        move |step| {
+                            if step == super::RetentionCheckpoint::RangeDeleted
+                                && let Some((entered_tx, release_rx)) = rendezvous.take()
+                            {
+                                entered_tx.send(()).unwrap();
+                                release_rx.recv_timeout(STORAGE_TEST_TIMEOUT).unwrap();
+                            }
+                            if step == super::RetentionCheckpoint::Store {
+                                finished_stores.fetch_add(1, Ordering::SeqCst);
+                            }
+                        },
+                        || {
+                            super::retain_cleanup_iteration(
+                                &db,
+                                super::RetentionCutoffs {
+                                    data: 50,
+                                    oplog: 40,
+                                },
+                                &AtomicBool::new(false),
+                                &cancel,
+                            )
+                        },
+                    )
+                })
+            },
+        );
+        tokio::pin!(pass);
+        tokio::select! {
+            entered = entered_rx => entered.unwrap(),
+            result = &mut pass => panic!("pass returned before finishing the store: {result:?}"),
+        }
+        cancel.cancel();
+        assert!(futures_util::poll!(&mut pass).is_pending());
+        release_tx.send(()).unwrap();
+        assert_eq!(pass.await.unwrap(), super::PassOutcome::Cancelled);
+        assert_eq!(finished_stores.load(Ordering::SeqCst), 1);
+        assert_retention_keys(
+            &db,
+            "conn",
+            ["s1", "s2", "s3"]
+                .into_iter()
+                .flat_map(|sensor| {
+                    [-1, 49, 50, 51]
+                        .into_iter()
+                        .filter(move |&timestamp| sensor != "s1" || timestamp >= 50)
+                        .map(move |timestamp| conn_key(sensor, timestamp))
+                })
+                .collect(),
+        );
+        assert_eq!(db.entries_for_test("dns").unwrap().len(), 12);
+    }
+
     /// Cutoffs for passes that never look at them.
     const NO_CUTOFFS: super::RetentionCutoffs = super::RetentionCutoffs { data: 0, oplog: 0 };
 
@@ -5688,7 +6120,13 @@ mod tests {
         insert_conn(&store, sensor, cutoff - an_hour, b"old");
         insert_conn(&store, sensor, cutoff + an_hour, b"new");
 
-        super::retain_cleanup_iteration(&db, PRESSURE_CUTOFFS, &AtomicBool::new(false)).unwrap();
+        super::retain_cleanup_iteration(
+            &db,
+            PRESSURE_CUTOFFS,
+            &AtomicBool::new(false),
+            &CancellationToken::new(),
+        )
+        .unwrap();
 
         assert!(conn_key_is_gone(&db, &expired));
         assert_conn_key_exists(&db, &kept);
@@ -5713,6 +6151,7 @@ mod tests {
             db,
             super::RetentionCutoffs { data, oplog },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
         .unwrap();
     }
@@ -6102,12 +6541,18 @@ mod tests {
                     "conn" | "oplog" => {
                         super::retain_timestamp_ranges(&store, prefixes.first().unwrap(), cutoff)
                     }
-                    "log" | "seculog" | "statistics" => {
-                        super::retain_sensor_groups(&store, b"s1\x00", cutoff)
-                    }
-                    _ => {
-                        super::retain_periodic_time_series(&store, cutoff, &AtomicBool::new(false))
-                    }
+                    "log" | "seculog" | "statistics" => super::retain_sensor_groups(
+                        &store,
+                        b"s1\x00",
+                        cutoff,
+                        &CancellationToken::new(),
+                    ),
+                    _ => super::retain_periodic_time_series(
+                        &store,
+                        cutoff,
+                        &AtomicBool::new(false),
+                        &CancellationToken::new(),
+                    ),
                 }
                 .unwrap();
 
@@ -6181,6 +6626,7 @@ mod tests {
                 oplog: 0,
             },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
         .unwrap();
 
@@ -6222,6 +6668,7 @@ mod tests {
                 oplog: 0,
             },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
         .unwrap();
 
@@ -6268,6 +6715,7 @@ mod tests {
                     oplog: 0,
                 },
                 warned,
+                &CancellationToken::new(),
             )
             .unwrap();
         };
@@ -6306,7 +6754,12 @@ mod tests {
                 let db = db.clone();
                 let warned_malformed_series = Arc::clone(&warned_malformed_series);
                 tokio::task::spawn_blocking(move || {
-                    super::retain_cleanup_iteration(&db, cutoffs, &warned_malformed_series)
+                    super::retain_cleanup_iteration(
+                        &db,
+                        cutoffs,
+                        &warned_malformed_series,
+                        &CancellationToken::new(),
+                    )
                 })
             },
         )
@@ -6364,7 +6817,13 @@ mod tests {
         insert_conn(&store, sensor, expired_at, b"old");
         insert_conn(&store, "orphan_sensor", expired_at, b"orphan");
 
-        super::retain_cleanup_iteration(&db, PRESSURE_CUTOFFS, &AtomicBool::new(false)).unwrap();
+        super::retain_cleanup_iteration(
+            &db,
+            PRESSURE_CUTOFFS,
+            &AtomicBool::new(false),
+            &CancellationToken::new(),
+        )
+        .unwrap();
 
         assert!(conn_key_is_gone(&db, &registered));
         assert_conn_key_exists(&db, &orphan);
@@ -6704,6 +7163,7 @@ mod tests {
                 oplog: 100,
             },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
         .unwrap();
         let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
@@ -7204,6 +7664,7 @@ mod tests {
                 oplog: 100,
             },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
         .unwrap();
         let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
@@ -7233,6 +7694,7 @@ mod tests {
                 oplog: 100,
             },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
         .unwrap();
         let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
@@ -7382,6 +7844,7 @@ mod tests {
                 oplog: 100,
             },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
         .unwrap();
         let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
@@ -7411,6 +7874,7 @@ mod tests {
                 oplog: 100,
             },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
         .unwrap();
         let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
@@ -7440,6 +7904,7 @@ mod tests {
                 oplog: 100,
             },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
         .unwrap();
         let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
@@ -7469,6 +7934,7 @@ mod tests {
                 oplog: 100,
             },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
         .unwrap();
         let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
@@ -7498,6 +7964,7 @@ mod tests {
                 oplog: 100,
             },
             &AtomicBool::new(false),
+            &CancellationToken::new(),
         )
         .unwrap();
         let records = store.iter_forward().collect::<Result<Vec<_>, _>>().unwrap();
