@@ -5221,6 +5221,66 @@ mod tests {
         }
     }
 
+    /// Cancellation inside a group or series finishes both signed timestamp
+    /// ranges while leaving the next group or series for a later pass.
+    #[test]
+    fn retention_cancellation_finishes_the_current_group_and_series() {
+        use super::RetentionCheckpoint::{Group, RangeDeleted, Series};
+
+        for (cf, boundary) in [("log", Group), (super::PERIODIC_TIME_SERIES_CF, Series)] {
+            let (_dir, db) = setup_db();
+            let mut expected = Vec::new();
+            for group in ["a", "b"] {
+                for timestamp in [-1, 49, 50, 51] {
+                    let key = if boundary == Group {
+                        grouped_retention_key("s1", group.as_bytes(), timestamp)
+                    } else {
+                        conn_key(group, timestamp)
+                    };
+                    db.put_cf_for_test(cf, &key, b"record").unwrap();
+                    if group == "b" || timestamp >= 50 {
+                        expected.push(key);
+                    }
+                }
+            }
+            let store = RawEventStore::<()>::new(
+                &db,
+                db.get_cf_handle(cf).unwrap(),
+                db.append_unique_max_probes,
+            );
+            let cancel = CancellationToken::new();
+            let touched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            with_retention_hook(
+                {
+                    let cancel = cancel.clone();
+                    let touched = std::rc::Rc::clone(&touched);
+                    move |step| {
+                        touched.borrow_mut().push(step);
+                        if step == RangeDeleted {
+                            cancel.cancel();
+                        }
+                    }
+                },
+                || {
+                    if boundary == Group {
+                        super::retain_sensor_groups(&store, b"s1\0", 50, &cancel)
+                    } else {
+                        super::retain_periodic_time_series(
+                            &store,
+                            50,
+                            &AtomicBool::new(false),
+                            &cancel,
+                        )
+                    }
+                    .unwrap();
+                },
+            );
+            assert!(cancel.is_cancelled());
+            assert_eq!(*touched.borrow(), [RangeDeleted, RangeDeleted, boundary]);
+            assert_retention_keys(&db, cf, expected);
+        }
+    }
+
     /// Cancellation while the first signed range is being deleted must wait
     /// for the rest of that store, including the other range and compaction.
     #[allow(clippy::too_many_lines)]
