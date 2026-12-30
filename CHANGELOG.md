@@ -4,6 +4,13 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.46.1](https://github.com/aicers/giganto/compare/0.46.0...0.46.1) - 2026-12-30
+
+### Fixed
+
+- stop retention cleanup between stores during server shutdown ([#2225](https://github.com/aicers/giganto/pull/2225))
+- keep GraphQL queries and exports responsive during store reads ([#2220](https://github.com/aicers/giganto/pull/2220))
+
 ## [0.46.0](https://github.com/aicers/giganto/compare/0.45.1...0.46.0) - 2026-12-29
 
 ### Added
